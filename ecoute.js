@@ -12,6 +12,7 @@ const express = require('express');
 const axios = require('axios');
 const https = require('https');
 const path = require('path');
+const { fork } = require('child_process');
 const mammoth = require('mammoth');
 
 const ProjectManager = require('./nyx_project_manager');
@@ -583,7 +584,47 @@ function securiserSortieCode(texte) {
 // ==========================================
 // 6. PONT UNIFIÉ VERS LE SUBCONSCIENT & CONSOLIDATION
 // ==========================================
+let subconscientChild = null;
+let subconscientRestarts = 0;
+
+function demarrerSubconscientIntegre() {
+  if (subconscientChild && !subconscientChild.killed) return subconscientChild;
+  const scriptPath = path.join(__dirname, 'nyx_subconscient.js');
+  try {
+    subconscientChild = fork(scriptPath, [], {
+      env: {
+        ...process.env,
+        NYX_EMBEDDED_WORKER: '1',
+        CORTEX_URL: process.env.CORTEX_URL || process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com'
+      },
+      execArgv: ['--max-old-space-size=160'],
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+    });
+    console.log(`🧠 [CORTEX + SUBCONSCIENT UNIFIÉS] Hémisphère subconscient démarré en processus enfant léger (PID ${subconscientChild.pid}, max 160 Mo).`);
+
+    subconscientChild.on('exit', (code, signal) => {
+      console.warn(`⚠️ [SUBCONSCIENT ENFANT ARRÊTÉ] code=${code} signal=${signal}`);
+      subconscientChild = null;
+      if (subconscientRestarts < 20) {
+        subconscientRestarts++;
+        setTimeout(() => demarrerSubconscientIntegre(), 15000);
+      }
+    });
+    return subconscientChild;
+  } catch (err) {
+    console.error('[SUBCONSCIENT ENFANT ERREUR]', err.message);
+    return null;
+  }
+}
+
 async function declencherVolitionUnifiee(forcer = false) {
+  if (subconscientChild && subconscientChild.connected) {
+    try {
+      subconscientChild.send({ type: 'volition', force: Boolean(forcer) });
+      return true;
+    } catch (e) {}
+  }
+
   const subUrl = assainirParametre(process.env.SUBCONSCIENT_URL).replace(/\/$/, '');
   if (subUrl && /^https?:\/\//i.test(subUrl) && CRON_SECRET.length >= 32) {
     try {
@@ -3139,13 +3180,16 @@ app.listen(PORT, '0.0.0.0', async () => {
     console.error("[SÉCURITÉ] Webhook Telegram non configuré : TELEGRAM_WEBHOOK_SECRET doit contenir au moins 32 caractères.");
   }
 
-  // Ping croisé anti-veille vers le worker Subconscient s'il expose une URL HTTP
-  const subconscientUrl = assainirParametre(process.env.SUBCONSCIENT_URL).replace(/\/$/, '');
-  if (subconscientUrl && /^https?:\/\//i.test(subconscientUrl)) {
+  // Lancement unifié du subconscient dans le même conteneur Render (1 seul service = <= 744h/mois < 750h)
+  demarrerSubconscientIntegre();
+
+  // Auto-keepalive HTTP sur son propre /ping pour éviter la mise en veille Render Free en période calme
+  const selfUrl = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
+  if (/^https?:\/\//i.test(selfUrl)) {
     setInterval(() => {
-      axios.get(`${subconscientUrl}/ping`, { timeout: 6000 }).catch(() => {});
-    }, 10 * 60 * 1000);
-    console.log(`💓 [SURVIE] Ping croisé actif vers ${subconscientUrl}/ping`);
+      axios.get(`${selfUrl}/ping`, { timeout: 6000 }).catch(() => {});
+    }, 12 * 60 * 1000);
+    console.log(`💓 [SURVIE MONO-SERVICE] Maintien en éveil actif sur ${selfUrl}/ping (1 seul service Render).`);
   }
 });
 
