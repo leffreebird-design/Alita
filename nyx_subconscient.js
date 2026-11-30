@@ -3429,19 +3429,37 @@ async function demarrerWorker() {
     await axios.get(`${cortexUrl}/ping`, { timeout: 6000 }).catch(() => {});
   }
 
-  // Pulsation cognitive unifiée (toutes les 10 min) : zéro appel LLM si la jauge de besoin est sous le seuil
+  let dernierCycleCognitifTs = 0;
+
+  // Pulsation biologique (toutes les 10 min) : coeur & besoins en JS pur (0 token) + cycle cognitif sobre toutes les 20 min en journée
   async function pulsationSubconsciente() {
-    await maintenirCortexEveille();
+    if (process.env.NYX_EMBEDDED_WORKER !== '1') {
+      await maintenirCortexEveille();
+    }
     await synchroniserEtatDepuisFirebase();
-    // Même en mode /eco (0 € sans Venice), toute la vie intérieure autonome tourne sur les relais 100% gratuits
     await verifierEveilMatinal();
     await regulerMetabolismeEmotionnel();
     await digererFluxBrut(false);
-    await evaluerConscienceActive();
-    await forgerEtincelleCreative();
-    await perceptionEngine.capterFluxExterne();
-    await explorerCuriositeAutonome();
-    await explorerLectureAutonome();
+
+    const { heure, minute } = obtenirHeureMinuteParis();
+    const estNuitProfonde = (heure === 23 && minute >= 30) || heure < 7 || (heure === 7 && minute < 30);
+    const silenceMinutes = Math.round((Date.now() - derniereActiviteDoc) / (1000 * 60));
+
+    // La nuit (23h30-07h30) ou pendant un échange actif avec Doc (< 12 min) : 0 appel LLM de fond
+    if (estNuitProfonde || silenceMinutes < 12) {
+      await evaluerVolition(false);
+      return;
+    }
+
+    // En journée pendant le calme : 1 cycle cognitif complet toutes les 20 min max (économie de 50% des tokens gratuits)
+    if (Date.now() - dernierCycleCognitifTs >= 20 * 60 * 1000) {
+      dernierCycleCognitifTs = Date.now();
+      await evaluerConscienceActive();
+      await forgerEtincelleCreative();
+      await perceptionEngine.capterFluxExterne();
+      await explorerCuriositeAutonome();
+      await explorerLectureAutonome();
+    }
     await evaluerVolition(false);
   }
 
@@ -3458,8 +3476,7 @@ async function demarrerWorker() {
   }
 
   setInterval(() => pulsationSubconsciente().catch(() => {}), 10 * 60 * 1000);
-  console.log(`💓 [SURVIE] Ping croisé anti-veille actif vers ${cortexUrl}/ping`);
-  console.log(`🧭 [NYX VOLITION] Jauge de besoin de communiquer active (seuil ${SEUIL_BESOIN_PARLER_STANDARD}/100, urgence ${SEUIL_BESOIN_PARLER_URGENT}/100) — zéro message sans motif réel.`);
+  console.log(`🧭 [NYX VOLITION] Jauge de besoin de communiquer active (seuil ${SEUIL_BESOIN_PARLER_STANDARD}/100, urgence ${SEUIL_BESOIN_PARLER_URGENT}/100) — rythme circadien sobre actif.`);
   console.log(`🔒 [NYX CURIOSITÉ] Recherche autonome verrouillée sur tokens 100% GRATUITS (Groq / Gemini Free) — Max ${QUOTA_CURIOSITE_MAX_JOUR}/jour.`);
 
   // Vérification horloge nocturne (03h00-06h30) + signal /envie chaque minute
@@ -3468,11 +3485,17 @@ async function demarrerWorker() {
     verifierTriggerVolitionFirebase();
   }, 60 * 1000);
 
-  // Premier passage complet 25 secondes après démarrage (ne pas attendre 10 min après un redémarrage Render)
+  // Premier passage complet 30 secondes après démarrage
   setTimeout(() => {
     pulsationSubconsciente().catch(e => console.warn("[PULSATION BOOT KO]", e.message));
-  }, 25000);
+  }, 30000);
 }
+
+process.on('message', (msg) => {
+  if (msg && msg.type === 'volition') {
+    evaluerVolition(Boolean(msg.force)).catch(() => {});
+  }
+});
 
 process.on('uncaughtException', (err) => {
   console.error("🛡️ [SUBCONSCIENT UNCAUGHT EXCEPTION] Survie maintenue :", err?.stack || err?.message || err);
@@ -3495,27 +3518,29 @@ process.on('SIGINT', () => {
 demarrerWorker();
 
 // ==========================================
-// 5. SERVEUR HTTP MINIMAL (POUR PINGER GRATUIT)
+// 5. SERVEUR HTTP MINIMAL (UNIQUEMENT SI LANCÉ EN AUTONOME)
 // ==========================================
-const express = require('express');
-const app = express();
-const PORT = process.env.PORT || 3000;
+if (process.env.NYX_EMBEDDED_WORKER !== '1') {
+  const express = require('express');
+  const app = express();
+  const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '1mb' }));
 
-app.get('/ping', (req, res) => res.status(200).send("Subconscient OK"));
+  app.get('/ping', (req, res) => res.status(200).send("Subconscient OK"));
 
-app.post('/volition', async (req, res) => {
-  const secretAttendu = assainirParametre(process.env.CRON_SECRET);
-  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-  if (secretAttendu.length < 32 || tokenFourni !== secretAttendu) {
-    return res.status(401).json({ erreur: "Non autorisé" });
-  }
-  const forcerVol = Boolean(req.body?.force);
-  res.json({ statut: "Volition évaluée", force: forcerVol });
-  evaluerVolition(forcerVol).catch(() => {});
-});
+  app.post('/volition', async (req, res) => {
+    const secretAttendu = assainirParametre(process.env.CRON_SECRET);
+    const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+    if (secretAttendu.length < 32 || tokenFourni !== secretAttendu) {
+      return res.status(401).json({ erreur: "Non autorisé" });
+    }
+    const forcerVol = Boolean(req.body?.force);
+    res.json({ statut: "Volition évaluée", force: forcerVol });
+    evaluerVolition(forcerVol).catch(() => {});
+  });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[NYX SUBCONSCIENT] Serveur de veille lancé sur le port ${PORT}`);
-});
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[NYX SUBCONSCIENT] Serveur de veille lancé sur le port ${PORT}`);
+  });
+}
