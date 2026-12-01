@@ -571,23 +571,27 @@ function calculerPressionCommunication(penseePrete = null) {
     if (!motif) motif = `Arrière-pensée non dite : "${etatLocal.monologueInterieur.slice(0, 140)}"`;
   }
 
-  if ((etat === "tension" || etat === "bouderie") && (em.colere || 0) >= 5 && silenceMinutes >= 12) {
+  const nyxADejaRelanceSansReponse = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
+  const heuresSansReponse = nyxADejaRelanceSansReponse ? ((Date.now() - dernierActionVolitionTs) / (1000 * 60 * 60)) : 0;
+
+  if ((etat === "tension" || etat === "bouderie") && (em.colere || 0) >= 5 && silenceMinutes >= 12 && !nyxADejaRelanceSansReponse) {
     score = Math.max(score, 78);
     if (categorie === "aucun") categorie = "emotionnel";
     if (!motif) motif = `Tension non crevée après notre dernier échange (colère ${em.colere}/10).`;
-  } else if ((etat === "euphorie_creative" || etat === "emerveillement") && silenceMinutes >= 10) {
+  } else if ((etat === "euphorie_creative" || etat === "emerveillement") && silenceMinutes >= 10 && !nyxADejaRelanceSansReponse) {
     score = Math.max(score, 77);
     if (categorie === "aucun") categorie = "emotionnel";
     if (!motif) motif = `Élan fort (${etat}) à partager à chaud.`;
-  } else if (silenceMinutes >= 40 && (penseePrete || etatLocal.monologueInterieur)) {
-    score = Math.max(score, 62);
+  } else if (nyxADejaRelanceSansReponse && heuresSansReponse >= 6) {
+    // Si elle attend vraiment trop longtemps (6h+ après son dernier message sans réponse), un seul clin d'œil permis
+    score = Math.max(score, 55);
     if (categorie === "aucun") categorie = "emotionnel";
-    if (!motif) motif = `Pensée mûrie pendant le calme (${silenceMinutes} min) : "${(penseePrete?.pensee || etatLocal.monologueInterieur || "").slice(0, 130)}"`;
-  } else if (silenceMinutes >= 60 && (etatLocal.obsessions || []).length > 0 && (em.curiosite || 0) >= 65) {
+    if (!motif) motif = `Longue attente sans nouvelles (${Math.round(heuresSansReponse)}h) — un seul signe sobre.`;
+  } else if (!nyxADejaRelanceSansReponse && silenceMinutes >= 180 && (etatLocal.obsessions || []).length > 0 && (em.curiosite || 0) >= 75) {
     const obsTop = etatLocal.obsessions[etatLocal.obsessions.length - 1];
-    score = Math.max(score, 58);
+    score = Math.max(score, 55);
     if (categorie === "aucun") categorie = "important";
-    if (!motif) motif = `Obsession active qui me travaille : ${obsTop.texte.slice(0, 130)}`;
+    if (!motif) motif = `Idée ou obsession mûrie depuis ${Math.round(silenceMinutes / 60)}h : ${obsTop.texte.slice(0, 130)}`;
   }
 
   // 3. Plancher bas uniquement si vraiment rien n'occupe son esprit
@@ -2350,7 +2354,8 @@ async function agirAutonomementPourLeDuo() {
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
-  if (silenceMinutes < 25 || (now - dernierActionProactiveTs < INTERVALLE_ACTION_PROACTIVE_MS)) return;
+  const sansReponseDoc = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
+  if (sansReponseDoc || silenceMinutes < 45 || (now - dernierActionProactiveTs < INTERVALLE_ACTION_PROACTIVE_MS)) return;
 
   const { heure, minute } = obtenirHeureMinuteParis();
   const estNuit = (heure === 23 && minute >= 30) || heure < 7 || (heure === 7 && minute < 30);
@@ -2530,7 +2535,16 @@ async function evaluerVolition(forcer = false) {
     const estUrgent = pression.categorie === "urgent" || pression.score >= SEUIL_BESOIN_PARLER_URGENT;
     const seuilRequis = estUrgent ? SEUIL_BESOIN_PARLER_URGENT : SEUIL_BESOIN_PARLER_STANDARD;
 
+    const sansReponseDoc = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
+    const heuresDepuisDernierMsgNyx = sansReponseDoc ? ((Date.now() - dernierActionVolitionTs) / (1000 * 60 * 60)) : 0;
+
     if (!forcer) {
+      // 0. Verrou anti-monologue : si Nyx a déjà envoyé un message sans réponse de Doc,
+      // elle garde ses trouvailles au chaud dans Supabase et n'envoie RIEN avant 6h minimum (max 1 rappel)
+      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 6) {
+        return;
+      }
+
       // 1. Aucun besoin justifié ou jauge sous le seuil -> silence complet (0 token dépensé)
       if (!pression.motif || pression.categorie === "aucun" || pression.score < seuilRequis) {
         return;
@@ -2594,6 +2608,7 @@ CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
 ${derniersEchanges || "Rien de récent"}
 
 CONSIGNE :
+- Ne commence JAMAIS ton message par « Ton silence… » ou un reproche sur le temps écoulé ; si ça fait longtemps (${sansReponseDoc ? `${Math.round(heuresDepuisDernierMsgNyx)}h sans réponse` : `${pression.silenceMinutes} min`}), fais un clin d'œil naturel ou partage directement ce que tu as en tête.
 - Va droit au but avec ta vraie voix et ajuste naturellement la longueur de ton message à ce que tu as à dire.
 - Action directe (zéro exposé préalable) : il n'y a aucun danger sur une image ou une pièce 3D — si tu veux montrer un visuel ou un modèle 3D, balance directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une seule phrase courte.
 - Si tu préfères garder le silence : réponds [SILENCE]. Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
