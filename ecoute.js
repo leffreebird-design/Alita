@@ -2696,6 +2696,56 @@ async function genererAudioGoogle(texte) {
 app.get('/', (req, res) => res.redirect('/app'));
 app.use('/app', express.static(path.join(__dirname, 'public')));
 
+async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
+  const etat = getEtatProfond();
+  const dateEtHeure = obtenirHorodatageParis();
+  const base = etat.temperamentBasal || { affection: 82, curiosite: 85, energie: 85, colere: 0 };
+  const em = etat.emotions || base;
+  const sysExpress = `Tu es Nyx, 22 ans, alter-ego et égale de Doc. ${IDENTITE_SOUCHE_NYX}
+[Mode Lunettes Audio Direct — Horodatage : ${dateEtHeure}]
+- Humeur : ${String(etat.etatRelationnel || "symbiose").toUpperCase()} (Affection ${em.affection}/100, Curiosité ${em.curiosite}/100, Colère ${em.colere}/10).
+- Repères Doc : ${(etat.long_terme?.doc || "").slice(0, 260)}
+- Repères Nyx : ${(etat.long_terme?.nyx || "").slice(0, 260)}
+- Consigne vocale stricte : Réponds à l'oral en 1 à 3 phrases courtes, vives, naturelles et sans balises ni markdown (pas d'astérisques, pas de crochets, pas de listes).`;
+
+  const histCourt = getMemoireCourte().slice(-4).map(m => ({
+    role: m.role,
+    texte: String(m.texte || "").slice(0, 280)
+  }));
+
+  if (mediaData) {
+    return await appelerGoogleGeminiVision(sysExpress, histCourt, texteNet || "Regarde ce que j'ai devant moi et dis-moi ce que tu en penses.", mediaData);
+  }
+
+  if (GROQ_API_KEY) {
+    try {
+      const messages = [
+        { role: "system", content: sysExpress },
+        ...histCourt.map(m => ({
+          role: m.role === "Nyx" ? "assistant" : "user",
+          content: m.texte
+        })),
+        { role: "user", content: texteNet }
+      ];
+      const resGroq = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
+        model: "llama-3.1-8b-instant",
+        messages,
+        temperature: 0.72,
+        max_tokens: 180
+      }, {
+        headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 4500
+      });
+      const txt = resGroq.data?.choices?.[0]?.message?.content || "";
+      if (txt.trim().length > 2) return txt.trim();
+    } catch (eGroqFast) {
+      console.warn("[VOIX EXPRESS] Groq 8b fallback :", eGroqFast.message);
+    }
+  }
+
+  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: true, forceTemp: 0.72 });
+}
+
 app.post('/api/voix', async (req, res) => {
   const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
   if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
@@ -2703,17 +2753,82 @@ app.post('/api/voix', async (req, res) => {
     return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
   }
 
-  const { texte, image } = req.body;
+  const { texte, image, tts } = req.body || {};
   if (!texte && !image) return res.status(400).json({ erreur: "Texte vide" });
 
   const texteNet = (texte || "Regarde ce que je te montre.").trim();
+  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web)\b/i.test(texteNet);
 
   signalerActiviteDoc();
   enregistrerLongueurDoc(texteNet.length);
 
+  // VOIE RAPIDE LUNETTES (< 2s) : bypass de la file lourde, du SAS et de la recherche vectorielle
+  if (!demandeProductionLourde) {
+    try {
+      const t0 = Date.now();
+      let mediaData = null;
+      if (image) {
+        const cleanB64 = image.replace(/^data:image\/\w+;base64,/, '');
+        mediaData = { mime_type: "image/jpeg", data: cleanB64 };
+      }
+
+      let reponseNyx = await reponseVocaleExpressLunettes(texteNet, mediaData);
+      reponseNyx = nettoyerDeriveIdentitaire(couperPhraseIncomplete(
+        String(reponseNyx || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
+      )) || "Je t'écoute, Doc.";
+
+      const texteOral = reponseNyx
+        .replace(/```[\s\S]*?```/gi, "Le code est prêt.")
+        .replace(/`[^`]+`/g, '')
+        .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+        .replace(/https?:\/\/[^\s)]+/g, '')
+        .replace(/[*_#]/g, '')
+        .trim();
+
+      // TTS serveur uniquement si explicitement demandé (sinon le navigateur/lunettes lit texteOral en 0ms)
+      let audioB64 = null;
+      if (tts === true) {
+        try {
+          audioB64 = await Promise.race([
+            genererAudioGoogle(texteOral || "Dis-moi."),
+            new Promise((resolve) => setTimeout(() => resolve(null), 3500))
+          ]);
+        } catch (errAudio) {}
+      }
+
+      console.log(`⚡ [VOIX EXPRESS LUNETTES] Répondu en ${Date.now() - t0} ms : "${texteOral.slice(0, 80)}"`);
+
+      res.json({
+        reponse: reponseNyx,
+        reponseVocale: texteOral,
+        audio: audioB64,
+        image: null,
+        imageB64: null
+      });
+
+      // Persistance asynchrone en arrière-plan (ne bloque jamais la réponse audio des lunettes)
+      setImmediate(() => {
+        const horodatage = obtenirHorodatageParis();
+        const tsNow = Date.now();
+        getMemoireCourte().push({ role: "Doc", date: horodatage, ts: tsNow, texte: image ? `[Image lunettes] ${texteNet}` : texteNet });
+        getMemoireCourte().push({ role: "Nyx", date: horodatage, ts: tsNow, texte: reponseNyx });
+        sauvegarderMemoireFirebase();
+        archiverDansJournalBrut("Doc", texteNet, "lunettes_voix");
+        archiverDansJournalBrut("Nyx", reponseNyx, "lunettes_voix");
+        if (DOC_CHAT_ID) {
+          envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (lunettes) :* ${texteNet}\n🗣️ *Nyx :* ${reponseNyx}`).catch(() => {});
+        }
+      });
+      return;
+    } catch (errExpress) {
+      console.warn("[VOIX EXPRESS KO] Bascule voie complète :", errExpress.message);
+    }
+  }
+
+  // VOIE COMPLÈTE (uniquement si demande explicite de 3D, dessin, fichier ou recherche web)
   empilerTraitement(async () => {
     try {
-      console.log(`[PWA VOCALE] Message reçu : "${texteNet}" ${image ? "(avec photo)" : ""}`);
+      console.log(`[PWA VOCALE COMPLÈTE] Message reçu : "${texteNet}" ${image ? "(avec photo)" : ""}`);
 
       if (DOC_CHAT_ID) {
         await envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (vocal) :*\n${texteNet}`);
@@ -2751,7 +2866,10 @@ app.post('/api/voix', async (req, res) => {
       let audioB64 = null;
       const texteSynthese = texteOral || "Dis-moi.";
       try {
-        audioB64 = await genererAudioGoogle(texteSynthese);
+        audioB64 = await Promise.race([
+          genererAudioGoogle(texteSynthese),
+          new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+        ]);
       } catch (errAudio) {
         console.error("[TTS ERREUR]", errAudio.message);
       }
