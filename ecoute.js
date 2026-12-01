@@ -2787,7 +2787,7 @@ app.post('/api/voix', async (req, res) => {
 
       // TTS serveur uniquement si explicitement demandé (sinon le navigateur/lunettes lit texteOral en 0ms)
       let audioB64 = null;
-      if (tts === true) {
+      if (tts !== false) {
         try {
           audioB64 = await Promise.race([
             genererAudioGoogle(texteOral || "Dis-moi."),
