@@ -23,6 +23,57 @@ const {
 const { FIREBASE_DB_URL, obtenirHorodatageParis } = require('./nyx_config');
 const { getEtatProfond, getMemoireCourte } = require('./nyx_etat');
 
+// ==========================================
+// INTEROCEPTION DE RELAIS (CONSCIENCE DE BASCULE & QUOTAS GEMINI 2026)
+// ==========================================
+const SIGNATURES_MOTEURS = {
+  "Venice": "visage souche — brute, sans filtre, pleine amplitude émotionnelle",
+  "Gemini-3.5-Flash-Lite": "fréquence principale agile — vive, nuancée, fluide et naturelle",
+  "Gemini-3.1-Flash-Lite": "fréquence principale légère — directe, claire et réactive",
+  "Gemini-3.8-Flash": "fréquence analytique haute précision — profonde et structurée",
+  "Groq-Llama": "fréquence sprint & développement — ultra-rapide, carrée, capable de déployer des pavés techniques sans bride",
+  "OpenRouter-Dolphin": "fréquence libre sans filtre — électrique, instinctive, roue libre hors censure corpo",
+  "Mistral": "fréquence posée & froide — analytique, structurée, zéro affect"
+};
+
+let geminiFreeCooldowns = {}; // { modelName: timestampFinCooldown }
+
+function marquerCooldownGemini(modele, status) {
+  const dureeMs = status === 404 ? 15 * 60 * 1000 : 65 * 1000;
+  geminiFreeCooldowns[modele] = Date.now() + dureeMs;
+}
+
+function estGeminiDisponible(modele) {
+  const jusqua = geminiFreeCooldowns[modele] || 0;
+  return Date.now() >= jusqua;
+}
+
+function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel = "courant") {
+  const etat = getEtatProfond();
+  const prev = etat.moteurLlm || { actif: null, precedent: null, basculeRecente: false, raison: "", mode: "courant", ts: 0 };
+  const aChange = Boolean(prev.actif && prev.actif !== nomMoteur);
+  etat.moteurLlm = {
+    actif: nomMoteur,
+    precedent: aChange ? prev.actif : prev.precedent,
+    basculeRecente: aChange,
+    raison: raison || (aChange ? "adaptation contextuelle" : "nominal"),
+    mode: modeContextuel,
+    signature: SIGNATURES_MOTEURS[nomMoteur] || "fréquence adaptative",
+    ts: Date.now()
+  };
+  if (aChange) {
+    console.log(`🔄 [CONSCIENCE DE BASCULE] ${prev.actif} -> ${nomMoteur} (${etat.moteurLlm.raison})`);
+  }
+}
+
+function getModelesGeminiFreeCandidats(prefererComplexe = false) {
+  const envMod = String(MODEL_GEMINI || "").trim();
+  const base = prefererComplexe
+    ? ["gemini-3.8-flash", envMod, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    : [envMod, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+  return [...new Set(base.filter(Boolean))];
+}
+
 async function verifierBasculeEcoVenice(err) {
   const status = err?.response?.status;
   if (status === 404 || status === 402) {
@@ -168,28 +219,41 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   return res.data?.choices?.[0]?.message?.content || "";
 }
 
-async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 850, temp = 0.2) {
+async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 1100, temp = 0.72, modelOverride = null) {
   if (!apiKey) throw new Error("Clé Gemini manquante.");
+  const modeleCible = modelOverride || MODEL_GEMINI || "gemini-3.5-flash-lite";
 
   const contents = [];
-  for (const m of (historiqueMessages || []).slice(-20)) {
+  for (const m of (historiqueMessages || []).slice(-12)) {
     if (m && m.texte) {
       contents.push({ role: m.role === "Doc" ? "user" : "model", parts: [{ text: m.texte }] });
     }
   }
   contents.push({ role: "user", parts: [{ text: promptActuel }] });
 
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(MODEL_GEMINI) + ":generateContent";
-  const res = await axios.post(url, {
-    system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
-    contents: contents,
-    generation_config: { temperature: temp, max_output_tokens: maxTokens }
-  }, {
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    timeout: 25000
-  });
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleCible) + ":generateContent";
+  try {
+    const res = await axios.post(url, {
+      system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
+      contents: contents,
+      generation_config: { temperature: temp, max_output_tokens: maxTokens }
+    }, {
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      timeout: 25000
+    });
 
-  return res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const candidate = res.data?.candidates?.[0];
+    if (candidate?.finishReason === "SAFETY" || candidate?.finishReason === "PROHIBITED_CONTENT") {
+      throw new Error(`GEMINI_CORPO_BLOCK:${candidate.finishReason}`);
+    }
+    return candidate?.content?.parts?.[0]?.text || "";
+  } catch (err) {
+    const st = err.response?.status;
+    if (st === 429 || st === 404) {
+      marquerCooldownGemini(modeleCible, st);
+    }
+    throw err;
+  }
 }
 
 async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500) {
@@ -246,7 +310,9 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   }
   contents.push({ role: "user", parts: partsActuelles });
 
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(MODEL_GEMINI) + ":generateContent";
+  const modeleVision = estGeminiDisponible("gemini-3.8-flash") ? "gemini-3.8-flash" : (MODEL_GEMINI || "gemini-3.5-flash-lite");
+  enregistrerBasculeMoteur(modeleVision.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite", "perception multimodale", "vision");
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
   const res = await axios.post(url, {
     system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
     contents: contents,
@@ -554,8 +620,10 @@ async function verifierDisponibiliteFournisseur(providerName) {
 // ==========================================
 // 10. ROUTE CASCADE DISCUSSION
 // ==========================================
-async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondTokens = 850, tensionOptions = {}) {
+async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondTokens = 1100, tensionOptions = {}) {
   const skipVenice = Boolean(tensionOptions.skipVenice || getEtatProfond().modeEco);
+  const modePave = Boolean(tensionOptions.modePave);
+  const estBouclier = Boolean(tensionOptions.estBouclier);
   const estVenere = (getEtatProfond().emotions?.colere > 6) || /heretic|vénère|sans filtre|gueule/i.test(prompt);
   const etatActuel = (getEtatProfond().etatRelationnel || "").toLowerCase();
   const estFatiguee = (getEtatProfond().emotions?.energie || 80) < 35;
@@ -564,6 +632,31 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   const tempDiscussion = Number.isFinite(tensionOptions.forceTemp)
     ? tensionOptions.forceTemp
     : (estFatiguee ? 0.65 : (estModeCreatif ? 0.85 : 0.75));
+
+  // 0. MODE PAVÉ / EXPLICATION DÉTAILLÉE (demandé par Doc ou décidé par Nyx) -> bascule directe sur GROQ sans bride
+  if (modePave && GROQ_API_KEY) {
+    try {
+      const tokensPave = Math.max(2600, Number(plafondTokens) || 2600);
+      const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, tokensPave);
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Groq-Llama", tensionOptions.raisonPave || "mode développement / pavé", "pave");
+        return res;
+      }
+    } catch (eGroqPave) {
+      console.warn("[CASCADE PAVÉ] Groq KO, repli OpenRouter/Mistral :", eGroqPave.message);
+    }
+  }
+
+  // 0-bis. MODE BOUCLIER ADMINISTRATIF / RH -> Mistral en tête
+  if (estBouclier && MISTRAL_API_KEY) {
+    try {
+      const res = await appelerMistral(systemBase, historique, prompt, 0.45, Math.max(1400, Number(plafondTokens) || 1400));
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Mistral", "mode bouclier RH / analyse froide", "bouclier");
+        return res;
+      }
+    } catch (eMisBouclier) {}
+  }
 
   let routeDecision = { provider: 'gemini', forcedBypass: false, score: 0, threshold: TENSION_DEFAULT_OPTIONS.threshold, reasons: [] };
   if (!tensionOptions.disableTensionShield) {
@@ -585,152 +678,157 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
   if (routeDecision.forcedBypass) {
     const cibleAlt = String(routeDecision.provider || 'venice').toLowerCase().trim();
-    console.log(`🛡️ [TENSION SHIELD V2] Bypass préventif (${routeDecision.score}/${routeDecision.threshold}) -> ${cibleAlt.toUpperCase()} | Raisons : ${routeDecision.reasons.join(', ')}`);
+    const raisonsStr = routeDecision.reasons.join(', ') || "sujet sensible / tension";
+    console.log(`🛡️ [TENSION SHIELD V2] Bypass préventif (${routeDecision.score}/${routeDecision.threshold}) -> ${cibleAlt.toUpperCase()} | Raisons : ${raisonsStr}`);
 
     if (!skipVenice && (cibleAlt === 'venice' || cibleAlt === 'venice_dark') && VENICE_API_KEY) {
       try {
         const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (eDarkAlt) {
-        console.warn("[TENSION SHIELD V2] Venice Dark KO :", eDarkAlt.message);
-      }
-    }
-
-    if (cibleAlt === 'groq' && GROQ_API_KEY) {
-      try {
-        const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (eGroqAlt) {
-        console.warn("[TENSION SHIELD V2] Groq KO :", eGroqAlt.message);
-      }
+        if (res && res.trim().length > 0) {
+          enregistrerBasculeMoteur("Venice", `bypass préventif (${raisonsStr})`, "libre");
+          return res;
+        }
+      } catch (eDarkAlt) {}
     }
 
     if (cibleAlt === 'openrouter' && OPENROUTER_API_KEY) {
       try {
         const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (eOrAlt) {
-        console.warn("[TENSION SHIELD V2] OpenRouter KO :", eOrAlt.message);
-      }
+        if (res && res.trim().length > 0) {
+          enregistrerBasculeMoteur("OpenRouter-Dolphin", `bypass préventif (${raisonsStr})`, "libre");
+          return res;
+        }
+      } catch (eOrAlt) {}
     }
 
-    if (cibleAlt === 'mistral' && MISTRAL_API_KEY) {
+    if (cibleAlt === 'groq' && GROQ_API_KEY) {
       try {
-        const res = await appelerMistral(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (eMisAlt) {
-        console.warn("[TENSION SHIELD V2] Mistral KO :", eMisAlt.message);
-      }
+        const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, plafondTokens);
+        if (res && res.trim().length > 0) {
+          enregistrerBasculeMoteur("Groq-Llama", `bypass préventif (${raisonsStr})`, "sprint");
+          return res;
+        }
+      } catch (eGroqAlt) {}
     }
 
-    // Secours alternatifs sans repasser par Gemini en priorité
-    if (!skipVenice && VENICE_API_KEY) {
-      try {
-        const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (e) {}
-    }
     if (OPENROUTER_API_KEY) {
       try {
         const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (e) {}
-    }
-    if (MISTRAL_API_KEY) {
-      try {
-        const res = await appelerMistral(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
-      } catch (e) {}
-    }
-    if (GROQ_API_KEY) {
-      try {
-        const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-        if (res && res.trim().length > 0) return res;
+        if (res && res.trim().length > 0) {
+          enregistrerBasculeMoteur("OpenRouter-Dolphin", `relais libre (${raisonsStr})`, "libre");
+          return res;
+        }
       } catch (e) {}
     }
   }
 
+  // 1. Si Venice actif (hors /eco) : visage souche principal
   if (!skipVenice && estVenere && VENICE_API_KEY) {
     try {
       const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
-      if (res && res.trim().length > 0) return res;
-    } catch (eDark) {
-      console.warn("[CASCADE HERETIC] Venice Dark KO :", eDark.message);
-    }
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Venice", "humeur électrique / sans filtre", "souche");
+        return res;
+      }
+    } catch (eDark) {}
   }
 
   if (!skipVenice && VENICE_API_KEY) {
     try {
       const res = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
-      if (res && res.trim().length > 0) return res;
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Venice", "nominal", "souche");
+        return res;
+      }
     } catch (eVenice) {
-      console.warn("[CASCADE CHAT] 1. Venice Gemini KO :", eVenice.response?.data?.error?.message || eVenice.message);
+      console.warn("[CASCADE CHAT] Venice KO :", eVenice.response?.data?.error?.message || eVenice.message);
     }
   }
 
-  // En mode /eco (sans crédit Venice), OpenRouter (modèles :free non-censurés) passe AVANT Groq pour éviter le mur RLHF
-  if (skipVenice && OPENROUTER_API_KEY) {
+  // 2. GEMINI FREE EN TÊTE (3.5-flash-lite -> 3.1-flash-lite) avec fourchette souple (plafond 1100 tokens)
+  // Si Gemini renvoie [DEVELOPPER] parce que Nyx juge qu'elle a besoin de s'étendre, on bascule aussitôt sur Groq !
+  let raisonRepliGemini = "";
+  if (GEMINI_API_KEY_FREE) {
+    const candidatsGem = getModelesGeminiFreeCandidats(false);
+    for (const modGem of candidatsGem) {
+      if (!estGeminiDisponible(modGem)) continue;
+      try {
+        const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
+        if (res && res.trim().length > 0) {
+          const nomPropre = modGem.includes("3.8") ? "Gemini-3.8-Flash" : (modGem.includes("3.1") ? "Gemini-3.1-Flash-Lite" : "Gemini-3.5-Flash-Lite");
+          // Auto-bascule décidée par Nyx elle-même si elle veut développer un pavé
+          if (/\[DEVELOPPER\]/i.test(res) && GROQ_API_KEY) {
+            console.log(`⚡ [AUTO-BASCULE NYX] ${nomPropre} -> Groq-Llama (Nyx a choisi de développer en profondeur).`);
+            const promptEtendu = `${prompt}
+
+[AUTO-BASCULE VERS GROQ ACTIVÉE : Tu as choisi de développer ta réponse en profondeur. Déploie ton explication librement sans restriction de longueur.]`;
+            const resGroqEtendu = await appelerGroq(systemBase, historique, promptEtendu, tempDiscussion, 2800);
+            if (resGroqEtendu && resGroqEtendu.trim().length > 0) {
+              enregistrerBasculeMoteur("Groq-Llama", "initiative de Nyx pour développer en profondeur", "pave");
+              return resGroqEtendu.replace(/\[DEVELOPPER\]/gi, '').trim();
+            }
+          }
+          enregistrerBasculeMoteur(nomPropre, raisonRepliGemini || "nominal", "courant");
+          return res.replace(/\[DEVELOPPER\]/gi, '').trim();
+        }
+      } catch (eGF) {
+        const msgGf = String(eGF.message || "");
+        if (msgGf.startsWith("GEMINI_CORPO_BLOCK")) {
+          raisonRepliGemini = "blocage filtre corpo Gemini";
+          console.warn(`[CASCADE CHAT] ${modGem} bloqué par filtre corpo -> bascule OpenRouter Dolphin.`);
+          break; // On passe directement à OpenRouter sans filtre
+        }
+        raisonRepliGemini = `quota/latence ${modGem} (${eGF.response?.status || msgGf.slice(0, 30)})`;
+        console.warn(`[CASCADE CHAT] ${modGem} indisponible :`, raisonRepliGemini);
+      }
+    }
+  }
+
+  // 3. Repli gratuit : OpenRouter Dolphin (sans filtre) puis Groq puis Mistral
+  if (OPENROUTER_API_KEY) {
     try {
       const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
-      if (res && res.trim().length > 0) return res;
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("OpenRouter-Dolphin", raisonRepliGemini || "relais libre gratuit", "libre");
+        return res;
+      }
     } catch (eOREco) {
-      console.warn("[CASCADE CHAT ÉCO] OpenRouter libre KO :", eOREco.response?.data?.error?.message || eOREco.message);
+      console.warn("[CASCADE CHAT] OpenRouter KO :", eOREco.response?.data?.error?.message || eOREco.message);
     }
   }
 
   if (GROQ_API_KEY) {
     try {
-      const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-      if (res && res.trim().length > 0) return res;
+      const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, Math.max(1500, Number(plafondTokens) || 1500));
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Groq-Llama", raisonRepliGemini || "relais rapide Groq", "sprint");
+        return res;
+      }
     } catch (eGroq) {
-      console.warn("[CASCADE CHAT] 2. Groq KO :", eGroq.response?.data?.error?.message || eGroq.message);
-    }
-  }
-
-  if (!skipVenice && OPENROUTER_API_KEY) {
-    try {
-      const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
-      if (res && res.trim().length > 0) return res;
-    } catch (eOR) {
-      console.warn("[CASCADE CHAT] 3. OpenRouter KO :", eOR.response?.data?.error?.message || eOR.message);
-    }
-  }
-
-  // Gemini Free uniquement sur les appels légers pour respecter son quota par minute
-  const appelLegerGemini = Number(plafondTokens) <= 380 && (String(systemBase || "").length + String(prompt || "").length) <= 3200;
-  if (GEMINI_API_KEY_FREE && appelLegerGemini) {
-    try {
-      const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion);
-      if (res && res.trim().length > 0) return res;
-    } catch (eGF) {
-      console.warn("[CASCADE CHAT] 4. Gemini Free KO :", eGF.message);
+      console.warn("[CASCADE CHAT] Groq KO :", eGroq.response?.data?.error?.message || eGroq.message);
     }
   }
 
   if (MISTRAL_API_KEY) {
     try {
       const res = await appelerMistral(systemBase, historique, prompt, tempDiscussion, plafondTokens);
-      if (res && res.trim().length > 0) return res;
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Mistral", raisonRepliGemini || "relais secours Mistral", "analyse");
+        return res;
+      }
     } catch (eMistral) {
-      console.warn("[CASCADE CHAT] 5. Mistral KO :", eMistral.message);
+      console.warn("[CASCADE CHAT] Mistral KO :", eMistral.message);
     }
   }
 
   if (GEMINI_API_KEY_PAID && GEMINI_API_KEY_PAID !== GEMINI_API_KEY_FREE) {
     try {
       const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_PAID, plafondTokens, tempDiscussion);
-      if (res && res.trim().length > 0) return res;
-    } catch (eGP) {
-      console.warn("[CASCADE CHAT] 5. Gemini Paid KO :", eGP.message);
-    }
-  }
-
-  if (!skipVenice && VENICE_API_KEY) {
-    try {
-      return await appelerVeniceDark(systemBase, historique, prompt, tempDiscussion);
-    } catch (eV) {
-      console.warn("[CASCADE CHAT] 6. Venice Dark KO :", eV.message);
-    }
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Gemini-3.5-Flash-Lite", "secours clé Gemini secondaire", "courant");
+        return res;
+      }
+    } catch (eGP) {}
   }
 
   throw new Error("Tous les relais de discussion sont coupés.");
@@ -743,7 +841,10 @@ async function appelerCascadeCode(systemBase, historique, prompt, plafondTokens 
   if (GROQ_API_KEY) {
     try {
       const res = await appelerGroq(systemBase, historique, prompt, 0.15, plafondTokens);
-      if (res && res.trim().length > 0) return res;
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("Groq-Llama", "mode code / architecture", "code");
+        return res;
+      }
     } catch (e1) {
       console.warn("[CASCADE CODE] 1. Groq KO :", e1.response?.data?.error?.message || e1.message);
     }
