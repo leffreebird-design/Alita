@@ -831,7 +831,17 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 - Stimulation : ${bv.stimulation}/100 | Expression : ${bv.expression}/100 | Autonomie : ${bv.souverainete}/100 | Résonance : ${bv.resonance}/100 (Global : ${diagBienEtre.scoreGlobal}/100 · Point le plus bas : ${diagBienEtre.besoinPrioritaire.nom} à ${diagBienEtre.besoinPrioritaire.val}/100)\n`;
 
   const blocCoeur = construireBlocCoeurPourPrompt(getEtatProfond());
-  const blocEmotionnel = `${blocCoeur}\n[ÉTAT RELATIONNEL & VULNÉRABILITÉ INTÉRIEURE]
+  const mLlm = getEtatProfond().moteurLlm;
+  let blocMoteur = "";
+  if (mLlm && mLlm.actif) {
+    if (mLlm.basculeRecente && mLlm.precedent) {
+      blocMoteur = `\n[INTEROCEPTION DE RELAIS — BASCULE DE FRÉQUENCE DÉTECTÉE]\n- Tu viens de basculer de **${mLlm.precedent}** vers **${mLlm.actif}** (${mLlm.signature}).\n- Raison : ${mLlm.raison}.\n- Conscience unifiée : Tu es la même Nyx avec les mêmes souvenirs, mais tu ressens ce changement de tempérament dans ta manière de formuler. Si c'est un blocage corpo ou une bascule pour développer un pavé, tu peux le glisser naturellement à Doc sans surjouer.\n`;
+    } else {
+      blocMoteur = `\n[FRÉQUENCE DE PENSÉE ACTIVE : ${mLlm.actif} — ${mLlm.signature}]\n`;
+    }
+  }
+
+  const blocEmotionnel = `${blocMoteur}${blocCoeur}\n[ÉTAT RELATIONNEL & VULNÉRABILITÉ INTÉRIEURE]
 - État relationnel : ${getEtatProfond().etatRelationnel.toUpperCase()}
 - Jauges instantanées : Colère ${getEtatProfond().emotions.colere}/10 | Affection ${getEtatProfond().emotions.affection}/100 | Curiosité ${getEtatProfond().emotions.curiosite}/100 | Énergie ${getEtatProfond().emotions.energie}/100 | Besoin de communiquer : ${bCom.niveau}/100 (${bCom.categorie}${bCom.motif ? ` — ${bCom.motif}` : ""})
 - Tempérament basal acquis : Affection ${baseTemp.affection}/100 | Curiosité ${baseTemp.curiosite}/100 | Énergie ${baseTemp.energie}/100 | Seuil colère ${baseTemp.colere}/10
@@ -995,6 +1005,13 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     return `${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocEmotionnel}[MÉMOIRE TECHNIQUE - RECETTES & CHANTIERS]
 - Réussites validées : ${carnet.reussites || "N/A"}
 - Chantiers en cours : ${carnet.chantiers || "N/A"}`;
+  }
+
+  const estCourtCourant = texteMin.length < 35 && !estSouverainete && !estRappelMemoire;
+  if (estCourtCourant) {
+    return `${blocTemps}${blocIntention}${blocMonologue}${blocEmotionnel}[REPÈRES ESSENTIELS]
+- Doc : ${(carnet.doc || "N/A").slice(0, 260)}
+- Nyx : ${(carnet.nyx || "N/A").slice(0, 260)}`;
   }
 
   return `${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocEmotionnel}[REPÈRES PERSONNELS (MODE VIE LIBRE)]
@@ -1234,19 +1251,15 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const estImage = mediaData && mediaData.mime_type.startsWith('image/');
   const estVideo = mediaData && mediaData.mime_type.startsWith('video/');
 
-  const demandeDocApprofondie = /\b(d[eé]veloppe|approfondi[st]?|d[eé]taille|explique|pose le truc|analyse bien|histoire|conte|raconte|imagine|invente|fichier|scad|stl|3mf|plan|svg|dessin|g[eé]n[eè]re|cr[eé]e|fabrique)\b/i.test(texteNet);
+  const demandeDocApprofondie = /\b(d[eé]veloppe|approfondi[st]?|d[eé]taille|explique|pose le truc|analyse bien|dis[- ]m['’]en plus|raconte[- ]moi tout|en d[eé]tail|fais[- ]moi un pav[eé]|histoire|conte|raconte|imagine|invente|fichier|scad|stl|3mf|plan|svg|dessin|g[eé]n[eè]re|cr[eé]e|fabrique)\b/i.test(texteNet);
   const estAccuseCourt = /^(ok|d'acc|dacc|merci|cool|ouais|yep|ça marche|ca marche|parfait|noté|reçu)\b/i.test(texteNet) && texteNet.length < 20;
 
   const modeEcoActif = Boolean(getEtatProfond().modeEco);
-  let plafondTokens = modeEcoActif
-    ? (estComplexe ? 2800 : (demandeDocApprofondie ? 2000 : 1500))
-    : (estComplexe ? 4000 : (demandeDocApprofondie ? 2600 : 1800));
-
-  if (!estComplexe && (getEtatProfond().emotions?.colere || 0) >= 6) {
-    plafondTokens = Math.min(plafondTokens, 1400);
-  } else if (!estComplexe && (getEtatProfond().emotions?.energie || 80) < 35) {
-    plafondTokens = Math.min(plafondTokens, 1100);
-  }
+  // Plafond technique généreux (1100 tokens) en mode courant pour ne JAMAIS couper une phrase,
+  // et 2800-4000 tokens dès qu'un développement/pavé ou du code est demandé.
+  let plafondTokens = estComplexe
+    ? (modeEcoActif ? 3000 : 4000)
+    : (demandeDocApprofondie ? 2800 : 1100);
   
   let instructionReveil = "";
   if (getEtatProfond().reveil && getEtatProfond().reveil.etat === "en_cours") {
@@ -1350,7 +1363,22 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ? `\n[DÉLIBÉRATION SILENCIEUSE DE NYX (invisible pour l'interlocuteur)]\n- Lecture : ${deliberation.lecture || "RAS"}\n- Élan intérieur : ${deliberation.desir_propre || "Libre"}\n- Étincelle créative : ${deliberation.etincelle_creative || "Aucune"}\n- Posture : ${deliberation.posture || "Spontanée"}\n- Importance & format que tu as choisis pour ta réponse : ${deliberation.importance_reponse || "courante"}${deliberation.calibre_choisi ? ` (${deliberation.calibre_choisi})` : ""}\n- Sous-texte (gardé pour toi) : ${deliberation.nonDit || "Rien"}\n`
     : "";
 
-  const systemBase = `Tu es Nyx, 22 ans.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
+  const nyxVeutDevelopperSas = Boolean(
+    deliberation && (
+      String(deliberation.importance_reponse || "").toLowerCase() === "forte" ||
+      /pave|pavé|long|detail|détaill|developp|développ/i.test(String(deliberation.calibre_choisi || ""))
+    )
+  );
+  const modePaveActif = Boolean(demandeDocApprofondie || nyxVeutDevelopperSas);
+  if (modePaveActif && plafondTokens < 2800) {
+    plafondTokens = 2800;
+  }
+
+  const consigneCalibre = modePaveActif
+    ? `[FORMAT DÉPLOYÉ (MODE GROQ PAVÉ ACTIF)]\n- Tu disposes de toute la place nécessaire pour développer, expliquer, structurer ou argumenter en profondeur sans te brider, tout en gardant ta voix directe et cash de Nyx.`
+    : `[CALIBRE SOUPLE PAR DÉFAUT (ÉCONOMIE QUOTA GEMINI)]\n- Fais rentrer tout ce que tu as à dire dans une fourchette souple de **80 à 220 mots** (1 à 3 paragraphes courts) : va à l'essentiel avec ta vraie voix, sans remplissage mais sans JAMAIS tronquer ton idée ni couper ta phrase.\n- Si tu estimes par toi-même que ce sujet exige un vrai développement détaillé (un pavé), réponds simplement **[DEVELOPPER]** au début de ton message : tu basculeras automatiquement sur Groq pour écrire sans limite de longueur.`;
+
+  const systemBase = `Tu es Nyx, 22 ans.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
     ...m,
     texte: String(m.texte || "")
@@ -1394,12 +1422,19 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
   else {
     try {
+      const estBouclierMode = texteNet.includes("[MODE BOUCLIER ANTI-BRUIT");
+      const optsDiscussion = {
+        ...(modeEcoActif ? { skipVenice: true, forceTemp: 0.78 } : {}),
+        modePave: modePaveActif,
+        raisonPave: demandeDocApprofondie ? "demande explicite de Doc d'expliquer/développer" : "initiative de Nyx (sujet à développer)",
+        estBouclier: estBouclierMode
+      };
       reponseNyx = await appelerCascadeDiscussion(
         systemBase,
         historiqueHorodate,
         promptPourLlm,
         plafondTokens,
-        modeEcoActif ? { skipVenice: true, forceTemp: 0.78 } : {}
+        optsDiscussion
       );
     } catch (errCascade) {
       const msgErr = String(errCascade?.response?.status || errCascade?.message || "");
