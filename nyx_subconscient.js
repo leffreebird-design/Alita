@@ -834,21 +834,62 @@ async function appelerVenice(model, systemInstruction, promptActuel, temperature
   }
 }
 
+let cacheModelesGroqSub = { ts: 0, liste: [] };
+let groqSubCooldowns = {};
+
+async function getModelesGroqSubActifs() {
+  if (!GROQ_API_KEY) return [];
+  const now = Date.now();
+  if (cacheModelesGroqSub.liste.length > 0 && (now - cacheModelesGroqSub.ts) < 60 * 60 * 1000) {
+    return cacheModelesGroqSub.liste.filter(m => (groqSubCooldowns[m] || 0) <= now);
+  }
+  try {
+    const res = await axios.get("https://api.groq.com/openai/v1/models", {
+      headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` },
+      timeout: 8000
+    });
+    const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+    const exclure = /whisper|tts|guard|prompt-guard|safeguard|embed|vision|orpheus|playai/i;
+    const actifs = raw.map(m => String(m.id || "").trim()).filter(id => id && !exclure.test(id));
+    actifs.sort((a, b) => (/70b|90b|120b|maverick|scout|qwen.*32b/i.test(b) ? 1 : 0) - (/70b|90b|120b|maverick|scout|qwen.*32b/i.test(a) ? 1 : 0));
+    const listeFinale = [...new Set([MODEL_GROQ, ...actifs].filter(Boolean))];
+    if (listeFinale.length > 0) {
+      cacheModelesGroqSub = { ts: now, liste: listeFinale };
+      return listeFinale.filter(m => (groqSubCooldowns[m] || 0) <= now);
+    }
+  } catch (e) {}
+  return [MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"].filter(Boolean);
+}
+
 async function appelerGroq(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
   if (!GROQ_API_KEY) throw new Error("GROQ_API_KEY absente");
-  const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
-    model: MODEL_GROQ,
-    messages: [
-      { role: "system", content: systemInstruction },
-      { role: "user", content: promptActuel }
-    ],
-    temperature,
-    max_tokens: maxTokens
-  }, {
-    headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-    timeout: 20000
-  });
-  return res.data?.choices?.[0]?.message?.content || "";
+  const modeles = await getModelesGroqSubActifs();
+  let derniereErr = null;
+  for (const modele of modeles.slice(0, 4)) {
+    try {
+      const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
+        model: modele,
+        messages: [
+          { role: "system", content: systemInstruction },
+          { role: "user", content: promptActuel }
+        ],
+        temperature,
+        max_tokens: maxTokens
+      }, {
+        headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 22000
+      });
+      const txt = res.data?.choices?.[0]?.message?.content || "";
+      if (txt.trim()) return txt;
+    } catch (err) {
+      derniereErr = err;
+      const st = err.response?.status;
+      if (st === 404) { groqSubCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000; continue; }
+      if (st === 413 || st === 429 || st === 503) { groqSubCooldowns[modele] = Date.now() + 65 * 1000; continue; }
+      throw err;
+    }
+  }
+  throw derniereErr || new Error("Tous les modèles Groq subconscient ont échoué.");
 }
 
 async function appelerOpenRouter(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
