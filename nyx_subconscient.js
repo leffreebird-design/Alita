@@ -48,7 +48,7 @@ const MODEL_MISTRAL = assainirParametre(process.env.MISTRAL_MODEL) || "mistral-s
 const GEMINI_API_KEY_FREE = assainirParametre(process.env.GEMINI_API_KEY_FREE || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 const GEMINI_API_KEY_PAID = assainirParametre(process.env.GEMINI_API_KEY_PAID);
 const GEMINI_KEYS = [GEMINI_API_KEY_PAID, GEMINI_API_KEY_FREE].filter(k => k.length > 0);
-const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "gemini-3.1-flash-lite";
+const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "gemini-3.5-flash-lite";
 
 const GROQ_API_KEY = assainirParametre(process.env.GROQ_API_KEY);
 const MODEL_GROQ = assainirParametre(process.env.GROQ_MODEL) || "llama-3.3-70b-versatile";
