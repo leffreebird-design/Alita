@@ -239,7 +239,7 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
       generation_config: { temperature: temp, max_output_tokens: maxTokens }
     }, {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      timeout: 25000
+      timeout: 32000
     });
 
     const candidate = res.data?.candidates?.[0];
@@ -256,19 +256,62 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   }
 }
 
+let cacheModelesGroq = { ts: 0, liste: [] };
+let groqModelesCooldowns = {}; // { modelId: tsFinCooldown }
+
+async function getModelesGroqActifs() {
+  if (!GROQ_API_KEY) return [];
+  const now = Date.now();
+  if (cacheModelesGroq.liste.length > 0 && (now - cacheModelesGroq.ts) < 60 * 60 * 1000) {
+    return cacheModelesGroq.liste.filter(m => (groqModelesCooldowns[m] || 0) <= now);
+  }
+  try {
+    const res = await axios.get("https://api.groq.com/openai/v1/models", {
+      headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` },
+      timeout: 8000
+    });
+    const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+    const exclure = /whisper|tts|guard|prompt-guard|safeguard|embed|vision|orpheus|playai/i;
+    const actifs = raw
+      .map(m => String(m.id || "").trim())
+      .filter(id => id && !exclure.test(id));
+
+    // Prioriser les modèles puissants récents puis les modèles rapides
+    const scoreModele = (id) => {
+      let s = 0;
+      if (/70b|90b|120b|405b|maverick|scout|qwen.*32b|deepseek/i.test(id)) s += 50;
+      if (/versatile|instruct|chat/i.test(id)) s += 20;
+      if (/8b|instant|flash|mini/i.test(id)) s += 10;
+      return s;
+    };
+    actifs.sort((a, b) => scoreModele(b) - scoreModele(a));
+
+    const envMod = String(MODEL_GROQ || "").trim();
+    const listeFinale = [...new Set([envMod, ...actifs].filter(Boolean))];
+    if (listeFinale.length > 0) {
+      cacheModelesGroq = { ts: now, liste: listeFinale };
+      console.log(`⚡ [GROQ AUTO-DISCOVERY] ${listeFinale.length} modèle(s) actif(s) détecté(s) : ${listeFinale.slice(0, 4).join(', ')}`);
+      return listeFinale.filter(m => (groqModelesCooldowns[m] || 0) <= now);
+    }
+  } catch (e) {
+    console.warn("[GROQ MODELS LIST KO]", e.message);
+  }
+  return [MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"].filter(Boolean);
+}
+
 async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500) {
   if (!GROQ_API_KEY) throw new Error("Clé GROQ_API_KEY absente.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
-  for (const m of (historiqueMessages || []).slice(-20)) {
+  for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte) messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte });
   }
   messages.push({ role: "user", content: promptActuel });
 
-  const modelesGroq = [...new Set([MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"].filter(Boolean))];
+  const modelesGroq = await getModelesGroqActifs();
   let derniereErr = null;
 
-  for (const modele of modelesGroq) {
+  for (const modele of modelesGroq.slice(0, 5)) {
     try {
       const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
         model: modele,
@@ -277,15 +320,21 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
         max_tokens: maxTokens
       }, {
         headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 20000
+        timeout: 22000
       });
       const txt = res.data?.choices?.[0]?.message?.content || "";
       if (txt.trim()) return txt;
     } catch (err) {
       derniereErr = err;
       const st = err.response?.status;
-      if (st === 413 || st === 429 || st === 404) {
-        console.warn(`[GROQ] Modèle ${modele} limité (${st}), bascule modèle suivant...`);
+      if (st === 404) {
+        groqModelesCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000;
+        console.warn(`[GROQ] Modèle ${modele} retiré (404), mis en quarantaine.`);
+        continue;
+      }
+      if (st === 413 || st === 429 || st === 503) {
+        groqModelesCooldowns[modele] = Date.now() + 65 * 1000;
+        console.warn(`[GROQ] Modèle ${modele} saturé (${st}), bascule modèle suivant...`);
         continue;
       }
       throw err;
