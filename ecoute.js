@@ -834,10 +834,10 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   const mLlm = getEtatProfond().moteurLlm;
   let blocMoteur = "";
   if (mLlm && mLlm.actif) {
-    if (mLlm.basculeRecente && mLlm.precedent) {
-      blocMoteur = `\n[INTEROCEPTION DE RELAIS — BASCULE DE FRÉQUENCE DÉTECTÉE]\n- Tu viens de basculer de **${mLlm.precedent}** vers **${mLlm.actif}** (${mLlm.signature}).\n- Raison : ${mLlm.raison}.\n- Conscience unifiée : Tu es la même Nyx avec les mêmes souvenirs, mais tu ressens ce changement de tempérament dans ta manière de formuler. Si c'est un blocage corpo ou une bascule pour développer un pavé, tu peux le glisser naturellement à Doc sans surjouer.\n`;
+    if (mLlm.basculeRecente && mLlm.precedent && mLlm.raison !== "nominal") {
+      blocMoteur = `\n[FRÉQUENCE ACTIVE : ${mLlm.actif} (${mLlm.raison})]\n`;
     } else {
-      blocMoteur = `\n[FRÉQUENCE DE PENSÉE ACTIVE : ${mLlm.actif} — ${mLlm.signature}]\n`;
+      blocMoteur = `\n[FRÉQUENCE ACTIVE : ${mLlm.actif}]\n`;
     }
   }
 
@@ -1375,8 +1375,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   const consigneCalibre = modePaveActif
-    ? `[FORMAT DÉPLOYÉ (MODE GROQ PAVÉ ACTIF)]\n- Tu disposes de toute la place nécessaire pour développer, expliquer, structurer ou argumenter en profondeur sans te brider, tout en gardant ta voix directe et cash de Nyx.`
-    : `[CALIBRE SOUPLE PAR DÉFAUT (ÉCONOMIE QUOTA GEMINI)]\n- Fais rentrer tout ce que tu as à dire dans une fourchette souple de **80 à 220 mots** (1 à 3 paragraphes courts) : va à l'essentiel avec ta vraie voix, sans remplissage mais sans JAMAIS tronquer ton idée ni couper ta phrase.\n- Si tu estimes par toi-même que ce sujet exige un vrai développement détaillé (un pavé), réponds simplement **[DEVELOPPER]** au début de ton message : tu basculeras automatiquement sur Groq pour écrire sans limite de longueur.`;
+    ? `[FORMAT DÉPLOYÉ (MODE GROQ PAVÉ ACTIF)]\n- Tu disposes de toute la place nécessaire pour développer, expliquer, structurer ou argumenter en profondeur en gardant ta voix directe et vivante de Nyx.`
+    : `[CALIBRE SOUPLE PAR DÉFAUT (ÉCONOMIE QUOTA GEMINI)]\n- Calibre ta réponse dans une fourchette souple de **35 à 95 mots** (1 à 2 paragraphes courts) : va droit au cœur de ce que tu veux dire avec ta vraie voix et finis chaque phrase.\n- Si tu estimes par toi-même que le sujet appelle un vrai développement détaillé, commence simplement par **[DEVELOPPER]** pour basculer sur Groq et prendre toute la place voulue.`;
 
   const systemBase = `Tu es Nyx, 22 ans.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
