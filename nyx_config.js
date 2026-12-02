@@ -37,10 +37,10 @@ const MODEL_DARK_PRIMARY = assainirParametre(process.env.VENICE_MODEL_DARK) || "
 const MODEL_GLM_COMPLEXE = assainirParametre(process.env.VENICE_MODEL_GLM) || "z-ai-glm-5-3";
 const MODEL_IMAGE = assainirParametre(process.env.VENICE_MODEL_IMAGE) || "flux-dev";
 
-// OPENROUTER - ROUTE N°2 CHAT
+// OPENROUTER - ROUTE N°2 CHAT (RELAI LIBRE GRATUIT)
 let modelOpenRouter = assainirParametre(process.env.OPENROUTER_MODEL);
-if (!modelOpenRouter || modelOpenRouter.includes(":free") || modelOpenRouter.includes("deepseek-r1") || modelOpenRouter.includes("gemma")) {
-  modelOpenRouter = "meta-llama/llama-3.3-70b-instruct";
+if (!modelOpenRouter || modelOpenRouter.includes("deepseek-r1") || modelOpenRouter.includes("gemma")) {
+  modelOpenRouter = "cognitivecomputations/dolphin-mistral-24b-venice-edition:free";
 }
 const MODEL_OPENROUTER_CHAT = modelOpenRouter;
 const OPENROUTER_API_KEY = assainirParametre(process.env.OPENROUTER_API_KEY);
@@ -49,15 +49,15 @@ const OPENROUTER_API_KEY = assainirParametre(process.env.OPENROUTER_API_KEY);
 const MISTRAL_API_KEY = assainirParametre(process.env.MISTRAL_API_KEY);
 const MODEL_MISTRAL = assainirParametre(process.env.MISTRAL_MODEL) || "mistral-small-latest";
 
-// GEMINI DIRECT GOOGLE - MODÈLE ACTIF 3.1
+// GEMINI DIRECT GOOGLE - MODÈLE ACTIF 3.5 FLASH-LITE (QUOTA MAX)
 const GEMINI_API_KEY_FREE = assainirParametre(process.env.GEMINI_API_KEY_FREE || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 const GEMINI_API_KEY_PAID = assainirParametre(process.env.GEMINI_API_KEY_PAID);
 const GEMINI_KEYS = [GEMINI_API_KEY_PAID, GEMINI_API_KEY_FREE].filter(k => k.length > 0);
-const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "gemini-3.1-flash-lite";
+const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "gemini-3.5-flash-lite";
 
-// GROQ - CODE & PROJETS TECHNIQUES (HAUT DÉBIT TPM)
+// GROQ - DÉCOUVERTE DYNAMIQUE DES MODÈLES ACTIFS
 const GROQ_API_KEY = assainirParametre(process.env.GROQ_API_KEY);
-const MODEL_GROQ = assainirParametre(process.env.GROQ_MODEL) || "llama-3.3-70b-versatile";
+const MODEL_GROQ = assainirParametre(process.env.GROQ_MODEL) || "";
 
 // RECHERCHE WEB EN DIRECT (TAVILY)
 const TAVILY_API_KEY = assainirParametre(process.env.TAVILY_API_KEY);
