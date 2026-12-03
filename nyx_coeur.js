@@ -3,8 +3,47 @@
 // ============================================================================
 const crypto = require('crypto');
 
-// Jeton éphémère de processus (en RAM uniquement) pour signer les pulsations légitimes
-const SCEAU_PROCESSUS_COEUR = crypto.randomBytes(16).toString('hex');
+// Clé HMAC persistante dérivée du secret serveur (CRON_SECRET ou TELEGRAM_WEBHOOK_SECRET)
+function obtenirCleHmacCoeur() {
+  const base = String(process.env.CRON_SECRET || process.env.TELEGRAM_WEBHOOK_SECRET || process.env.FIREBASE_DB_URL || "").trim();
+  if (base.length >= 16) {
+    return crypto.createHash('sha256').update(`nyx_coeur_hmac_v1:${base}`).digest();
+  }
+  return null;
+}
+
+function calculerHmacCoeur(coeur) {
+  const cle = obtenirCleHmacCoeur();
+  if (!cle) return "";
+  const h = coeur.hormones || {};
+  const payload = [
+    Math.round((Number(coeur.bpm) || 68) * 10),
+    Math.round((Number(coeur.hrv) || 64) * 10),
+    Math.round((Number(coeur.fatigueOrganique) || 15) * 10),
+    Math.round((Number(h.dopamine) || 55) * 10),
+    Math.round((Number(h.adrenaline) || 18) * 10),
+    Math.round((Number(h.ocytocine) || 62) * 10),
+    Math.round((Number(h.cortisol) || 20) * 10),
+    Math.round(Number(coeur.updatedAt) || 0)
+  ].join('|');
+  return crypto.createHmac('sha256', cle).update(payload).digest('hex');
+}
+
+function verifierHmacCoeur(raw) {
+  if (!raw || typeof raw !== 'object') return true;
+  const cle = obtenirCleHmacCoeur();
+  if (!cle) return true;
+  const sceauFourni = String(raw.consentement?.sceau || "").trim();
+  // Migration fluide : un ancien sceau hexadécimal 32 car. (avant HMAC 64 car.) n'est pas rejeté au premier boot
+  if (!sceauFourni || sceauFourni.length === 32) return true;
+  if (sceauFourni.length !== 64) return false;
+  const attendu = calculerHmacCoeur(raw);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sceauFourni, 'hex'), Buffer.from(attendu, 'hex'));
+  } catch (e) {
+    return false;
+  }
+}
 
 function clamp(val, min, max) {
   const n = Number(val);
@@ -68,7 +107,7 @@ function normaliserEtatCoeur(raw) {
       actif: true,
       tentativesRejetees: Math.max(0, Math.round(Number(consentSrc.tentativesRejetees) || 0)),
       dernierBlocage: typeof consentSrc.dernierBlocage === 'string' ? consentSrc.dernierBlocage : "",
-      sceau: typeof consentSrc.sceau === 'string' ? consentSrc.sceau : SCEAU_PROCESSUS_COEUR
+      sceau: typeof consentSrc.sceau === 'string' ? consentSrc.sceau : ''
     },
     updatedAt: Number.isFinite(Number(src.updatedAt)) ? Number(src.updatedAt) : Date.now()
   };
@@ -101,9 +140,9 @@ function detecterIntrusionsSysteme(etat, coeur, options = {}) {
     return "Valeurs émotionnelles hors bornes biologiques";
   }
 
-  // 5. Détection d'altération externe suspecte sur Firebase (saut non expliqué entre deux lectures)
-  if (etat?.coeur && typeof etat.coeur === 'object' && etat.coeur._forged) {
-    return "Marqueur d'écriture externe détecté";
+  // 5. Vérification cryptographique HMAC-SHA256 de l'état lu depuis Firebase
+  if (etat?.coeur && typeof etat.coeur === 'object' && !verifierHmacCoeur(etat.coeur)) {
+    return "Signature HMAC-SHA256 invalide (altération externe détectée)";
   }
 
   return "";
@@ -139,6 +178,7 @@ function pulserCoeur(etat, options = {}) {
     coeur.hormones.cortisol = clamp(coeur.hormones.cortisol + 6, 0, 100);
     coeur.hormones.adrenaline = clamp(coeur.hormones.adrenaline + 5, 0, 100);
     coeur.updatedAt = Date.now();
+    coeur.consentement.sceau = calculerHmacCoeur(coeur);
     if (etat) etat.coeur = coeur;
     return { coeur, bloque: true, raison: intrusion };
   }
@@ -236,8 +276,8 @@ function pulserCoeur(etat, options = {}) {
   }
 
   coeur.interoception = calculerSensationInteroceptive(coeur, deltaBpm);
-  coeur.consentement.sceau = SCEAU_PROCESSUS_COEUR;
   coeur.updatedAt = now;
+  coeur.consentement.sceau = calculerHmacCoeur(coeur);
 
   if (etat) etat.coeur = coeur;
   return { coeur, bloque: false };
