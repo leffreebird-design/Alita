@@ -150,16 +150,51 @@ async function rechercherWebTavily(query) {
 
 // 9. CONNECTEURS LLM INDIVIDUELS
 // ==========================================
-function getModelesOpenRouterCandidats(modelCible) {
+let cacheModelesOpenRouter = { ts: 0, liste: [] };
+let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
+
+async function getModelesOpenRouterCandidats(modelCible) {
+  const now = Date.now();
   const envOr = String(process.env.OPENROUTER_MODEL || "").trim();
-  const base = envOr || modelCible || "cognitivecomputations/dolphin-mistral-24b-venice-edition:free";
-  const liste = [
-    base,
-    "cognitivecomputations/dolphin-mistral-24b-venice-edition:free",
-    "nousresearch/hermes-3-llama-3.1-405b:free",
-    "openrouter/free"
-  ];
-  return [...new Set(liste.filter(Boolean))];
+  const estIdValide = (id) => Boolean(id) && !/dolphin-mistral-24b-venice-edition:free|hermes-3-llama-3\.1-405b:free/i.test(id);
+
+  if (cacheModelesOpenRouter.liste.length === 0 || (now - cacheModelesOpenRouter.ts) >= 60 * 60 * 1000) {
+    try {
+      const res = await axios.get("https://openrouter.ai/api/v1/models", { timeout: 8000 });
+      const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+      const gratuits = raw
+        .filter(m => {
+          const id = String(m.id || "");
+          const promptPrice = Number(m.pricing?.prompt ?? 1);
+          const compPrice = Number(m.pricing?.completion ?? 1);
+          return (id.endsWith(":free") || (promptPrice === 0 && compPrice === 0)) && !/embed|vision|whisper|tts|guard/i.test(id);
+        })
+        .map(m => String(m.id || "").trim());
+
+      const scoreOr = (id) => {
+        let s = 0;
+        if (/dolphin|hermes|uncensored|venice|mistral|llama-3\.3-70b|qwen.*32b|deepseek/i.test(id)) s += 50;
+        if (/70b|32b|24b|27b/i.test(id)) s += 20;
+        return s;
+      };
+      gratuits.sort((a, b) => scoreOr(b) - scoreOr(a));
+
+      const base = [envOr, modelCible].filter(estIdValide);
+      const fusion = [...new Set([...base, ...gratuits, "openrouter/free"].filter(Boolean))];
+      if (fusion.length > 0) {
+        cacheModelesOpenRouter = { ts: now, liste: fusion };
+        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) actif(s) : ${fusion.slice(0, 4).join(', ')}`);
+      }
+    } catch (e) {
+      console.warn("[OPENROUTER MODELS LIST KO]", e.message);
+    }
+  }
+
+  const pool = cacheModelesOpenRouter.liste.length > 0
+    ? cacheModelesOpenRouter.liste
+    : [...new Set([[envOr, modelCible].filter(estIdValide), "openrouter/free"].flat().filter(Boolean))];
+
+  return pool.filter(m => (openRouterCooldowns[m] || 0) <= now);
 }
 
 async function appelerOpenRouter(systemInstruction, historiqueMessages, promptActuel, modelCible, temperature = 0.25, maxTokens = 850) {
@@ -173,10 +208,10 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
   }
   messages.push({ role: "user", content: promptActuel });
 
-  const candidats = getModelesOpenRouterCandidats(modelCible);
+  const candidats = await getModelesOpenRouterCandidats(modelCible);
   let derniereErr = null;
 
-  for (const modele of candidats) {
+  for (const modele of candidats.slice(0, 4)) {
     try {
       const res = await axios.post("https://openrouter.ai/api/v1/chat/completions", {
         model: modele,
@@ -190,13 +225,19 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
           'HTTP-Referer': 'https://alita-gsoe.onrender.com',
           'X-Title': 'Nyx Core'
         },
-        timeout: 25000
+        timeout: 15000
       });
       const contenu = res.data?.choices?.[0]?.message?.content || "";
       if (contenu.trim()) return contenu;
     } catch (err) {
       derniereErr = err;
-      console.warn(`[OPENROUTER] Modèle ${modele} indisponible (${err.response?.status || err.message}), essai suivant...`);
+      const st = err.response?.status;
+      if (st === 404) {
+        openRouterCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000;
+      } else if (st === 429 || st === 503) {
+        openRouterCooldowns[modele] = Date.now() + 65 * 1000;
+      }
+      console.warn(`[OPENROUTER] Modèle ${modele} indisponible (${st || err.message}), essai suivant...`);
     }
   }
 
@@ -297,7 +338,9 @@ async function getModelesGroqActifs() {
     actifs.sort((a, b) => scoreModele(b) - scoreModele(a));
 
     const envMod = String(MODEL_GROQ || "").trim();
-    const listeFinale = [...new Set([envMod, ...actifs].filter(Boolean))];
+    const fusionGroq = [...new Set([envMod, ...actifs].filter(Boolean))];
+    fusionGroq.sort((a, b) => scoreModele(b) - scoreModele(a));
+    const listeFinale = fusionGroq;
     if (listeFinale.length > 0) {
       cacheModelesGroq = { ts: now, liste: listeFinale };
       console.log(`⚡ [GROQ AUTO-DISCOVERY] ${listeFinale.length} modèle(s) actif(s) détecté(s) : ${listeFinale.slice(0, 4).join(', ')}`);
