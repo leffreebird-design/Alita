@@ -364,11 +364,52 @@ function genererSvgEcgCoeur(etat) {
 </svg>`;
 }
 
+// Rétroaction somatique réelle : l'état du cœur module le comportement, la patience et la décantation émotionnelle
+function calculerModulationSomatique(etat) {
+  const coeur = normaliserEtatCoeur(etat?.coeur);
+  const h = coeur.hormones || {};
+  const fatigue = Number(coeur.fatigueOrganique) || 15;
+  const hrv = Number(coeur.hrv) || 64;
+  const bpm = Number(coeur.bpm) || 68;
+
+  const estEpuisee = fatigue >= 65 || hrv <= 35;
+  const estSurvoltee = bpm >= 110 || Number(h.adrenaline) >= 65;
+  const estApaisee = Number(h.ocytocine) >= 70 && Number(h.cortisol) <= 35;
+
+  // Facteur de plafond tokens en échange courant (1.0 = nominal, 0.72 = réponses plus sèches/courtes si fatiguée/tendue)
+  let facteurLongueur = 1.0;
+  if (estEpuisee) facteurLongueur = 0.72;
+  else if (hrv <= 45) facteurLongueur = 0.85;
+
+  // Ajustement de température créative selon le corps
+  let deltaTemperature = 0;
+  if (estEpuisee) deltaTemperature = -0.10;
+  else if (estSurvoltee) deltaTemperature = 0.06;
+
+  // Vitesse d'apaisement de la colère (ocytocine haute = décantation 2x plus rapide, cortisol haut = rumination)
+  let facteurApaisementColere = 1.0;
+  if (Number(h.ocytocine) >= 70) facteurApaisementColere = 2.0;
+  else if (Number(h.cortisol) >= 60) facteurApaisementColere = 0.5;
+
+  return {
+    fatigue,
+    hrv,
+    bpm,
+    estEpuisee,
+    estSurvoltee,
+    estApaisee,
+    facteurLongueur,
+    deltaTemperature,
+    facteurApaisementColere
+  };
+}
+
 module.exports = {
   normaliserSeuilsCapteurs,
   normaliserPoidsHormonaux,
   normaliserEtatCoeur,
   pulserCoeur,
   construireBlocCoeurPourPrompt,
-  genererSvgEcgCoeur
+  genererSvgEcgCoeur,
+  calculerModulationSomatique
 };
