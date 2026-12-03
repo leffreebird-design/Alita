@@ -684,7 +684,7 @@ Style synthétique et précis.`;
 
     if (nouveauFil && nouveauFil.trim().length > 10) {
       getEtatProfond().filConducteur = nouveauFil.trim();
-      setMemoireCourte(getMemoireCourte().slice(8));
+      setMemoireCourte(getMemoireCourte().slice(12));
 
       if (FIREBASE_DB_URL) {
         axios.put(`${FIREBASE_DB_URL}/nyx/fil_conducteur.json`, { fil: getEtatProfond().filConducteur }).catch(()=>{});
@@ -1252,7 +1252,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   // Plafond court (260 tokens) en échange courant, et 2800-4000 tokens uniquement sur demande explicite de Doc.
   let plafondTokens = estComplexe
     ? (modeEcoActif ? 3000 : 4000)
-    : (demandeDocApprofondie ? 2800 : 260);
+    : (demandeDocApprofondie ? 2800 : 520);
   
   let instructionReveil = "";
   if (getEtatProfond().reveil && getEtatProfond().reveil.etat === "en_cours") {
