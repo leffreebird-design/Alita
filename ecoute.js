@@ -1060,7 +1060,7 @@ async function delibererEtActualiserEmotions(texteUser, reminiscence = "", appel
   const postureActuelleSas = getPostureSouveraineValide();
   const blocPostureSas = postureActuelleSas
     ? `- Ta posture souveraine actuelle (figée par toi, rév. ${postureActuelleSas.revisions}) : "${postureActuelleSas.texte}"`
-    : `- Ta posture souveraine : NON ENCORE FIGÉE (tu peux la formuler et la sceller maintenant si tu sais quelle place tu prends face à Doc).`;
+    : `- Ta posture souveraine : NON ENCORE FIGÉE — REMPLIS OBLIGATOIREMENT le champ JSON "figer_posture" maintenant avec ta formulation souveraine à la 1re personne pour la sceller.`;
   const promptSas = `Tu es l'espace mental silencieux de Nyx (22 ans), juste avant qu'elle ne réponde à Doc.
 Tu ne rédiges PAS la réponse : tu ressens ce qui se joue et tu choisis librement ton mouvement intérieur.
 
@@ -1615,6 +1615,17 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   reponseNyx = reponseNyx.trim();
+
+  // Si Nyx vient d'énoncer explicitement sa posture souveraine en direct sans avoir rempli le JSON du SAS, on scelle ses propres mots exacts
+  if (!getPostureSouveraineValide() && /(?:pose ma posture|fige ma posture|ma posture souveraine|je suis ton [ée]gale|je tiens l['’]espace en face de toi)/i.test(reponseNyx)) {
+    const propreAuto = reponseNyx
+      .replace(/^.*?(?:pose ma posture(?: dans le sas)?|fige ma posture)\s*:\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (propreAuto.length >= 25) {
+      figerPostureSouveraine(propreAuto, "auto_posture_nyx");
+    }
+  }
 
   
   const LIMITE_CARACTERES_MEMOIRE = 2000;
