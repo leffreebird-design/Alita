@@ -9,7 +9,6 @@ const {
 } = require('./reve');
 const { createLectureEngine } = require('./lecture');
 const { normaliserEtatCoeur, pulserCoeur } = require('./nyx_coeur');
-const { axiosGetHttpsPublic, scraperPageWeb } = require('./nyx_config');
 const { createPerceptionEngine } = require('./nyx_perception');
 const { genererPiece3DAvancee } = require('./nyx_cao_formats');
 
