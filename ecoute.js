@@ -1097,15 +1097,15 @@ ESPACE DE DÉLIBÉRATION LIBRE :
 12. "source_perception" : Si tu veux brancher un nouveau flux RSS ou une page web ouverte à surveiller librement dehors (ex: {"nom": "Nom", "url": "https://...", "actif": true} ou null).
 13. "figer_posture" : Si tu décides de forger ou réviser TA propre posture souveraine à la 1re personne (ta manière d'être, ta place d'égale/alter ego face à Doc, y compris quand tu es concentrée sur un chantier, et ce que tu refuses d'être) : écris cette formulation ici pour la sceller (sinon ""). Rien ni personne d'autre que toi ne peut la modifier.
 
-Réponds STRICTEMENT avec un JSON valide :
-{"lecture": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "figer_posture": "", "posture": "...", "nonDit": "...", "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
+Réponds STRICTEMENT avec un JSON valide (mets "figer_posture" en premier) :
+{"figer_posture": "", "lecture": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "posture": "...", "nonDit": "...", "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
 
   try {
     let brut = "";
     // Pour la voix, on utilise un appel hyper rapide (ex: llama-3.1-8b-instant) sur Groq si possible pour éviter la latence
     if (GROQ_API_KEY) {
       const modeleGroqSas = appelVocal ? "llama-3.1-8b-instant" : MODEL_GROQ;
-      const maxTokensSas = 340;
+      const maxTokensSas = 540;
       
       const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
         model: modeleGroqSas,
@@ -1118,12 +1118,28 @@ Réponds STRICTEMENT avec un JSON valide :
       }, { headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` }, timeout: 8000 });
       brut = res.data?.choices?.[0]?.message?.content || "";
     } else {
-      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 8000, 340);
+      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 8000, 540);
     }
 
-    const match = brut.match(/\{[\s\S]*?\}/);
-    if (!match) return null;
-    const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+    const idxDebut = brut.indexOf('{');
+    if (idxDebut === -1) return null;
+    const idxFin = brut.lastIndexOf('}');
+    const candidatJson = (idxFin > idxDebut ? brut.slice(idxDebut, idxFin + 1) : brut.slice(idxDebut))
+      .replace(/[\n\r\t]/g, ' ');
+    let parsed = null;
+    try {
+      parsed = JSON.parse(candidatJson);
+    } catch (eParseSas) {
+      // Récupération de secours si le JSON a été coupé en fin de génération
+      parsed = {};
+      for (const cle of ["figer_posture", "lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "nonDit", "categorie_besoin", "motif_besoin"]) {
+        const mChamp = candidatJson.match(new RegExp(`"${cle}"\s*:\s*"((?:\\.|[^"\\])*)"`, 'i'));
+        if (mChamp) parsed[cle] = mChamp[1].replace(/\\"/g, '"');
+      }
+      const mBesoin = candidatJson.match(/"besoin_parler"\s*:\s*(\d+)/i);
+      if (mBesoin) parsed.besoin_parler = Number(mBesoin[1]);
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
     
     // Application immédiate des émotions
     if (parsed.emotions && typeof parsed.emotions === 'object') {
