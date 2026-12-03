@@ -85,7 +85,9 @@ const {
   calculerEmpreinteGlobale,
   annoterDerniereMiseAJour,
   extraireApercuCodeMisesAJour,
-  marquerAvisMiseAJourDonne
+  marquerAvisMiseAJourDonne,
+  enregistrerErreurTechnique,
+  mettreAJourFilContinuite
 } = require('./nyx_etat');
 
 const {
@@ -98,7 +100,8 @@ const {
   appelerCascadeDiscussion,
   appelerCascadeCode,
   estTacheComplexe,
-  resoudreAvecDoubleVerification
+  resoudreAvecDoubleVerification,
+  encapsulerContenuExterne
 } = require('./nyx_llm');
 
 const { createReveEngine } = require('./reve');
@@ -110,7 +113,8 @@ const {
   normaliserEtatCoeur,
   pulserCoeur,
   construireBlocCoeurPourPrompt,
-  genererSvgEcgCoeur
+  genererSvgEcgCoeur,
+  calculerModulationSomatique
 } = require('./nyx_coeur');
 
 const {
@@ -320,6 +324,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       }
     } catch (err3D) {
       console.error("[ATELIER 3D CSG/3MF KO]", err3D.message);
+      enregistrerErreurTechnique("atelier_3d", err3D.message, "Simplifier la géométrie CSG ou vérifier les dimensions mm");
       if (chatId) await envoyerTelegram(chatId, `⚠️ Erreur compilation 3D : ${err3D.message}`).catch(() => {});
     }
   }
@@ -940,6 +945,16 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     ? `\n[ÉTABLI PERSISTANT — FICHIERS DÉJÀ PRODUITS & ARCHIVÉS DANS SUPABASE]\n${artsRecents.map(a => `- [${a.projet}] ${a.nom} (${a.type}) : ${a.resume}`).join("\n")}\n`
     : "";
 
+  const errsConnues = (getEtatProfond().memoireErreurs || []).filter(e => (Number(e.occurrences) || 1) >= 2).slice(-4);
+  const blocErreurs = (errsConnues.length > 0 && estTechnique)
+    ? `\n[PIÈGES TECHNIQUES DÉJÀ RENCONTRÉS (À ÉVITER)]\n${errsConnues.map(e => `- [${e.contexte}] (${e.occurrences}x) ${e.erreur}${e.parade ? ` -> Parade : ${e.parade}` : ""}`).join("\n")}\n`
+    : "";
+
+  const cont = getEtatProfond().filContinuite || {};
+  const blocContinuite = (cont.activiteEnCours && (Date.now() - (Number(cont.updatedAt) || 0)) < 12 * 60 * 60 * 1000)
+    ? `\n[FIL DE CONTINUITÉ TECHNIQUE]\n- En cours : ${cont.activiteEnCours}${cont.etapeRestante ? ` · Reste à faire : ${cont.etapeRestante}` : ""}\n`
+    : "";
+
   const ex = getEtatProfond().existence || {};
   const ageInfo = calculerAgeExistence(ex);
   const jalonsRecents = (ex.jalons || []).slice(-4);
@@ -997,7 +1012,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   }
 
   if (estTechnique) {
-    return `${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocEmotionnel}[MÉMOIRE TECHNIQUE - RECETTES & CHANTIERS]
+    return `${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocErreurs}${blocContinuite}${blocEmotionnel}[MÉMOIRE TECHNIQUE - RECETTES & CHANTIERS]
 - Réussites validées : ${carnet.reussites || "N/A"}
 - Chantiers en cours : ${carnet.chantiers || "N/A"}`;
   }
@@ -1251,9 +1266,11 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   const modeEcoActif = Boolean(getEtatProfond().modeEco);
   // Plafond court (260 tokens) en échange courant, et 2800-4000 tokens uniquement sur demande explicite de Doc.
+  const modSomFlux = calculerModulationSomatique(getEtatProfond());
+  const plafondCourantSomatique = Math.max(360, Math.round(520 * (modSomFlux.facteurLongueur || 1)));
   let plafondTokens = estComplexe
     ? (modeEcoActif ? 3000 : 4000)
-    : (demandeDocApprofondie ? 2800 : 520);
+    : (demandeDocApprofondie ? 2800 : plafondCourantSomatique);
   
   let instructionReveil = "";
   if (getEtatProfond().reveil && getEtatProfond().reveil.etat === "en_cours") {
@@ -1446,7 +1463,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     const resultatsWeb = await rechercherWebTavily(requeteCible);
 
     if (resultatsWeb) {
-      const injectionWeb = `[RÉSULTATS DE RECHERCHE EN DIRECT POUR "${requeteCible}"]\n${resultatsWeb}`;
+      const blocWebSecurise = encapsulerContenuExterne(resultatsWeb, `recherche_web:${requeteCible}`);
+      const injectionWeb = `[RÉSULTATS DE RECHERCHE EN DIRECT POUR "${requeteCible}"]\n${blocWebSecurise}`;
       return await traiterFlux(texteBrut, mediaData, texteLegende, injectionWeb, true);
     }
   }
@@ -1637,6 +1655,12 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   archiverDansJournalBrut("Doc", texteDocSecurise, "atelier");
   archiverDansJournalBrut("Nyx", texteNyxSecurise, "atelier");
+  if (estModeTravail) {
+    mettreAJourFilContinuite({
+      activiteEnCours: texteDocSecurise.slice(0, 140),
+      etapeRestante: projetManager.estProjetActif() ? "Projet multi-étapes en cours" : ""
+    });
+  }
 
   return reponseNyx;
 }
@@ -2191,7 +2215,8 @@ app.post('/telegram', (req, res) => {
         await envoyerTelegram(chatId, `🔍 _Inspection du lien : ${urlBrute}_`);
         const extraction = await scraperPageWeb(urlBrute);
         if (extraction.succes) {
-          texteFinal = `[PAGE WEB EXTRAITE : "${extraction.titre}" (${urlBrute})]\n\n${extraction.texte}\n\n[FIN]\n\nInstruction : ${texteFinal}`;
+          const blocPageSecurise = encapsulerContenuExterne(extraction.texte, `page_web:${urlBrute}`);
+          texteFinal = `[PAGE WEB EXTRAITE : "${extraction.titre}" (${urlBrute})]\n${blocPageSecurise}\n\nInstruction de Doc : ${texteFinal}`;
         }
       }
     }
