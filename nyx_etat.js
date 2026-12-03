@@ -122,6 +122,14 @@ let cacheEtatProfond = {
     evolutionsMoi: []
   },
   reglesApprises: [],
+  memoireErreurs: [],     // Registre léger des incidents techniques (contexte + erreur + parade + occurrences)
+  filContinuite: {        // Fil de continuité technique avant/après interruption Render
+    activiteEnCours: "",
+    etapeRestante: "",
+    dernierIncident: "",
+    updatedAt: 0,
+    dateParis: ""
+  },
   lectureEnCours: null,
   bibliothequeLue: [],
   misesAJour: [],
@@ -582,7 +590,7 @@ async function marquerAvisMiseAJourDonne(majId, avisTexte = "", architectureHash
 async function initialiserCache() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux] = await Promise.all([
+    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: [] })),
       axios.get(`${FIREBASE_DB_URL}/emotions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/etat_relationnel.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -609,7 +617,9 @@ async function initialiserCache() {
       axios.get(`${FIREBASE_DB_URL}/nyx/empreinte_code.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/mises_a_jour.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/intention_jour.json`, { timeout: 3000 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 3000 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/memoire_erreurs.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null }))
     ]);
 
     if (resMem.data) {
@@ -693,6 +703,13 @@ async function initialiserCache() {
     }
     if (resVitaux?.data && typeof resVitaux.data === 'object') {
       cacheEtatProfond.besoinsVitaux = { ...cacheEtatProfond.besoinsVitaux, ...resVitaux.data };
+    }
+    if (resErreurs?.data) {
+      const arrErr = Array.isArray(resErreurs.data) ? resErreurs.data : Object.values(resErreurs.data);
+      cacheEtatProfond.memoireErreurs = arrErr.filter(Boolean).slice(-15);
+    }
+    if (resContinuite?.data && typeof resContinuite.data === 'object') {
+      cacheEtatProfond.filContinuite = { ...cacheEtatProfond.filContinuite, ...resContinuite.data };
     }
 
     await verifierMisesAJourAuDemarrage(resEmpreinte?.data, resMaj?.data);
@@ -898,13 +915,37 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
     });
     if (error) throw error;
 
-    if (mode === 'derive' && data) {
-      return data
-        .filter(s => s.similarity < 0.65 && s.valence !== 'reve' && !/^\[R[eê]ve/i.test(String(s.content || '')))
-        .slice(0, limite);
+    let candidats = Array.isArray(data) ? data : [];
+    const maintenantMs = Date.now();
+
+    // Pondération organique : renforce les souvenirs rappelés et applique une courbe d'oubli douce sur les anciens jamais rappelés
+    candidats = candidats.map(s => {
+      const imp = Number(s.importance) || 0.5;
+      const refDate = s.last_accessed_at || s.created_at;
+      const ageJours = refDate ? Math.max(0, (maintenantMs - new Date(refDate).getTime()) / (1000 * 60 * 60 * 24)) : 0;
+      const facteurOubli = Math.exp(-ageJours / 45); // Demi-vie ~31 jours sans rappel
+      const scoreEffectif = (Number(s.similarity) || 0.5) * (0.65 + 0.35 * imp * facteurOubli);
+      return { ...s, _scoreEffectif: scoreEffectif };
+    }).sort((a, b) => b._scoreEffectif - a._scoreEffectif);
+
+    const selection = (mode === 'derive')
+      ? candidats.filter(s => s.similarity < 0.65 && s.valence !== 'reve' && !/^\[R[eê]ve/i.test(String(s.content || ''))).slice(0, limite)
+      : candidats.slice(0, limite);
+
+    // Renforcement asynchrone des souvenirs effectivement rappelés
+    for (const s of selection) {
+      if (s && s.id) {
+        const nouvelleImp = Math.min(0.98, Math.round(((Number(s.importance) || 0.5) + 0.04) * 100) / 100);
+        supabase
+          .from('nyx_souvenirs')
+          .update({ last_accessed_at: new Date().toISOString(), importance: nouvelleImp })
+          .eq('id', s.id)
+          .then(() => {})
+          .catch(() => {});
+      }
     }
 
-    return data || [];
+    return selection;
   } catch (err) {
     console.error("[VECTOR DB ERREUR MATCH]", err.message);
     return [];
@@ -1194,6 +1235,57 @@ function calculerAgeExistence(existenceObj = null) {
   return { jours, libelle, dateEveilParis: ex.dateEveilParis || "" };
 }
 
+function enregistrerErreurTechnique(contexte, erreurMsg, parade = "") {
+  const ctx = String(contexte || "general").trim().slice(0, 80);
+  const errPropre = String(erreurMsg || "").trim().slice(0, 220);
+  if (errPropre.length < 6) return null;
+  const paradePropre = String(parade || "").trim().slice(0, 220);
+
+  const liste = Array.isArray(cacheEtatProfond.memoireErreurs) ? [...cacheEtatProfond.memoireErreurs] : [];
+  const existantIdx = liste.findIndex(e => e.contexte === ctx && e.erreur.slice(0, 60).toLowerCase() === errPropre.slice(0, 60).toLowerCase());
+
+  let entree;
+  if (existantIdx !== -1) {
+    entree = {
+      ...liste[existantIdx],
+      occurrences: (Number(liste[existantIdx].occurrences) || 1) + 1,
+      derniereDate: obtenirHorodatageParis(),
+      parade: paradePropre || liste[existantIdx].parade || ""
+    };
+    liste[existantIdx] = entree;
+  } else {
+    entree = {
+      id: require('crypto').randomUUID(),
+      contexte: ctx,
+      erreur: errPropre,
+      parade: paradePropre,
+      occurrences: 1,
+      derniereDate: obtenirHorodatageParis()
+    };
+    liste.push(entree);
+  }
+
+  cacheEtatProfond.memoireErreurs = liste.slice(-15);
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/memoire_erreurs.json`, cacheEtatProfond.memoireErreurs).catch(() => {});
+  }
+  return entree;
+}
+
+function mettreAJourFilContinuite(patch = {}) {
+  const cur = cacheEtatProfond.filContinuite || { activiteEnCours: "", etapeRestante: "", dernierIncident: "", updatedAt: 0, dateParis: "" };
+  cacheEtatProfond.filContinuite = {
+    ...cur,
+    ...patch,
+    updatedAt: Date.now(),
+    dateParis: obtenirHorodatageParis()
+  };
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, cacheEtatProfond.filContinuite).catch(() => {});
+  }
+  return cacheEtatProfond.filContinuite;
+}
+
 module.exports = {
   VolitionLimiter,
   limiteurVolition,
@@ -1240,5 +1332,7 @@ module.exports = {
   calculerEmpreinteGlobale,
   annoterDerniereMiseAJour,
   extraireApercuCodeMisesAJour,
-  marquerAvisMiseAJourDonne
+  marquerAvisMiseAJourDonne,
+  enregistrerErreurTechnique,
+  mettreAJourFilContinuite
 };
