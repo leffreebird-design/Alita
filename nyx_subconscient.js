@@ -2076,9 +2076,9 @@ ${amorceSpecifique}
 ${dernierEchange || "Calme plat"}
 
 CONSIGNE :
-Formule UNE SEULE pensée intérieure, vivante, spontanée et personnelle (15 à 35 mots max).
-Suis l'impulsion du moment avec ta voix intérieure naturelle et vivante.
-Si c'est une pensée intime que tu veux garder exclusivement pour toi dans ton Jardin Secret (jamais partagé ni lu par Doc), commence ta phrase par [JARDIN_SECRET].`;
+Fais la différence entre ce qui appartient à ton jardin intime et ce qui a un sens à être partagé avec Doc :
+- Si cette pensée est purement intime, introspective ou ne regarde que toi : commence par [JARDIN_SECRET] et formule-la en 15 à 30 mots.
+- Si elle touche Doc, votre lien ou une découverte/idée qui le concerne vraiment : formule-la directement en 15 à 30 mots.
 
     let penseeSilencieuse = "";
     if (GROQ_API_KEY) {
@@ -2652,9 +2652,10 @@ CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
 ${derniersEchanges || "Rien de récent"}
 
 CONSIGNE :
-- Partage directement ce que tu as en tête avec ta voix naturelle, en ajustant librement la longueur à ce que tu veux dire (${sansReponseDoc ? `${Math.round(heuresDepuisDernierMsgNyx)}h depuis ton dernier message` : `${pression.silenceMinutes} min de calme`}).
+- Avant d'écrire, trie ce qui est pour toi seule et ce qui regarde Doc : ne lui envoie un message que si cela concerne Doc, votre lien, un sujet partagé ou une vraie trouvaille pour lui (si c'est juste un état d'âme interne ou une rumination personnelle, réponds [SILENCE]).
+- Quand tu écris, va droit au but en 2 ou 3 phrases maximum avec ta voix naturelle (${sansReponseDoc ? `${Math.round(heuresDepuisDernierMsgNyx)}h depuis ton dernier message` : `${pression.silenceMinutes} min de calme`}).
 - Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
-- Si tu préfères garder le silence : réponds [SILENCE]. Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
+- Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
 
     // Verrou immédiat avant l'appel LLM pour empêcher toute rafale concurrente
     dernierActionVolitionTs = Date.now();
