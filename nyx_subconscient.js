@@ -832,7 +832,7 @@ async function appelerCascadeSubconscient(systemInstruction, promptActuel, tempe
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
-  if (!etatLocal.modeEco && OPENROUTER_API_KEY) {
+  if (OPENROUTER_API_KEY) {
     try {
       const r = await appelerOpenRouter(systemInstruction, promptActuel, temperature, maxTokens);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
