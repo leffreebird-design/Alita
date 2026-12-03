@@ -710,7 +710,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   if (!tensionOptions.disableTensionShield) {
     try {
       const optsShield = skipVenice
-        ? { ...tensionOptions, alternativeProvider: OPENROUTER_API_KEY ? 'openrouter' : 'groq' }
+        ? { ...tensionOptions, alternativeProvider: GROQ_API_KEY ? 'groq' : 'mistral' }
         : tensionOptions;
       routeDecision = await resolveProviderRoute(
         prompt,
