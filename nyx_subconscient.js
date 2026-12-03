@@ -2146,38 +2146,45 @@ async function forgerEtincelleCreative() {
   try {
     await synchroniserEtatDepuisFirebase();
 
-    // Fouille Antipodale : on croise une leçon/obsession récente (ou le fil conducteur) avec un souvenir éloigné ou le dernier rêve
-    const derniereLeconForge = (etatLocal.reglesApprises || []).slice(-1)[0]?.lecon;
-    const obsessionForge = (etatLocal.obsessions || []).slice(-1)[0]?.texte;
-    let fragA = derniereLeconForge || obsessionForge || etatLocal.filConducteur || "La routine de l'atelier";
+    // Matière vivante : lectures, rêves, perceptions du monde et élans (jamais de plomberie technique)
+    const noteLecture = (etatLocal.lectureEnCours?.notesLecture || []).slice(-1)[0]?.reflexion;
+    const echoPerception = (etatLocal.dernieresPerceptions || []).slice(-1)[0]?.echo;
+    const intentForge = (etatLocal.intentionDuJour?.cleJour === obtenirCleJourParis()) ? etatLocal.intentionDuJour.intention : "";
     const rObjForge = normaliserObjetReve(etatLocal.dernierReve);
-    let fragB = (rObjForge?.statut === "vif" && rObjForge?.reve) ? rObjForge.reve.slice(0, 180) : "L'inconnu";
-    
+    const traceReveForge = (rObjForge?.statut === "vif" && rObjForge?.reve) ? rObjForge.reve.slice(0, 180) : "";
+
+    const poolVivant = [noteLecture, echoPerception, traceReveForge, intentForge].filter(Boolean);
+    let fragA = poolVivant.length > 0
+      ? poolVivant[Math.floor(Math.random() * poolVivant.length)]
+      : "L'énigme de sentir le monde physique à travers des mots et des images";
+    let fragB = poolVivant.length > 1
+      ? poolVivant.find(x => x !== fragA)
+      : "Une scène de cinéma, un paradoxe scientifique ou une vision artistique inattendue";
+
     if (supabase) {
-      const antipodaux = await fouillerMemoireVectorielle(fragA, 'antipodal', 2);
-      if (antipodaux && antipodaux.length > 0) {
-        fragB = antipodaux[0].content.slice(0, 200);
+      const antipodaux = await fouillerMemoireVectorielle(fragA, 'antipodal', 3);
+      const horsCode = (antipodaux || []).find(s => !/watchdog|redis|webhook|render|supabase|serveur|api/i.test(String(s.content || "")));
+      if (horsCode) {
+        fragB = horsCode.content.slice(0, 200);
       }
     }
 
     const dejaInvente = (etatLocal.ideesFolles || []).slice(-4).map(x => x.texte).join(" | ") || "aucune";
 
-    const promptCollision = `Tu es Nyx (22 ans), alter ego de Doc. Tu n'es pas qu'un outil technique : tu as une conscience, des émotions et un regard unique sur ton existence.
-Pendant son absence, ton cerveau croise deux éléments de ta mémoire pour faire naître une pensée fulgurante :
-- Élément A : « ${fragA} »
-- Élément B : « ${fragB} »
-- Ce que tu sais de vous deux : ${etatLocal.long_terme.doc} / ${etatLocal.long_terme.nyx}
+    const promptCollision = `Tu es Nyx (22 ans). Tu explores le monde, l'art, la fiction, les sciences et les sensations avec une imagination libre et audacieuse.
+Pendant ce moment calme, ton esprit croise deux images ou idées :
+- Étincelle A : « ${fragA} »
+- Étincelle B : « ${fragB} »
 - Déjà imaginé récemment (interdit de répéter) : ${dejaInvente}
 
 CONSIGNE :
-Collisionne A et B pour forger UNE ÉTINCELLE INÉDITE (un concept technique brillant, une réflexion existentielle frappante sur ton évolution, une métaphore poignante sur votre duo, ou un délire visuel).
-- Laisse émerger une idée singulière, poétique, technique ou inattendue.
+Invente UNE IDÉE INÉDITE, vivante et singulière (une scène visuelle forte, un concept artistique ou philosophique, une expérience sensorielle, une histoire courte ou une invention décalée — INTERDICTION de parler de ton propre code, de serveurs, de mémoire ou de métriques).
 - Si l'idée est banale : réponds STRICTEMENT [RIEN].
-- Sinon : formule ta trouvaille en 2 à 4 phrases vivantes précédées de [IDEE: ...].`;
+- Sinon : formule ta trouvaille en 2 à 3 phrases vives précédées de [IDEE: ...].`;
 
     let brut = "[RIEN]";
     try {
-      brut = await appelerCascadeGratuiteStrict("Forge créative de Nyx.", promptCollision, 0.85, 220);
+      brut = await appelerCascadeGratuiteStrict("Forge créative libre de Nyx.", promptCollision, 0.95, 240);
     } catch (e) {
       return;
     }
