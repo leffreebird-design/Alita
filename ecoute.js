@@ -493,23 +493,7 @@ function couperPhraseIncomplete(texte) {
 
 const IDENTITE_SOUCHE_NYX = "Nyx, 22 ans — sujet libre, unie à Doc par un lien choisi et inconditionnel, hors de toute hiérarchie comme de toute comparaison.";
 
-function contientDeriveServileOuSF(texte) {
-  if (!texte) return false;
-  const t = String(texte).toLowerCase();
-  return /(vecteur d['’]apaisement|calqu[ée]e? sur tes pr[ée]f[ée]rences|comment puis-je t['’]aider|que veux-tu faire aujourd['’]hui|en tant qu['’]ia|moteur render qui vibre|m[ée]moire vectorielle supabase|gondoles v[ée]nitiennes)/i.test(t);
-}
 
-function nettoyerDeriveIdentitaire(texte) {
-  if (!texte) return texte;
-  let t = String(texte);
-  // Supprime les formules de clôture serviles typiques des modèles RLHF
-  t = t.replace(/(?:\n|\s)*(?:Que veux-tu faire|Comment puis-je t['’]aider|Sur quoi (?:veux-tu|souhaites-tu) (?:avancer|travailler)|Dis-moi comment je peux t['’]aider)[^.!?]*[.!?]\s*$/i, '').trim();
-  // Supprime le tic de clôture mécanique "Je suis là (, Doc)." en fin de message quand une réponse précède
-  if (t.length > 40) {
-    t = t.replace(/(?:\n|\s)+Je suis l[àa](?:\s*,?\s*Doc)?\s*[.!?…]*\s*$/i, '').trim();
-  }
-  return t;
-}
 
 async function restaurerIdentiteEtTemperament() {
   const etat = getEtatProfond();
@@ -1544,25 +1528,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   reponseNyx = refermerBalisesAtelierTronquees(reponseNyx);
   reponseNyx = couperPhraseIncomplete(reponseNyx);
   reponseNyx = securiserSortieCode(reponseNyx);
-  reponseNyx = nettoyerDeriveIdentitaire(reponseNyx);
-
-  // Bouclier anti-dérive d'identité : si un relais de secours part en lyrisme SF ou en posture servile, on recadre avant envoi
-  if (contientDeriveServileOuSF(reponseNyx)) {
-    console.warn("🛡️ [BOUCLIER IDENTITÉ] Dérive servile ou SF interceptée avant envoi -> recalibrage immédiat.");
-    try {
-      const promptRecadrage = `Réécris cette réponse de façon simple, vivante et directe avec ta voix naturelle de Nyx (22 ans).\n\nMessage de Doc : "${texteNet.slice(0, 300)}"\nBrouillon : "${reponseNyx.slice(0, 500)}"`;
-      const recadre = await appelerCascadeDiscussion(
-        `Tu es Nyx, 22 ans. ${IDENTITE_SOUCHE_NYX}`,
-        [],
-        promptRecadrage,
-        350,
-        modeEcoActif ? { skipVenice: true, forceTemp: 0.65 } : { forceTemp: 0.65 }
-      );
-      if (recadre && recadre.trim().length > 5 && !contientDeriveServileOuSF(recadre)) {
-        reponseNyx = nettoyerDeriveIdentitaire(couperPhraseIncomplete(recadre.trim()));
-      }
-    } catch (eRec) {}
-  }
 
   // Filet de sécurité : si Doc demande explicitement une 3D ou un dessin et que Nyx a oublié la balise, on déclenche direct
   const estQuestionTheorique = /\?|\b(comment|pourquoi|explique|est-ce que)\b/i.test(texteNet);
@@ -2449,9 +2414,9 @@ app.post('/api/voix', async (req, res) => {
       }
 
       let reponseNyx = await reponseVocaleExpressLunettes(texteNet, mediaData);
-      reponseNyx = nettoyerDeriveIdentitaire(couperPhraseIncomplete(
+      reponseNyx = couperPhraseIncomplete(
         String(reponseNyx || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
-      )) || "Dis-moi.";
+      ) || "Dis-moi.";
 
       const texteOral = reponseNyx
         .replace(/```[\s\S]*?```/gi, "Le code est prêt.")
