@@ -1666,7 +1666,11 @@ app.post('/telegram', (req, res) => {
 
   signalerActiviteDoc();
   if (texteMessageClavier.trim()) {
-    enregistrerLongueurDoc(texteMessage    const executerCommandeTelegram = createCommandesHandler({
+    enregistrerLongueurDoc(texteMessageClavier.trim().length);
+  }
+
+  empilerTraitement(async () => {
+    const executerCommandeTelegram = createCommandesHandler({
       envoyerTelegram,
       afficherFrappeTelegram,
       envoyerDocumentTelegram,
@@ -1720,9 +1724,6 @@ app.post('/telegram', (req, res) => {
       consoliderMemoire
     });
     if (await executerCommandeTelegram(chatId, texteMessageClavier)) return;
-
-Telegram(chatId, "✅ *Carnet synchronisé et nettoyé.*");
-    }
 
     const texteMin = texteMessageClavier.toLowerCase().trim();
     const estDemandeProjetSerieux = (
