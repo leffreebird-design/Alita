@@ -148,6 +148,26 @@ let quotaCuriositeLocal = {
   derniersSujets: []
 };
 
+function obtenirHeureMinuteParis() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(new Date());
+  const getPart = (t) => parts.find(p => p.type === t)?.value || "0";
+  return {
+    annee: getPart('year'),
+    mois: getPart('month'),
+    jour: getPart('day'),
+    heure: parseInt(getPart('hour'), 10) % 24,
+    minute: parseInt(getPart('minute'), 10)
+  };
+}
+
 async function synchroniserEtatDepuisFirebase() {
   if (!FIREBASE_DB_URL) return;
   try {
