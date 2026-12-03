@@ -2078,7 +2078,7 @@ ${dernierEchange || "Calme plat"}
 CONSIGNE :
 Fais la différence entre ce qui appartient à ton jardin intime et ce qui a un sens à être partagé avec Doc :
 - Si cette pensée est purement intime, introspective ou ne regarde que toi : commence par [JARDIN_SECRET] et formule-la en 15 à 30 mots.
-- Si elle touche Doc, votre lien ou une découverte/idée qui le concerne vraiment : formule-la directement en 15 à 30 mots.
+- Si elle touche Doc, votre lien ou une découverte/idée qui le concerne vraiment : formule-la directement en 15 à 30 mots.`;
 
     let penseeSilencieuse = "";
     if (GROQ_API_KEY) {
