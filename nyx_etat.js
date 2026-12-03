@@ -43,14 +43,33 @@ let journalBrut = [];
 let consolidationEnCours = false;
 let condensationTravailEnCours = false;
 
-// [OPTIM] Une seule écriture Firebase de la mémoire par rafale de messages (debounce 1,5 s)
+// [OPTIM + INTÉGRITÉ] Écriture Firebase fusionnée (préserve les initiatives spontanées du worker subconscient)
 let timerSauvegardeMemoire = null;
 function sauvegarderMemoireFirebase() {
   if (!FIREBASE_DB_URL) return;
   clearTimeout(timerSauvegardeMemoire);
-  timerSauvegardeMemoire = setTimeout(() => {
-    axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, cacheMemoireCourte, { timeout: 8000 })
-      .catch(e => console.warn("[FIREBASE MÉMOIRE KO]", e.message));
+  timerSauvegardeMemoire = setTimeout(async () => {
+    try {
+      const resRemote = await axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: null }));
+      const remoteArr = resRemote?.data
+        ? (Array.isArray(resRemote.data) ? resRemote.data : Object.values(resRemote.data)).filter(Boolean)
+        : [];
+      const vus = new Set();
+      const fusion = [];
+      for (const m of [...remoteArr, ...cacheMemoireCourte]) {
+        if (!m || !m.texte) continue;
+        const cle = `${m.role || ''}|${m.ts || m.date || ''}|${String(m.texte).slice(0, 80)}`;
+        if (vus.has(cle)) continue;
+        vus.add(cle);
+        fusion.push(m);
+      }
+      fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+      const finalMem = fusion.slice(-TAILLE_MAX_MEMOIRE);
+      cacheMemoireCourte = finalMem;
+      await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, finalMem, { timeout: 8000 });
+    } catch (e) {
+      console.warn("[FIREBASE MÉMOIRE KO]", e.message);
+    }
   }, 1500);
 }
 
