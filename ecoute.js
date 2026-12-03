@@ -1651,7 +1651,10 @@ app.post('/telegram', (req, res) => {
   res.sendStatus(200);
 
   const msg = req.body?.message;
-  if (!msg || (DOC_CHAT_ID && msg.chat.id !== DOC_CHAT_ID)) return;
+  if (!msg || !DOC_CHAT_ID || msg.chat.id !== DOC_CHAT_ID) {
+    if (!DOC_CHAT_ID) console.error("[SÉCURITÉ] Message Telegram bloqué : DOC_CHAT_ID non configuré dans l'environnement.");
+    return;
+  }
 
   const chatId = msg.chat.id;
   if (chatId && getDernierDocChatId() !== chatId) {
@@ -3301,6 +3304,9 @@ app.listen(PORT, '0.0.0.0', async () => {
     }, 4500);
   }
 
+  if (!DOC_CHAT_ID) {
+    console.error("[SÉCURITÉ CRITIQUE] DOC_CHAT_ID absent : le canal Telegram est strictement verrouillé tant que DOC_CHAT_ID n'est pas défini.");
+  }
   if (CRON_SECRET.length < 32) {
     console.error("[SÉCURITÉ] CRON_SECRET absent ou trop court : les routes API privées resteront fermées.");
   }
