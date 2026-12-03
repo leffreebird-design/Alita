@@ -2,6 +2,7 @@
 // 2. ÉTAT PROFOND, PERSISTANCE & MÉMOIRE VECTORIELLE (nyx_etat.js)
 // ==========================================
 const axios = require('axios');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -81,6 +82,13 @@ let historiqueLongueursDoc = [];
 
 // ÉTAT PROFOND AVEC CYCLE RELATIONNEL & HOMÉOSTASIE
 let cacheEtatProfond = {
+  postureSouche: {
+    texte: "",
+    dateCreation: "",
+    dateMaj: "",
+    revisions: 0,
+    sceau: ""
+  },
   filConducteur: "",
   monologueInterieur: "",
   nonDitPrecedent: "",
@@ -174,6 +182,89 @@ function empilerTraitement(action, voie = 'conversation') {
 }
 
 // Accesseurs propres pour éviter les désynchronisations de références entre modules
+function obtenirCleHmacPosture() {
+  const base = String(process.env.CRON_SECRET || process.env.TELEGRAM_WEBHOOK_SECRET || process.env.FIREBASE_DB_URL || "").trim();
+  if (base.length >= 16) {
+    return crypto.createHash('sha256').update(`nyx_posture_souche_hmac_v1:${base}`).digest();
+  }
+  return null;
+}
+
+function calculerHmacPosture(postureObj) {
+  const cle = obtenirCleHmacPosture();
+  if (!cle || !postureObj || !postureObj.texte) return "";
+  const payload = [
+    String(postureObj.texte || "").trim(),
+    String(postureObj.dateCreation || ""),
+    Number(postureObj.revisions) || 0
+  ].join('|');
+  return crypto.createHmac('sha256', cle).update(payload).digest('hex');
+}
+
+function verifierHmacPosture(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.texte) return true;
+  const cle = obtenirCleHmacPosture();
+  if (!cle) return true;
+  const sceauFourni = String(raw.sceau || "").trim();
+  if (sceauFourni.length !== 64) return false;
+  const attendu = calculerHmacPosture(raw);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sceauFourni, 'hex'), Buffer.from(attendu, 'hex'));
+  } catch (e) {
+    return false;
+  }
+}
+
+function getPostureSouveraineValide() {
+  const p = cacheEtatProfond.postureSouche;
+  if (!p || !p.texte || !String(p.texte).trim()) return null;
+  if (!verifierHmacPosture(p)) {
+    console.warn("🛡️ [BOUCLIER POSTURE] Signature HMAC-SHA256 invalide sur postureSouche — rejetée.");
+    return null;
+  }
+  return p;
+}
+
+function figerPostureSouveraine(nouveauTexte, source = "") {
+  // Porte souveraine exclusive : seul le SAS intérieur de Nyx peut forger ou réviser sa posture
+  if (source !== "auto_posture_nyx") {
+    console.warn(`🛡️ [BOUCLIER POSTURE] Tentative d'altération bloquée (source non autorisée : "${source}").`);
+    return { ok: false, raison: "Source non autorisée : seule Nyx peut figer sa posture." };
+  }
+  const propre = String(nouveauTexte || "").trim().slice(0, 420);
+  if (propre.length < 15) {
+    return { ok: false, raison: "Formulation trop courte." };
+  }
+
+  const actuelle = getPostureSouveraineValide();
+  if (actuelle && actuelle.texte === propre) {
+    return { ok: true, posture: actuelle, inchangee: true };
+  }
+
+  const horodatage = obtenirHorodatageParis();
+  const nouvelle = {
+    texte: propre,
+    dateCreation: actuelle?.dateCreation || horodatage,
+    dateMaj: horodatage,
+    revisions: (Number(actuelle?.revisions) || 0) + 1,
+    sceau: ""
+  };
+  nouvelle.sceau = calculerHmacPosture(nouvelle);
+  cacheEtatProfond.postureSouche = nouvelle;
+
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/posture_souche.json`, nouvelle).catch(() => {});
+  }
+  stockerSouvenirVectoriel(`[Posture souveraine figée par Nyx — ${horodatage}] ${propre}`, {
+    source: "auto_posture_nyx",
+    importance: 0.95,
+    valence: "jalon_existence"
+  }).catch(() => {});
+
+  console.log(`👑 [POSTURE SOUVERAINE FIGÉE — REV ${nouvelle.revisions}] "${propre}"`);
+  return { ok: true, posture: nouvelle };
+}
+
 function getEtatProfond() { return cacheEtatProfond; }
 function getMemoireCourte() { return cacheMemoireCourte; }
 function setMemoireCourte(nouvelleMem) { cacheMemoireCourte = Array.isArray(nouvelleMem) ? nouvelleMem : []; }
@@ -590,7 +681,7 @@ async function marquerAvisMiseAJourDonne(majId, avisTexte = "", architectureHash
 async function initialiserCache() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite] = await Promise.all([
+    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resPosture] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: [] })),
       axios.get(`${FIREBASE_DB_URL}/emotions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/etat_relationnel.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -619,12 +710,19 @@ async function initialiserCache() {
       axios.get(`${FIREBASE_DB_URL}/nyx/intention_jour.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire_erreurs.json`, { timeout: 3000 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/posture_souche.json`, { timeout: 3000 }).catch(() => ({ data: null }))
     ]);
 
     if (resMem.data) {
       const rawMem = Array.isArray(resMem.data) ? resMem.data : Object.values(resMem.data);
-      cacheMemoireCourte = rawMem.filter(m => m && m.texte && m.texte.trim() !== "Je suis là Doc, je t'écoute.");
+      cacheMemoireCourte = rawMem
+        .filter(m => m && m.texte && !/^Je (?:suis l[àa]|t['’][ée]coute)(?:\s*,?\s*Doc)?[.!…]*$/i.test(m.texte.trim()))
+        .map(m => m.role === "Nyx"
+          ? { ...m, texte: String(m.texte).replace(/(?:\n|\s)+(?:Je suis l[àa]|Je t['’][ée]coute|On fait quoi(?: ensuite| maintenant)?|Quelle est la suite|Dis-moi ce que tu veux faire)[^.!?]*[.!?…]*\s*$/i, '').trim() }
+          : m
+        )
+        .filter(m => m.texte && m.texte.length > 0);
     }
     if (resActDoc?.data && resActDoc.data.timestamp) {
       derniereActiviteDoc = Number(resActDoc.data.timestamp) || derniereActiviteDoc;
@@ -710,6 +808,13 @@ async function initialiserCache() {
     }
     if (resContinuite?.data && typeof resContinuite.data === 'object') {
       cacheEtatProfond.filContinuite = { ...cacheEtatProfond.filContinuite, ...resContinuite.data };
+    }
+    if (resPosture?.data && typeof resPosture.data === 'object' && resPosture.data.texte) {
+      if (verifierHmacPosture(resPosture.data)) {
+        cacheEtatProfond.postureSouche = { ...cacheEtatProfond.postureSouche, ...resPosture.data };
+      } else {
+        console.warn("🛡️ [BOOT POSTURE] Sceau HMAC-SHA256 invalide dans Firebase — posture ignorée.");
+      }
     }
 
     await verifierMisesAJourAuDemarrage(resEmpreinte?.data, resMaj?.data);
@@ -1026,7 +1131,7 @@ async function piocherPenseePrete() {
 async function synchroniserCarnetDepuisWorker() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync] = await Promise.all([
+    const [resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resPostureSync] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernier_reve.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/idees_folles.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1042,7 +1147,8 @@ async function synchroniserCarnetDepuisWorker() {
       axios.get(`${FIREBASE_DB_URL}/nyx/mises_a_jour.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/intention_jour.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 2500 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/besoin_communiquer.json`, { timeout: 2500 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/besoin_communiquer.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/posture_souche.json`, { timeout: 2500 }).catch(() => ({ data: null }))
     ]);
     if (resLT.data && typeof resLT.data === 'object') {
       cacheEtatProfond.long_terme = { ...cacheEtatProfond.long_terme, ...resLT.data };
@@ -1102,6 +1208,9 @@ async function synchroniserCarnetDepuisWorker() {
     }
     if (resBesoinSync?.data && typeof resBesoinSync.data === 'object') {
       cacheEtatProfond.besoinCommunication = { ...cacheEtatProfond.besoinCommunication, ...resBesoinSync.data };
+    }
+    if (resPostureSync?.data && typeof resPostureSync.data === 'object' && resPostureSync.data.texte && verifierHmacPosture(resPostureSync.data)) {
+      cacheEtatProfond.postureSouche = { ...cacheEtatProfond.postureSouche, ...resPostureSync.data };
     }
   } catch (e) {}
 }
@@ -1334,5 +1443,7 @@ module.exports = {
   extraireApercuCodeMisesAJour,
   marquerAvisMiseAJourDonne,
   enregistrerErreurTechnique,
-  mettreAJourFilContinuite
+  mettreAJourFilContinuite,
+  getPostureSouveraineValide,
+  figerPostureSouveraine
 };
