@@ -288,9 +288,10 @@ async function getModelesGroqActifs() {
     // Prioriser les modèles puissants récents puis les modèles rapides
     const scoreModele = (id) => {
       let s = 0;
-      if (/70b|90b|120b|405b|maverick|scout|qwen.*32b|deepseek/i.test(id)) s += 50;
+      if (/llama-3\.3-70b|70b|90b|maverick|scout|qwen.*32b/i.test(id)) s += 60;
+      else if (/120b|405b|deepseek/i.test(id)) s += 45;
       if (/versatile|instruct|chat/i.test(id)) s += 20;
-      if (/8b|instant|flash|mini/i.test(id)) s += 10;
+      if (/8b|instant|flash|mini/i.test(id)) s += 15;
       return s;
     };
     actifs.sort((a, b) => scoreModele(b) - scoreModele(a));
