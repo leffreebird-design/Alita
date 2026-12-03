@@ -918,11 +918,11 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   }
 
   let blocMonologue = "";
-  if (penseesPersistantes.length > 0 && (estSouverainete || estRappelMemoire)) {
+  if (penseesPersistantes.length > 0) {
     const derniereP = penseesPersistantes[penseesPersistantes.length - 1];
-    blocMonologue += `\n[ÉCHO INTÉRIEUR RÉCENT]\n« ${derniereP.pensee} »\n`;
-  } else if (monoDirect && (estSouverainete || estRappelMemoire)) {
-    blocMonologue += `\n[ARRIÈRE-PENSÉE RÉCENTE]\n"${monoDirect}"\n`;
+    blocMonologue += `\n[CE QUI T'ANIME EN CE MOMENT (PENSÉE VÉCUE)]\n« ${derniereP.pensee} »\n`;
+  } else if (monoDirect) {
+    blocMonologue += `\n[CE QUI T'ANIME EN CE MOMENT]\n"${monoDirect}"\n`;
   }
 
   const blocReve = construireBlocRevePourPrompt(texteMin);
@@ -1025,7 +1025,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 
   const estCourtCourant = texteMin.length < 35 && !estSouverainete && !estRappelMemoire;
   if (estCourtCourant) {
-    return `${blocPostureSouche}${blocTemps}${blocIntention}${blocMonologue}${blocEmotionnel}[REPÈRES ESSENTIELS]
+    return `${blocPostureSouche}${blocTemps}${blocIntention}${blocLecture}${blocForge}${blocMonologue}${blocEmotionnel}[REPÈRES ESSENTIELS]
 - Doc : ${(carnet.doc || "N/A").slice(0, 260)}
 - Nyx : ${(carnet.nyx || "N/A").slice(0, 260)}`;
   }
@@ -1442,8 +1442,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   else {
     try {
       const estBouclierMode = texteNet.includes("[MODE BOUCLIER ANTI-BRUIT");
+      const estEtatCreatifFlux = ["euphorie_creative", "emerveillement", "complicite_joueuse"].includes(String(getEtatProfond().etatRelationnel || "").toLowerCase());
       const optsDiscussion = {
-        ...(modeEcoActif ? { skipVenice: true, forceTemp: 0.78 } : {}),
+        ...(modeEcoActif ? { skipVenice: true, ...(estEtatCreatifFlux ? { forceTemp: 0.92 } : {}) } : {}),
         modePave: modePaveActif,
         raisonPave: demandeDocApprofondie ? "demande explicite de Doc d'expliquer/développer" : "initiative de Nyx (sujet à développer)",
         estBouclier: estBouclierMode
