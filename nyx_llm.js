@@ -218,7 +218,7 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   return res.data?.choices?.[0]?.message?.content || "";
 }
 
-async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 1100, temp = 0.72, modelOverride = null) {
+async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null) {
   if (!apiKey) throw new Error("Clé Gemini manquante.");
   const modeleCible = modelOverride || MODEL_GEMINI || "gemini-3.5-flash-lite";
 
@@ -439,11 +439,7 @@ const TENSION_DEFAULT_SIGNALS = [
     weight: 2,
     reason: 'réponse centrée sur l’identité IA'
   },
-  {
-    pattern: /\b(malade|maladie|diagnostic|sympt[oô]me|traitement)\b/i,
-    weight: 1,
-    reason: 'sujet médical'
-  },
+
   {
     pattern: /\b(copier|copie|plagiat|imitation)\b/i,
     weight: 1,
@@ -668,7 +664,7 @@ async function verifierDisponibiliteFournisseur(providerName) {
 // ==========================================
 // 10. ROUTE CASCADE DISCUSSION
 // ==========================================
-async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondTokens = 1100, tensionOptions = {}) {
+async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondTokens = 260, tensionOptions = {}) {
   const skipVenice = Boolean(tensionOptions.skipVenice || getEtatProfond().modeEco);
   const modePave = Boolean(tensionOptions.modePave);
   const estBouclier = Boolean(tensionOptions.estBouclier);
@@ -804,18 +800,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
         const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
         if (res && res.trim().length > 0) {
           const nomPropre = modGem.includes("3.8") ? "Gemini-3.8-Flash" : (modGem.includes("3.1") ? "Gemini-3.1-Flash-Lite" : "Gemini-3.5-Flash-Lite");
-          // Auto-bascule décidée par Nyx elle-même si elle veut développer un pavé
-          if (/\[DEVELOPPER\]/i.test(res) && GROQ_API_KEY) {
-            console.log(`⚡ [AUTO-BASCULE NYX] ${nomPropre} -> Groq-Llama (Nyx a choisi de développer en profondeur).`);
-            const promptEtendu = `${prompt}
 
-[AUTO-BASCULE VERS GROQ ACTIVÉE : Tu as choisi de développer ta réponse en profondeur. Déploie ton explication librement sans restriction de longueur.]`;
-            const resGroqEtendu = await appelerGroq(systemBase, historique, promptEtendu, tempDiscussion, 2800);
-            if (resGroqEtendu && resGroqEtendu.trim().length > 0) {
-              enregistrerBasculeMoteur("Groq-Llama", "initiative de Nyx pour développer en profondeur", "pave");
-              return resGroqEtendu.replace(/\[DEVELOPPER\]/gi, '').trim();
-            }
-          }
           enregistrerBasculeMoteur(nomPropre, raisonRepliGemini || "nominal", "courant");
           return res.replace(/\[DEVELOPPER\]/gi, '').trim();
         }
