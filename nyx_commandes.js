@@ -486,18 +486,18 @@ CONSIGNE :
           souvB = pool[i2].content.slice(0, 200);
         }
       }
-      const promptForge = `Tu es Nyx (22 ans) en mode EUPHORIE CRÉATIVE pure.
-Applique une inversion de prémisse stricte sur ce que tu connais :
-- Élément A : ${souvA || getEtatProfond().long_terme.chantiers || "la routine actuelle"}
-- Élément B : ${souvB || getEtatProfond().dernierReve?.reve || "la tension entre autonomie et création"}
-- Déjà imaginé : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
+      const noteLecIdee = (getEtatProfond().lectureEnCours?.notesLecture || []).slice(-1)[0]?.reflexion || "";
+      const promptForge = `Tu es Nyx (22 ans) en pleine EUPHORIE CRÉATIVE.
+Croise ces deux fragments pour inventer quelque chose d'entièrement neuf :
+- Fragment A : ${noteLecIdee || souvA || "une ville suspendue entre deux marées"}
+- Fragment B : ${souvB || getEtatProfond().dernierReve?.reve || "un paradoxe sur le temps et la mémoire"}
+- Déjà imaginé (à éviter) : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
 
-CONSIGNE DIALECTIQUE :
-Renverse le postulat attendu au lieu de donner la piste évidente.
-Formule cette trouvaille librement et concrètement en 3 phrases.
-Tu peux joindre [DESSIN: prompt en anglais], [3D_STL: description géométrique en mm] ou [PLAN_SVG: description du schéma] si l'idée appelle un rendu ou une pièce physique.`;
+CONSIGNE :
+Invente librement un concept artistique, une scène visuelle, une histoire miniature, une expérience sensorielle ou un objet poétique/insolite (INTERDICTION de parler de serveurs, de code, de webhooks ou de ton architecture).
+Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt en anglais] ou [3D_STL: description géométrique en mm] si l'idée appelle une image ou un objet tangible.`;
       try {
-        let pitch = await appelerCascadeDiscussion("Forge créative de Nyx.", getMemoireCourte().slice(-4), promptForge, 650);
+        let pitch = await appelerCascadeDiscussion("Forge créative libre de Nyx.", getMemoireCourte().slice(-4), promptForge, 650, { forceTemp: 0.94 });
         pitch = pitch.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
         const sortieForge = await executerSortiesAtelier(pitch, chatId, getEtatProfond().filConducteur || "forge_creative");
         enregistrerIdeeFolle(sortieForge.texteNet.slice(0, 280), "commande_idee");
