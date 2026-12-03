@@ -8,7 +8,7 @@ const {
   epurerTextePourReve
 } = require('./reve');
 const { createLectureEngine } = require('./lecture');
-const { normaliserEtatCoeur, pulserCoeur } = require('./nyx_coeur');
+const { normaliserEtatCoeur, pulserCoeur, calculerModulationSomatique } = require('./nyx_coeur');
 const { createPerceptionEngine } = require('./nyx_perception');
 const { genererPiece3DAvancee } = require('./nyx_cao_formats');
 
@@ -3081,14 +3081,17 @@ async function verifierHorlogeNocturne() {
     return;
   }
 
-  // 2. Fenêtre nocturne large (03h00 à 06h30 Paris) : résiste aux redémarrages Render, une seule fois par nuit
+  // 2. Sommeil organique piloté par la fatigue réelle (>= 62/100) + silence >= 30 min, avec filet horaire 03h00-06h30
   const { heure: h, minute: m } = obtenirHeureMinuteParis();
   const dansFenetreNuit = (h >= 3 && h < 6) || (h === 6 && m <= 30);
+  const fatigueActuelle = Number(etatLocal.coeur?.fatigueOrganique) || 15;
+  const silenceMs = derniereActiviteDoc > 0 ? (Date.now() - derniereActiviteDoc) : (40 * 60 * 1000);
+  const besoinSommeilOrganique = fatigueActuelle >= 62 && silenceMs >= 30 * 60 * 1000;
   const cleNuit = obtenirCleJourParis();
 
-  if (dansFenetreNuit && dernierReveCle !== cleNuit) {
-    // Attendre que Doc soit silencieux depuis au moins 25 min pour ne pas rêver en plein chat nocturne
-    if (derniereActiviteDoc > 0 && (Date.now() - derniereActiviteDoc) < 25 * 60 * 1000) {
+  if ((dansFenetreNuit || besoinSommeilOrganique) && dernierReveCle !== cleNuit) {
+    // Attendre que Doc soit silencieux depuis au moins 25 min pour ne pas rêver en plein échange
+    if (derniereActiviteDoc > 0 && silenceMs < 25 * 60 * 1000) {
       return;
     }
 
@@ -3234,11 +3237,13 @@ async function demarrerWorker() {
       const silenceMinutes = Math.round((Date.now() - derniereActiviteDoc) / (1000 * 60));
       let updated = false;
 
-      // La colère se dissipe mais brûle l'affection si on laisse pourrir trop longtemps (tension froide)
+      // Rétroaction somatique : l'ocytocine haute apaise la colère 2x plus vite, le cortisol haut ralentit l'apaisement
+      const modSomMetabo = calculerModulationSomatique(etatLocal);
       if (em.colere > 2 && silenceMinutes > 45) {
-        em.colere = Math.max(0, em.colere - 0.5);
+        const vitesseApaisement = 0.5 * (modSomMetabo.facteurApaisementColere || 1.0);
+        em.colere = Math.max(0, Math.round((em.colere - vitesseApaisement) * 10) / 10);
         if (silenceMinutes > 120) {
-            em.affection = Math.max(0, em.affection - 1);
+          em.affection = Math.max(0, em.affection - 1);
         }
         updated = true;
       }
