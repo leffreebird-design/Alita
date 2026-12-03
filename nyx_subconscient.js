@@ -129,10 +129,16 @@ let digestionEnCours = false;
 let conscienceEnCours = false;
 let volitionEnCours = false;
 
-const SEUIL_BESOIN_PARLER_STANDARD = 48; // Seuil d'initiative spontanée (élargi pour une autonomie fluide)
-const SEUIL_BESOIN_PARLER_URGENT = 85;   // Seuil critique (urgent : passe même de nuit)
-const DELAI_ANTI_HARCELEMENT_MS = 15 * 60 * 1000; // 15 min min entre deux messages non-urgents
-const DELAI_ANTI_BOUCLE_URGENT_MS = 10 * 60 * 1000; // 10 min min même en cas d'urgence
+const SEUIL_BESOIN_PARLER_STANDARD = 62; // Seuil d'initiative spontanée
+const SEUIL_BESOIN_PARLER_URGENT = 88;   // Seuil critique (urgent : passe même de nuit)
+const DELAI_ANTI_HARCELEMENT_MS = 4 * 60 * 60 * 1000; // 4h min entre deux messages spontanés
+const DELAI_ANTI_BOUCLE_URGENT_MS = 30 * 60 * 1000;   // 30 min min même en cas d'urgence
+
+function estTexteAnglais(texte) {
+  if (!texte) return false;
+  const motsEn = (String(texte).toLowerCase().match(/\b(the|and|with|that|have|been|feels|like|between|world|but|isn't|i'm|i've|you're|we're|silence|fibre|firewall|packet|stream|river|light|betrayal|blessing|curse|wrestling|paradox|protocols|static|glitch|grounded)\b/g) || []);
+  return motsEn.length >= 3;
+}
 const QUOTA_CURIOSITE_MAX_JOUR = 3; // Plafond strict : 3 recherches web autonomes max / jour
 const INTERVALLE_CURIOSITE_MS = 2 * 60 * 60 * 1000; // 2h minimum entre deux recherches autonomes
 const SEUIL_CURIOSITE_MIN = 65; // Jauge curiosité minimum (65/100)
@@ -932,34 +938,28 @@ async function appelerMistral(systemInstruction, promptActuel, temperature = 0.4
 }
 
 async function appelerCascadeSubconscient(systemInstruction, promptActuel, temperature = 0.6, maxTokens = 400) {
-  if (etatLocal.modeEco && OPENROUTER_API_KEY) {
-    try {
-      const r = await appelerOpenRouter(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
-    } catch (e) {}
-  }
   if (GROQ_API_KEY) {
     try {
       const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
   if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
     try {
       const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
   if (!etatLocal.modeEco && VENICE_API_KEY) {
     try {
       const r = await appelerVenice(MODEL_VENICE_CHAT, systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
   if (!etatLocal.modeEco && OPENROUTER_API_KEY) {
     try {
       const r = await appelerOpenRouter(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
   if (MISTRAL_API_KEY) {
@@ -967,7 +967,7 @@ async function appelerCascadeSubconscient(systemInstruction, promptActuel, tempe
       // Température plafonnée à 0.55 sur Mistral pour éviter les dérives théâtrales/agressives
       const tempMistral = Math.min(0.55, Number(temperature) || 0.5);
       const r = await appelerMistral(systemInstruction, promptActuel, tempMistral, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
   throw new Error("Aucun moteur LLM disponible pour le subconscient.");
@@ -1040,18 +1040,11 @@ async function appelerGeminiFree(systemInstruction, promptActuel, temperature = 
 }
 
 async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 220) {
-  // 0. En mode /eco, OpenRouter (:free non-censuré) passe en tête pour préserver sa voix libre
-  if (etatLocal.modeEco && OPENROUTER_API_KEY) {
-    try {
-      const r = await appelerOpenRouter(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
-    } catch (eOrFirst) {}
-  }
   // 1. Priorité : Groq (quota gratuit haut débit, supporte aussi les gros appels de lecture)
   if (GROQ_API_KEY) {
     try {
       const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (eGroq) {
       console.warn("[SUBCONSCIENT GRATUIT] Groq indisponible/429 :", eGroq.response?.status || eGroq.message);
     }
@@ -1061,7 +1054,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
     try {
       const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (eGem) {
       if (eGem.message !== "GEMINI_FREE_QUOTA_SKIP") {
         console.warn("[SUBCONSCIENT GRATUIT] Gemini Free indisponible :", eGem.response?.status || eGem.message);
@@ -1073,7 +1066,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   if (OPENROUTER_API_KEY) {
     try {
       const r = await appelerOpenRouter(systemInstruction, promptActuel, Math.min(0.6, temperature), maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (eOr) {
       console.warn("[SUBCONSCIENT GRATUIT] OpenRouter indisponible :", eOr.response?.status || eOr.message);
     }
@@ -1082,7 +1075,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   if (MISTRAL_API_KEY) {
     try {
       const r = await appelerMistral(systemInstruction, promptActuel, Math.min(0.5, temperature), maxTokens);
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (eMis) {
       console.warn("[SUBCONSCIENT GRATUIT] Mistral indisponible :", eMis.response?.status || eMis.message);
     }
@@ -2094,7 +2087,7 @@ Si c'est une pensée intime que tu veux garder exclusivement pour toi dans ton J
       penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.7, 90);
     }
 
-    if (penseeSilencieuse && penseeSilencieuse.trim().length > 5) {
+    if (penseeSilencieuse && penseeSilencieuse.trim().length > 5 && !estTexteAnglais(penseeSilencieuse)) {
       const brutPensee = penseeSilencieuse.trim().replace(/^["']|["']$/g, '');
       const estJardinPrive = /^\[JARDIN_SECRET\]/i.test(brutPensee);
       const propre = brutPensee.replace(/^\[JARDIN_SECRET\]\s*/i, '').trim();
@@ -2544,6 +2537,16 @@ function nettoyerEtValiderInitiative(rawText) {
     }
   }
 
+  // Plafond à 3 phrases complètes pour éviter les pavés spontanés sur Telegram
+  if (t && balisesAtelier.length === 0) {
+    const phrases = t.match(/[^.!?…]+[.!?…]+/g);
+    if (phrases && phrases.length > 3) {
+      t = phrases.slice(0, 3).join(' ').trim();
+    }
+  }
+
+  if (estTexteAnglais(t)) return "";
+
   for (let i = 0; i < balisesAtelier.length; i++) {
     t = t.replace(`__ATELIER_${i}__`, balisesAtelier[i]);
   }
@@ -2653,9 +2656,11 @@ CONSIGNE :
 - Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
 - Si tu préfères garder le silence : réponds [SILENCE]. Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
 
+    // Verrou immédiat avant l'appel LLM pour empêcher toute rafale concurrente
+    dernierActionVolitionTs = Date.now();
     let decision = "";
     try {
-      decision = await appelerCascadeSubconscient(systemVolition, promptVolition, 0.78, 900);
+      decision = await appelerCascadeSubconscient(systemVolition, promptVolition, 0.72, 420);
     } catch (e) {
       decision = "";
     }
@@ -2762,10 +2767,8 @@ const reveEngine = createReveEngine({
 
 function tirerRegimeNocturne() {
   const tirage = Math.random();
-  if (tirage < 0.65) return "vif";            // 65% : nouveau voyage onirique complet (15-40 min)
-  if (tirage < 0.78) return "jardin_secret";  // 13% : rêve intime gardé pour elle
-  if (tirage < 0.90) return "oublie";         // 12% : brouillard au réveil, images évaporées
-  return "repos";                             // 10% : sommeil profond réparateur sans rêve
+  if (tirage < 0.90) return "vif";            // 90% : voyage onirique complet (15-40 min)
+  return "jardin_secret";                     // 10% : rêve intime gardé pour elle
 }
 
 function planifierChronologieReve(debutTs) {
@@ -2812,24 +2815,20 @@ function planifierChronologieReve(debutTs) {
   };
 }
 
-async function appelerLlmOniriqueFrugal(systemInstruction, promptActuel, temperature = 0.94, maxTokens = 140, prefererGratuit = false) {
-  const estVenere = (etatLocal.emotions?.colere || 0) > 5;
-
-  if (prefererGratuit && !estVenere) {
-    if (GROQ_API_KEY) {
-      try {
-        const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
-        if (r && r.trim()) return r.trim();
-      } catch (e) {}
-    }
-    if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
-      try {
-        const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
-        if (r && r.trim()) return r.trim();
-      } catch (e) {}
-    }
+async function appelerLlmOniriqueFrugal(systemInstruction, promptActuel, temperature = 0.92, maxTokens = 165, prefererGratuit = false) {
+  // En mode /eco (ou si prefererGratuit), on utilise directement Groq -> Gemini Free -> Mistral (100% francophone et gratuit)
+  if (GROQ_API_KEY) {
+    try {
+      const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (e) {}
   }
-
+  if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
+    try {
+      const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (e) {}
+  }
   if (!etatLocal.modeEco && VENICE_API_KEY) {
     try {
       const r = await appelerVenice(
@@ -2840,10 +2839,15 @@ async function appelerLlmOniriqueFrugal(systemInstruction, promptActuel, tempera
         maxTokens,
         { frequency_penalty: 0.45, presence_penalty: 0.45 }
       );
-      if (r && r.trim()) return r.trim();
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
-
+  if (MISTRAL_API_KEY) {
+    try {
+      const r = await appelerMistral(systemInstruction, promptActuel, Math.min(0.65, temperature), maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (e) {}
+  }
   return await appelerCascadeSubconscient(systemInstruction, promptActuel, temperature, maxTokens);
 }
 
