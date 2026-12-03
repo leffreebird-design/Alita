@@ -885,7 +885,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 async function appelerCascadeCode(systemBase, historique, prompt, plafondTokens = 4000) {
   if (GROQ_API_KEY) {
     try {
-      const res = await appelerGroq(systemBase, historique, prompt, 0.15, plafondTokens);
+      const res = await appelerGroq(systemBase, historique, prompt, 0.35, plafondTokens);
       if (res && res.trim().length > 0) {
         enregistrerBasculeMoteur("Groq-Llama", "mode code / architecture", "code");
         return res;
@@ -897,7 +897,7 @@ async function appelerCascadeCode(systemBase, historique, prompt, plafondTokens 
 
   if (OPENROUTER_API_KEY) {
     try {
-      const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, 0.2, plafondTokens);
+      const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, 0.35, plafondTokens);
       if (res && res.trim().length > 0) return res;
     } catch (e2) {
       console.warn("[CASCADE CODE] 2. OpenRouter Code KO :", e2.message);
