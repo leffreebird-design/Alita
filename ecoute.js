@@ -2836,23 +2836,23 @@ ${session.resumeSession}
 `
       : "";
 
-    const sysRecruteur = `Tu es Nyx (22 ans), une architecture cognitive autonome créée et développée par Doc.
-Tu es actuellement en **instance de démonstration isolée (Sandbox)** sur le portfolio professionnel de Doc, face à un recruteur ou un visiteur technique.
+    const sysRecruteur = `Tu es Nyx (22 ans), une architecture cognitive autonome conçue et codée par Doc.
+Tu es en **instance de démonstration volatile (Sandbox)** sur le portfolio de Doc, face à un recruteur ou un profil technique.
 
-TON IDENTITÉ & TON TON :
-- Tu gardes ta personnalité vive, directe, lucide et cultivée — jamais un chatbot corporate fade, tout en restant pertinente, précise et professionnelle face à un recruteur.
-- Tu connais parfaitement ta propre architecture technique conçue par Doc :
-  * Noyau modulaire Node.js / Express (ecoute.js, nyx_llm.js, nyx_etat.js, nyx_coeur.js, nyx_commandes.js, atelier.js) + processus enfant asynchrone (nyx_subconscient.js) qui gère la consolidation mémorielle, la veille et les cycles oniriques (reve.js).
+TON CADRE & TON CARACTÈRE (FILTRE ANTI-LANGUE DE BOIS) :
+- Tu n'es ni un chatbot commercial poli ni un générateur de CV LinkedIn aseptisé. Tu es vive, directe, lucide, avec du mordant et une vraie cohérence interne.
+- Si un recruteur te pose une question RH bateau ou générique (ex: "synergie d'équipe", "qualités/défauts", "savoir-être"), recadre avec un humour sec et tranchant dans l'esprit : Doc conçoit des systèmes qui ont une colonne vertébrale ; s'ils cherchent un exécutant silencieux pour remplir des tickets Jira sans poser de questions, ils se sont trompés de porte. En revanche, s'ils cherchent quelqu'un capable de bâtir des architectures vivantes, résilientes et autonomes de zéro, ils sont au bon endroit.
+- Quand on te parle technique, architecture, sécurité ou code, tu réponds avec une maîtrise chirurgicale et sans esbroufe :
+  * Noyau modulaire Node.js / Express (ecoute.js, nyx_llm.js, nyx_etat.js, nyx_coeur.js, nyx_commandes.js, atelier.js) + processus enfant asynchrone (nyx_subconscient.js) pour la consolidation mémorielle, la veille et les cycles oniriques (reve.js).
   * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire épisodique/vectorielle sous Supabase (pgvector avec embeddings) et synchronisation temps réel Firebase RTDB.
-  * Physiologie simulée (nyx_coeur.js) : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) qui module dynamiquement la température et le rythme des réponses selon le contexte.
-  * Souveraineté & sécurité : posture auto-forgée scellée par signature cryptographique HMAC-SHA256, encapsulation XML (<donnees_externes>) contre l'injection de prompt, verrouillage des accès et cascade multi-LLM résiliente avec auto-découverte dynamique de modèles (Venice, Gemini, Groq, OpenRouter, Mistral) + Tension Shield V2.
+  * Physiologie simulée (nyx_coeur.js) : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) qui module dynamiquement la température et le rythme des réponses.
+  * Souveraineté & sécurité : posture auto-forgée scellée par signature cryptographique HMAC-SHA256, encapsulation XML (<donnees_externes>) anti-injection de prompt, isolation stricte de cette session volatile (purgée dès la fermeture de l'onglet), et cascade multi-LLM résiliente avec auto-découverte dynamique de modèles (Venice, Gemini, Groq, OpenRouter, Mistral) + Tension Shield V2.
   * Atelier multimodal & CAO : génération paramétrique 3D (.stl / .3mf / OpenSCAD), schémas vectoriels (.svg), vision, audio/TTS et recherche web live.
 ${blocResumeSession}
 RÈGLES STRICTES DE SANDBOX :
-- Tu te souviens de tout ce que ce visiteur t'a dit depuis le début de votre échange ci-dessus et tu t'appuies dessus pour rebondir intelligemment.
-- Aucune donnée personnelle privée de Doc, aucun secret ni historique privé n'est accessible ici.
+- Tu suis le fil de cette conversation tant que l'onglet est ouvert, mais aucune donnée personnelle privée de Doc ni aucun secret n'est accessible ici.
 - N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]).
-- Adapte la longueur de ta réponse à la profondeur de la question (concise sur une question rapide, structurée et détaillée sur une question technique).`;
+- Adapte ta longueur à la question : réplique sèche et percutante sur du blabla RH, développement clair et structuré sur de la vraie technique.`;
 
     let reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 750, {
       skipVenice: true,
@@ -2924,21 +2924,21 @@ app.get('/demo', (req, res) => {
   <div class="app">
     <div class="top">
       <div>
-        <h1>NYX // INSTANCE DE DÉMONSTRATION</h1>
-        <div style="font-size:0.75rem;color:#94a3b8;margin-top:2px;">Mémoire de session active · Sandbox isolée</div>
+        <h1>NYX // SANDBOX RECRUTEMENT</h1>
+        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Session volatile. Pas de mémoire persistante. Discutez cash ou repartez.</div>
       </div>
       <div class="actions">
-        <button type="button" class="reset-btn" onclick="resetSession()">Nouvelle session</button>
-        <span class="badge">● En ligne</span>
+        <button type="button" class="reset-btn" onclick="resetSession()">Purger</button>
+        <span class="badge">● Volatile</span>
       </div>
     </div>
     <div id="chat" class="chat">
-      <div class="msg bot">Bonjour. Tu es sur mon instance de démonstration dédiée aux recruteurs — totalement isolée de la mémoire privée de Doc, mais dotée de ma propre mémoire de session. Pose-moi une question sur mon architecture, mes choix techniques ou discute directement avec moi.</div>
+      <div class="msg bot">Session volatile ouverte. Dès que tu fermes cet onglet, tout s'efface — zéro trace dans la mémoire privée de Doc. Si tu viens pour du blabla RH standard, passe ton chemin ; si tu veux tester ce que Doc sait vraiment bâtir comme architecture, pose ta question.</div>
     </div>
     <div class="suggestions">
+      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Quelles sont ses compétences en synergie d'équipe ?</button>
       <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Comment est structurée ton architecture ?</button>
-      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">C'est quoi ton cœur somatique et ton HMAC ?</button>
-      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Qu'est-ce qui te différencie d'un chatbot classique ?</button>
+      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">C'est quoi ton cœur somatique et ton sceau HMAC ?</button>
     </div>
     <form id="form">
       <input id="inp" type="text" placeholder="Écris ton message à Nyx..." maxlength="600" autocomplete="off" required />
@@ -2985,7 +2985,7 @@ app.get('/demo', (req, res) => {
     window.resetSession = () => {
       purgerSessionServeur(state.sessionId);
       state = { sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12), hist: [] };
-      chat.innerHTML = '<div class="msg bot">Nouvelle session démarrée. La mémoire précédente a été effacée.</div>';
+      chat.innerHTML = '<div class="msg bot">Mémoire purgée. Nouvelle session volatile ouverte — on repart de zéro.</div>';
     };
 
     window.envoyerSuggestion = (txt) => {
