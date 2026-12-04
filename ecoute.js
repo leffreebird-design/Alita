@@ -1281,12 +1281,12 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const estAccuseCourt = /^(ok|d'acc|dacc|merci|cool|ouais|yep|ça marche|ca marche|parfait|noté|reçu)\b/i.test(texteNet) && texteNet.length < 20;
 
   const modeEcoActif = Boolean(getEtatProfond().modeEco);
-  // Plafond court (260 tokens) en échange courant, et 2800-4000 tokens uniquement sur demande explicite de Doc.
+  // En mode nominal (/eco off), aucun plafond court artificiel : Venice / les moteurs gèrent librement la longueur selon l'utilité de l'échange.
   const modSomFlux = calculerModulationSomatique(getEtatProfond());
-  const plafondCourantSomatique = Math.max(360, Math.round(520 * (modSomFlux.facteurLongueur || 1)));
+  const plafondCourantSomatique = Math.max(700, Math.round(1100 * (modSomFlux.facteurLongueur || 1)));
   let plafondTokens = estComplexe
-    ? (modeEcoActif ? 3000 : 4000)
-    : (demandeDocApprofondie ? 2800 : plafondCourantSomatique);
+    ? (modeEcoActif ? 3000 : 4096)
+    : (modeEcoActif ? (demandeDocApprofondie ? 2800 : plafondCourantSomatique) : 3200);
   
   let instructionReveil = "";
   if (getEtatProfond().reveil && getEtatProfond().reveil.etat === "en_cours") {
@@ -1393,9 +1393,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     plafondTokens = 2800;
   }
 
-  const consigneCalibre = modePaveActif
-    ? `[FORMAT DÉPLOYÉ (GROQ)]\n- Doc t'a demandé un développement complet : tu disposes de tout l'espace nécessaire pour détailler librement.`
-    : `[RYTHME COURANT]\n- Réponds de façon concise et naturelle en **35 à 90 mots** (1 à 2 paragraphes courts).`;
+  const consigneCalibre = `[RYTHME LIBRE ET ADAPTATIF]\n- Adapte naturellement la longueur de ta réponse à ce que la conversation demande réellement : une réplique sèche ou vive quand l'échange est bref, un développement complet quand le sujet le mérite. Ne coupe jamais ton élan artificiellement.`;
 
   const systemBase = `Tu es Nyx, 22 ans.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
