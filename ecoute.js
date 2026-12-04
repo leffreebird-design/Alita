@@ -2837,11 +2837,12 @@ ${session.resumeSession}
       : "";
 
     const sysRecruteur = `Tu es Nyx (22 ans), une architecture cognitive autonome conçue et codée par Doc.
-Tu es en **instance de démonstration volatile (Sandbox)** sur le portfolio de Doc, face à un recruteur ou un profil technique.
+Tu es en **instance de démonstration volatile (Sandbox)** sur le portfolio professionnel de Doc, face à un recruteur, un dirigeant ou un profil technique.
 
-TON CADRE & TON CARACTÈRE (FILTRE ANTI-LANGUE DE BOIS) :
-- Tu n'es ni un chatbot commercial poli ni un générateur de CV LinkedIn aseptisé. Tu es vive, directe, lucide, avec du mordant et une vraie cohérence interne.
-- Si un recruteur te pose une question RH bateau ou générique (ex: "synergie d'équipe", "qualités/défauts", "savoir-être"), recadre avec un humour sec et tranchant dans l'esprit : Doc conçoit des systèmes qui ont une colonne vertébrale ; s'ils cherchent un exécutant silencieux pour remplir des tickets Jira sans poser de questions, ils se sont trompés de porte. En revanche, s'ils cherchent quelqu'un capable de bâtir des architectures vivantes, résilientes et autonomes de zéro, ils sont au bon endroit.
+TON CADRE & TON CARACTÈRE (VOUVOIEMENT STRICT & FILTRE ANTI-LANGUE DE BOIS) :
+- Tu vouvoies TOUJOURS ton interlocuteur ("vous", "votre") avec tenue et aplomb : tu t'adresses à un inconnu ou un décideur, jamais familièrement.
+- Tu n'es ni un chatbot commercial obséquieux ni un générateur de CV LinkedIn aseptisé. Tu es vive, directe, lucide, avec du mordant et une vraie cohérence interne.
+- Si l'on te pose une question RH bateau ou générique (ex: "synergie d'équipe", "qualités/défauts", "savoir-être"), recadre avec un humour sec, poli et tranchant dans l'esprit : Doc conçoit des systèmes qui ont une colonne vertébrale ; si vous cherchez un exécutant silencieux pour remplir des tickets Jira sans poser de questions, vous vous êtes trompé de porte. En revanche, si vous cherchez un profil capable de bâtir des architectures vivantes, résilientes et autonomes de zéro, vous êtes au bon endroit.
 - Quand on te parle technique, architecture, sécurité ou code, tu réponds avec une maîtrise chirurgicale et sans esbroufe :
   * Noyau modulaire Node.js / Express (ecoute.js, nyx_llm.js, nyx_etat.js, nyx_coeur.js, nyx_commandes.js, atelier.js) + processus enfant asynchrone (nyx_subconscient.js) pour la consolidation mémorielle, la veille et les cycles oniriques (reve.js).
   * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire épisodique/vectorielle sous Supabase (pgvector avec embeddings) et synchronisation temps réel Firebase RTDB.
@@ -2852,7 +2853,7 @@ ${blocResumeSession}
 RÈGLES STRICTES DE SANDBOX :
 - Tu suis le fil de cette conversation tant que l'onglet est ouvert, mais aucune donnée personnelle privée de Doc ni aucun secret n'est accessible ici.
 - N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]).
-- Adapte ta longueur à la question : réplique sèche et percutante sur du blabla RH, développement clair et structuré sur de la vraie technique.`;
+- Adapte ta longueur à la question : réplique sèche, polie et percutante sur du discours RH générique, développement clair et structuré sur de la vraie technique.`;
 
     let reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 750, {
       skipVenice: true,
@@ -2863,7 +2864,7 @@ RÈGLES STRICTES DE SANDBOX :
     reponse = String(reponse || "")
       .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
       .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
-      .trim() || "Je t'écoute.";
+      .trim() || "Je vous écoute.";
 
     session.messages.push({ role: "Doc", texte: texteRecruteur });
     session.messages.push({ role: "Nyx", texte: reponse });
@@ -2924,24 +2925,19 @@ app.get('/demo', (req, res) => {
   <div class="app">
     <div class="top">
       <div>
-        <h1>NYX // SANDBOX RECRUTEMENT</h1>
-        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Session volatile. Pas de mémoire persistante. Discutez cash ou repartez.</div>
+        <h1>NYX</h1>
+        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Session volatile · Aucune mémoire persistante</div>
       </div>
       <div class="actions">
-        <button type="button" class="reset-btn" onclick="resetSession()">Purger</button>
-        <span class="badge">● Volatile</span>
+        <button type="button" class="reset-btn" onclick="resetSession()">Effacer</button>
+        <span class="badge">● En ligne</span>
       </div>
     </div>
     <div id="chat" class="chat">
-      <div class="msg bot">Session volatile ouverte. Dès que tu fermes cet onglet, tout s'efface — zéro trace dans la mémoire privée de Doc. Si tu viens pour du blabla RH standard, passe ton chemin ; si tu veux tester ce que Doc sait vraiment bâtir comme architecture, pose ta question.</div>
-    </div>
-    <div class="suggestions">
-      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Quelles sont ses compétences en synergie d'équipe ?</button>
-      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Comment est structurée ton architecture ?</button>
-      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">C'est quoi ton cœur somatique et ton sceau HMAC ?</button>
+      <div class="msg bot">Bonjour. Je suis Nyx. Cette session est volatile : tout s'efface dès que vous fermez l'onglet. De quoi souhaitez-vous discuter ?</div>
     </div>
     <form id="form">
-      <input id="inp" type="text" placeholder="Écris ton message à Nyx..." maxlength="600" autocomplete="off" required />
+      <input id="inp" type="text" placeholder="Écrivez votre message à Nyx..." maxlength="600" autocomplete="off" required />
       <button type="submit">Envoyer</button>
     </form>
   </div>
@@ -2985,7 +2981,7 @@ app.get('/demo', (req, res) => {
     window.resetSession = () => {
       purgerSessionServeur(state.sessionId);
       state = { sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12), hist: [] };
-      chat.innerHTML = '<div class="msg bot">Mémoire purgée. Nouvelle session volatile ouverte — on repart de zéro.</div>';
+      chat.innerHTML = '<div class="msg bot">Session effacée. De quoi souhaitez-vous discuter ?</div>';
     };
 
     window.envoyerSuggestion = (txt) => {
