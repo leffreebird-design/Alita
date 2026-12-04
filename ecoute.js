@@ -2858,25 +2858,48 @@ RÈGLES STRICTES :
 - N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
 - Adapte naturellement la longueur de ta réponse à l'utilité de l'échange (concise et directe sur une question simple, structurée et complète sur une question technique). Termine toujours tes phrases proprement.`;
 
-    // Instance démo obligatoirement pilotée par Gemini (puis cascade sans Venice en secours)
+    // Instance démo pilotée obligatoirement par les modèles Gemini de ton abonnement Venice
     let reponse = "";
-    const cleGeminiDemo = GEMINI_API_KEY_FREE || GEMINI_API_KEY_PAID;
-    if (cleGeminiDemo) {
-      for (const modGemDemo of [MODEL_GEMINI || "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]) {
-        try {
-          reponse = await appelerGoogleGeminiTexte(sysRecruteur, session.messages.slice(-14), texteRecruteur, cleGeminiDemo, 2048, 0.72, modGemDemo);
-          if (reponse && reponse.trim()) break;
-        } catch (eGemDemo) {
-          console.warn(`[DEMO GEMINI ${modGemDemo}]`, eGemDemo.message);
-        }
+    if (!VENICE_API_KEY) {
+      throw new Error("Clé VENICE_API_KEY absente.");
+    }
+    let modelesVeniceGemini = [];
+    try {
+      const resMods = await axios.get("https://api.venice.ai/api/v1/models", {
+        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
+        timeout: 6000
+      });
+      const listeVenice = Array.isArray(resMods.data?.data) ? resMods.data.data : [];
+      modelesVeniceGemini = listeVenice
+        .map(m => String(m.id || "").trim())
+        .filter(id => /gemini/i.test(id));
+      modelesVeniceGemini.sort((a, b) => {
+        const score = (id) => (/flash/i.test(id) ? 20 : 0) + (/pro/i.test(id) ? 10 : 0) + (/3|2\.5/i.test(id) ? 15 : 0);
+        return score(b) - score(a);
+      });
+    } catch (eListV) {
+      console.warn("[DEMO VENICE MODELS]", eListV.message);
+    }
+
+    const candidatsVeniceGemini = [...new Set([
+      process.env.MODEL_VENICE_GEMINI,
+      ...modelesVeniceGemini,
+      "gemini-3-flash",
+      "gemini-2.5-flash",
+      "gemini-2.5-pro",
+      MODEL_VENICE_CHAT
+    ].filter(Boolean))];
+
+    for (const modVeniceGem of candidatsVeniceGemini) {
+      try {
+        reponse = await appelerVeniceMultiTour(modVeniceGem, sysRecruteur, session.messages.slice(-14), texteRecruteur, null, 0.72, 22000, 3200);
+        if (reponse && reponse.trim()) break;
+      } catch (eVGem) {
+        console.warn(`[DEMO VENICE GEMINI ${modVeniceGem}]`, eVGem.response?.data?.error?.message || eVGem.message);
       }
     }
     if (!reponse || !reponse.trim()) {
-      reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 3200, {
-        skipVenice: true,
-        disableTensionShield: true,
-        forceTemp: 0.72
-      });
+      throw new Error("Relais Gemini via Venice temporairement indisponible.");
     }
 
     reponse = couperPhraseIncomplete(
