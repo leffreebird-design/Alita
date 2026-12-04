@@ -2852,10 +2852,10 @@ TON CADRE & TON CARACTÈRE (VOUVOIEMENT STRICT & FILTRE ANTI-LANGUE DE BOIS) :
 ${blocResumeSession}
 RÈGLES STRICTES DE SANDBOX :
 - Tu suis le fil de cette conversation tant que l'onglet est ouvert, mais aucune donnée personnelle privée de Doc ni aucun secret n'est accessible ici.
-- N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]).
-- Adapte ta longueur à la question : réplique sèche, polie et percutante sur du discours RH générique, développement clair et structuré sur de la vraie technique.`;
+- N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
+- [RYTHME LIBRE ET ADAPTATIF] : Adapte naturellement la longueur de ta réponse à ce que la conversation demande réellement — une réplique sèche et directe quand l'échange est bref, un développement complet quand le sujet technique le mérite. Termine toujours ta pensée proprement, sans jamais couper ton élan artificiellement.`;
 
-    // Voie ultra-rapide (< 400 ms) sur llama-3.1-8b-instant, puis fallback 70b / cascade
+    // Voie ultra-rapide sur llama-3.1-8b-instant sans plafond serré (elle gère seule sa longueur selon l'utilité de la conversation)
     let reponse = "";
     if (GROQ_API_KEY) {
       try {
@@ -2871,32 +2871,34 @@ RÈGLES STRICTES DE SANDBOX :
           model: "llama-3.1-8b-instant",
           messages: msgsDemo,
           temperature: 0.72,
-          max_tokens: 550
+          max_tokens: 4096
         }, {
           headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-          timeout: 6000
+          timeout: 8000
         });
         reponse = resFast.data?.choices?.[0]?.message?.content || "";
       } catch (eFastDemo) {
         try {
-          reponse = await appelerGroq(sysRecruteur, session.messages.slice(-14), texteRecruteur, 0.72, 600);
+          reponse = await appelerGroq(sysRecruteur, session.messages.slice(-14), texteRecruteur, 0.72, 4096);
         } catch (eGroqDemo) {
           console.warn("[DEMO GROQ FALLBACK]", eGroqDemo.message);
         }
       }
     }
     if (!reponse || !reponse.trim()) {
-      reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 750, {
+      reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 3200, {
         skipVenice: true,
         disableTensionShield: true,
         forceTemp: 0.72
       });
     }
 
-    reponse = String(reponse || "")
-      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-      .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
-      .trim() || "Je vous écoute.";
+    reponse = couperPhraseIncomplete(
+      String(reponse || "")
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+        .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+        .trim()
+    ) || "Je vous écoute.";
 
     session.messages.push({ role: "Doc", texte: texteRecruteur });
     session.messages.push({ role: "Nyx", texte: reponse });
