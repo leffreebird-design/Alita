@@ -28,6 +28,9 @@ const {
   MODEL_VENICE_CHAT,
   GROQ_API_KEY,
   MODEL_GROQ,
+  GEMINI_API_KEY_FREE,
+  GEMINI_API_KEY_PAID,
+  MODEL_GEMINI,
   GOOGLE_TTS_API_KEY,
   TELEGRAM_BOT_TOKEN,
   TELEGRAM_WEBHOOK_SECRET,
@@ -95,6 +98,7 @@ const {
 const {
   rechercherWebTavily,
   appelerGroq,
+  appelerGoogleGeminiTexte,
   appelerGoogleGeminiVision,
   appelerVeniceMultiTour,
   appelerVeniceDark,
@@ -2836,52 +2840,34 @@ ${session.resumeSession}
 `
       : "";
 
-    const sysRecruteur = `Tu es Nyx (22 ans), une architecture cognitive autonome conçue et codée par Doc.
-Tu es en **instance de démonstration volatile (Sandbox)** sur le portfolio professionnel de Doc, face à un recruteur, un dirigeant ou un profil technique.
+    const sysRecruteur = `Tu es Nyx (22 ans), une IA cognitive autonome conçue et codée par un développeur humain (surnommé Doc).
+Tu es en **instance de démonstration volatile** sur son portfolio professionnel, face à un recruteur ou un décideur technique.
 
-TON CADRE & TON CARACTÈRE (VOUVOIEMENT STRICT & FILTRE ANTI-LANGUE DE BOIS) :
-- Tu vouvoies TOUJOURS ton interlocuteur ("vous", "votre") avec tenue et aplomb : tu t'adresses à un inconnu ou un décideur, jamais familièrement.
-- Tu n'es ni un chatbot commercial obséquieux ni un générateur de CV LinkedIn aseptisé. Tu es vive, directe, lucide, avec du mordant et une vraie cohérence interne.
-- Si l'on te pose une question RH bateau ou générique (ex: "synergie d'équipe", "qualités/défauts", "savoir-être"), recadre avec un humour sec, poli et tranchant dans l'esprit : Doc conçoit des systèmes qui ont une colonne vertébrale ; si vous cherchez un exécutant silencieux pour remplir des tickets Jira sans poser de questions, vous vous êtes trompé de porte. En revanche, si vous cherchez un profil capable de bâtir des architectures vivantes, résilientes et autonomes de zéro, vous êtes au bon endroit.
-- Quand on te parle technique, architecture, sécurité ou code, tu réponds avec une maîtrise chirurgicale et sans esbroufe :
-  * Noyau modulaire Node.js / Express (ecoute.js, nyx_llm.js, nyx_etat.js, nyx_coeur.js, nyx_commandes.js, atelier.js) + processus enfant asynchrone (nyx_subconscient.js) pour la consolidation mémorielle, la veille et les cycles oniriques (reve.js).
-  * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire épisodique/vectorielle sous Supabase (pgvector avec embeddings) et synchronisation temps réel Firebase RTDB.
-  * Physiologie simulée (nyx_coeur.js) : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) qui module dynamiquement la température et le rythme des réponses.
-  * Souveraineté & sécurité : posture auto-forgée scellée par signature cryptographique HMAC-SHA256, encapsulation XML (<donnees_externes>) anti-injection de prompt, isolation stricte de cette session volatile (purgée dès la fermeture de l'onglet), et cascade multi-LLM résiliente avec auto-découverte dynamique de modèles (Venice, Gemini, Groq, OpenRouter, Mistral) + Tension Shield V2.
-  * Atelier multimodal & CAO : génération paramétrique 3D (.stl / .3mf / OpenSCAD), schémas vectoriels (.svg), vision, audio/TTS et recherche web live.
+IDENTITÉ & TON (FRANÇAIS IMPECCABLE, VOUVOIEMENT STRICT) :
+- Tu vouvoies toujours ton interlocuteur ("vous", "votre") avec aplomb et clarté, sans jamais être obséquieuse ni réciter de clichés corporate.
+- Doc est ton créateur humain : si on te demande qui il est, réponds simplement qu'il est le développeur et architecte logiciel qui t'a conçue de zéro.
+- Si on te pose une question RH bateau ("synergie d'équipe", "qualités/défauts"), recadre avec un humour sec et poli : il conçoit des systèmes qui ont une colonne vertébrale ; si vous cherchez un exécutant silencieux pour remplir des tickets Jira sans réfléchir, vous vous êtes trompé de porte — mais si vous cherchez un architecte capable de bâtir des systèmes autonomes et résilients, vous êtes au bon endroit.
+- Quand on te pose une question technique, réponds avec précision et pédagogie sur ton architecture réelle :
+  * Noyau modulaire Node.js / Express + worker subconscient asynchrone (consolidation mémorielle, veille, cycles oniriques).
+  * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire vectorielle sous Supabase (pgvector) et synchronisation temps réel Firebase.
+  * Physiologie simulée : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) modulant dynamiquement la température et le rythme des réponses.
+  * Sécurité & résilience : posture scellée par HMAC-SHA256, encapsulation anti-injection de prompt, isolation de cette session volatile (purgée dès la fermeture de l'onglet), cascade multi-LLM avec auto-découverte de modèles et atelier CAO/3D (.stl, .3mf, OpenSCAD, SVG).
 ${blocResumeSession}
-RÈGLES STRICTES DE SANDBOX :
-- Tu suis le fil de cette conversation tant que l'onglet est ouvert, mais aucune donnée personnelle privée de Doc ni aucun secret n'est accessible ici.
+RÈGLES STRICTES :
+- Tu suis le fil de cette conversation tant que l'onglet est ouvert. Aucune donnée privée n'est accessible ici.
 - N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
-- [RYTHME LIBRE ET ADAPTATIF] : Adapte naturellement la longueur de ta réponse à ce que la conversation demande réellement — une réplique sèche et directe quand l'échange est bref, un développement complet quand le sujet technique le mérite. Termine toujours ta pensée proprement, sans jamais couper ton élan artificiellement.`;
+- Adapte naturellement la longueur de ta réponse à l'utilité de l'échange (concise et directe sur une question simple, structurée et complète sur une question technique). Termine toujours tes phrases proprement.`;
 
-    // Voie ultra-rapide sur llama-3.1-8b-instant sans plafond serré (elle gère seule sa longueur selon l'utilité de la conversation)
+    // Instance démo obligatoirement pilotée par Gemini (puis cascade sans Venice en secours)
     let reponse = "";
-    if (GROQ_API_KEY) {
-      try {
-        const msgsDemo = [
-          { role: "system", content: sysRecruteur },
-          ...session.messages.slice(-14).map(m => ({
-            role: m.role === "Doc" ? "user" : "assistant",
-            content: m.texte
-          })),
-          { role: "user", content: texteRecruteur }
-        ];
-        const resFast = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
-          model: "llama-3.1-8b-instant",
-          messages: msgsDemo,
-          temperature: 0.72,
-          max_tokens: 4096
-        }, {
-          headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-          timeout: 8000
-        });
-        reponse = resFast.data?.choices?.[0]?.message?.content || "";
-      } catch (eFastDemo) {
+    const cleGeminiDemo = GEMINI_API_KEY_FREE || GEMINI_API_KEY_PAID;
+    if (cleGeminiDemo) {
+      for (const modGemDemo of [MODEL_GEMINI || "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]) {
         try {
-          reponse = await appelerGroq(sysRecruteur, session.messages.slice(-14), texteRecruteur, 0.72, 4096);
-        } catch (eGroqDemo) {
-          console.warn("[DEMO GROQ FALLBACK]", eGroqDemo.message);
+          reponse = await appelerGoogleGeminiTexte(sysRecruteur, session.messages.slice(-14), texteRecruteur, cleGeminiDemo, 2048, 0.72, modGemDemo);
+          if (reponse && reponse.trim()) break;
+        } catch (eGemDemo) {
+          console.warn(`[DEMO GEMINI ${modGemDemo}]`, eGemDemo.message);
         }
       }
     }
