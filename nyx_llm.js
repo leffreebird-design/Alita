@@ -442,7 +442,8 @@ async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessag
     temperature,
     venice_parameters: { include_venice_system_prompt: false }
   };
-  if (maxTokens) {
+  // Ne pas envoyer de plafond serré à Venice : certains modèles incluent leur réflexion interne dans max_tokens
+  if (maxTokens && Number(maxTokens) >= 2400) {
     payload.max_tokens = maxTokens;
   }
 
