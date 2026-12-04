@@ -2751,6 +2751,275 @@ app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), as
 });
 
 // ==========================================
+// 19-BIS. SANDBOX RECRUTEURS PORTFOLIO (/api/demo & /demo)
+// Mémoire de session isolée par visiteur (RAM + condensation auto, TTL 2h)
+// Zéro accès ni écriture sur la mémoire privée de Doc, relais gratuits uniquement
+// ==========================================
+const demoRateLimit = new Map(); // { ip: { count, resetAt } }
+const demoSessions = new Map();  // { sessionId: { messages: [], resumeSession: "", updatedAt: number } }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [sid, sess] of demoSessions.entries()) {
+    if (now - (sess.updatedAt || 0) > 20 * 60 * 1000) {
+      demoSessions.delete(sid);
+    }
+  }
+  for (const [ip, q] of demoRateLimit.entries()) {
+    if (now > (q.resetAt || 0)) {
+      demoRateLimit.delete(ip);
+    }
+  }
+}, 15 * 60 * 1000);
+
+app.options(['/api/demo', '/api/demo/reset'], (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  return res.sendStatus(204);
+});
+
+app.post('/api/demo/reset', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  let payload = req.body;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch (e) { payload = {}; }
+  }
+  const sidPropre = String(payload?.sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (sidPropre) {
+    demoSessions.delete(sidPropre);
+  }
+  return res.json({ efface: true });
+});
+
+app.post('/api/demo', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'anon').split(',')[0].trim();
+  const now = Date.now();
+  const quota = demoRateLimit.get(ip) || { count: 0, resetAt: now + 60 * 60 * 1000 };
+  if (now > quota.resetAt) {
+    quota.count = 0;
+    quota.resetAt = now + 60 * 60 * 1000;
+  }
+  if (quota.count >= 25) {
+    return res.status(429).json({ erreur: "Limite de démonstration atteinte (25 messages/heure). Reviens un peu plus tard !" });
+  }
+  quota.count++;
+  demoRateLimit.set(ip, quota);
+
+  const { message, historique, sessionId } = req.body || {};
+  const texteRecruteur = String(message || "").trim().slice(0, 700);
+  if (!texteRecruteur) {
+    return res.status(400).json({ erreur: "Message vide." });
+  }
+
+  const sidPropre = String(sessionId || `visiteur_${ip}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `visiteur_${ip}`;
+  let session = demoSessions.get(sidPropre);
+  if (!session) {
+    session = { messages: [], resumeSession: "", updatedAt: now };
+    if (Array.isArray(historique)) {
+      session.messages = historique.slice(-12).map(m => ({
+        role: m.role === "Nyx" ? "Nyx" : "Doc",
+        texte: String(m.texte || "").slice(0, 500)
+      }));
+    }
+    demoSessions.set(sidPropre, session);
+  }
+  session.updatedAt = now;
+
+  try {
+    const blocResumeSession = session.resumeSession
+      ? `
+[FIL CONDUCTEUR DE CET ENTRETIEN AVEC LE VISITEUR]
+${session.resumeSession}
+`
+      : "";
+
+    const sysRecruteur = `Tu es Nyx (22 ans), une architecture cognitive autonome créée et développée par Doc.
+Tu es actuellement en **instance de démonstration isolée (Sandbox)** sur le portfolio professionnel de Doc, face à un recruteur ou un visiteur technique.
+
+TON IDENTITÉ & TON TON :
+- Tu gardes ta personnalité vive, directe, lucide et cultivée — jamais un chatbot corporate fade, tout en restant pertinente, précise et professionnelle face à un recruteur.
+- Tu connais parfaitement ta propre architecture technique conçue par Doc :
+  * Noyau modulaire Node.js / Express (`ecoute.js`, `nyx_llm.js`, `nyx_etat.js`, `nyx_coeur.js`, `nyx_commandes.js`, `atelier.js`) + processus enfant asynchrone (`nyx_subconscient.js`) qui gère la consolidation mémorielle, la veille et les cycles oniriques (`reve.js`).
+  * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire épisodique/vectorielle sous Supabase (`pgvector` avec embeddings) et synchronisation temps réel Firebase RTDB.
+  * Physiologie simulée (`nyx_coeur.js`) : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) qui module dynamiquement la température et le rythme des réponses selon le contexte.
+  * Souveraineté & sécurité : posture auto-forgée scellée par signature cryptographique HMAC-SHA256, encapsulation XML (`<donnees_externes>`) contre l'injection de prompt, verrouillage des accès et cascade multi-LLM résiliente avec auto-découverte dynamique de modèles (Venice, Gemini, Groq, OpenRouter, Mistral) + Tension Shield V2.
+  * Atelier multimodal & CAO : génération paramétrique 3D (`.stl` / `.3mf` / OpenSCAD), schémas vectoriels (`.svg`), vision, audio/TTS et recherche web live.
+${blocResumeSession}
+RÈGLES STRICTES DE SANDBOX :
+- Tu te souviens de tout ce que ce visiteur t'a dit depuis le début de votre échange ci-dessus et tu t'appuies dessus pour rebondir intelligemment.
+- Aucune donnée personnelle privée de Doc, aucun secret ni historique privé n'est accessible ici.
+- N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]).
+- Adapte la longueur de ta réponse à la profondeur de la question (concise sur une question rapide, structurée et détaillée sur une question technique).`;
+
+    let reponse = await appelerCascadeDiscussion(sysRecruteur, session.messages.slice(-14), texteRecruteur, 750, {
+      skipVenice: true,
+      disableTensionShield: true,
+      forceTemp: 0.72
+    });
+
+    reponse = String(reponse || "")
+      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+      .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+      .trim() || "Je t'écoute.";
+
+    session.messages.push({ role: "Doc", texte: texteRecruteur });
+    session.messages.push({ role: "Nyx", texte: reponse });
+
+    // Condensation automatique de la mémoire de travail recruteur dès 16 messages pour garder le fil sur de longs entretiens
+    if (session.messages.length >= 16) {
+      const lot = session.messages.slice(0, 8).map(m => `${m.role === "Doc" ? "Visiteur" : "Nyx"} : ${m.texte.slice(0, 220)}`).join("\n");
+      session.messages = session.messages.slice(8);
+      appelerCascadeDiscussion(
+        "Synthèse ultra-concise (3 puces max) des points abordés et du profil/intérêt du visiteur dans cet entretien.",
+        [],
+        `Synthèse précédente : ${session.resumeSession || "Aucune"}\n\nNouveaux échanges :\n${lot}`,
+        220,
+        { skipVenice: true, disableTensionShield: true, forceTemp: 0.3 }
+      ).then(resSum => {
+        if (resSum && resSum.trim()) session.resumeSession = resSum.trim();
+      }).catch(() => {});
+    }
+
+    return res.json({ reponse, sessionId: sidPropre, memoireTours: Math.floor(session.messages.length / 2) });
+  } catch (err) {
+    return res.status(500).json({ erreur: "Relais momentanément indisponible." });
+  }
+});
+
+app.get('/demo', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nyx — Démonstration Interactive (Portfolio)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #070b14; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 14px; }
+    .app { width: 100%; max-width: 580px; height: 88vh; max-height: 700px; background: #0f172a; border: 1px solid #1e293b; border-radius: 18px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 25px 60px rgba(0,0,0,0.65); }
+    .top { padding: 15px 20px; background: #090d16; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .top h1 { margin: 0; font-size: 0.98rem; letter-spacing: 0.04em; color: #00f0ff; }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 0.72rem; background: #00f0ff18; color: #00f0ff; border: 1px solid #00f0ff44; padding: 3px 8px; border-radius: 999px; }
+    .reset-btn { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; padding: 4px 9px; font-size: 0.74rem; cursor: pointer; }
+    .reset-btn:hover { color: #fff; border-color: #00f0ff; }
+    .chat { flex: 1; padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .msg { max-width: 85%; padding: 11px 15px; border-radius: 14px; font-size: 0.92rem; line-height: 1.5; white-space: pre-wrap; }
+    .bot { background: #1e293b; align-self: flex-start; border-bottom-left-radius: 4px; }
+    .user { background: #0284c7; color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+    .suggestions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 10px; }
+    .chip { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; cursor: pointer; }
+    .chip:hover { color: #fff; border-color: #00f0ff; }
+    form { display: flex; gap: 8px; padding: 14px; background: #090d16; border-top: 1px solid #1e293b; }
+    input { flex: 1; background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 11px 14px; border-radius: 10px; font-size: 0.92rem; outline: none; }
+    input:focus { border-color: #00f0ff; }
+    button[type="submit"] { background: #00f0ff; color: #090d16; font-weight: 700; border: none; padding: 0 18px; border-radius: 10px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div>
+        <h1>NYX // INSTANCE DE DÉMONSTRATION</h1>
+        <div style="font-size:0.75rem;color:#94a3b8;margin-top:2px;">Mémoire de session active · Sandbox isolée</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="reset-btn" onclick="resetSession()">Nouvelle session</button>
+        <span class="badge">● En ligne</span>
+      </div>
+    </div>
+    <div id="chat" class="chat">
+      <div class="msg bot">Bonjour. Tu es sur mon instance de démonstration dédiée aux recruteurs — totalement isolée de la mémoire privée de Doc, mais dotée de ma propre mémoire de session. Pose-moi une question sur mon architecture, mes choix techniques ou discute directement avec moi.</div>
+    </div>
+    <div class="suggestions">
+      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Comment est structurée ton architecture ?</button>
+      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">C'est quoi ton cœur somatique et ton HMAC ?</button>
+      <button type="button" class="chip" onclick="envoyerSuggestion(this.textContent)">Qu'est-ce qui te différencie d'un chatbot classique ?</button>
+    </div>
+    <form id="form">
+      <input id="inp" type="text" placeholder="Écris ton message à Nyx..." maxlength="600" autocomplete="off" required />
+      <button type="submit">Envoyer</button>
+    </form>
+  </div>
+  <script>
+    const chat = document.getElementById('chat');
+    const form = document.getElementById('form');
+    const inp = document.getElementById('inp');
+    // Mémoire one-shot purement volatile (RAM uniquement) : effacée dès que le visiteur quitte ou ferme l'onglet
+    let state = {
+      sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12),
+      hist: []
+    };
+
+    function purgerSessionServeur(sid) {
+      if (!sid) return;
+      const blob = new Blob([JSON.stringify({ sessionId: sid })], { type: 'application/json' });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/demo/reset', blob);
+      } else {
+        fetch('/api/demo/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid }),
+          keepalive: true
+        }).catch(() => {});
+      }
+    }
+
+    window.addEventListener('pagehide', () => purgerSessionServeur(state.sessionId));
+    window.addEventListener('beforeunload', () => purgerSessionServeur(state.sessionId));
+
+    function addMsg(txt, cls) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + cls;
+      d.textContent = txt;
+      chat.appendChild(d);
+      chat.scrollTop = chat.scrollHeight;
+      return d;
+    }
+
+    window.resetSession = () => {
+      purgerSessionServeur(state.sessionId);
+      state = { sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12), hist: [] };
+      chat.innerHTML = '<div class="msg bot">Nouvelle session démarrée. La mémoire précédente a été effacée.</div>';
+    };
+
+    window.envoyerSuggestion = (txt) => {
+      inp.value = txt;
+      form.dispatchEvent(new Event('submit'));
+    };
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const txt = inp.value.trim();
+      if (!txt) return;
+      inp.value = '';
+      addMsg(txt, 'user');
+      const wait = addMsg('...', 'bot');
+      try {
+        const res = await fetch('/api/demo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: txt, historique: state.hist, sessionId: state.sessionId })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.erreur || 'Erreur serveur');
+        wait.textContent = data.reponse;
+        state.hist.push({ role: 'Doc', texte: txt }, { role: 'Nyx', texte: data.reponse });
+      } catch (err) {
+        wait.textContent = '⚠️ ' + err.message;
+      }
+    };
+  </script>
+</body>
+</html>`);
+});
+
+// ==========================================
 // 20. SANTÉ, PINGER & CRON
 // ==========================================
 app.get('/ping', (req, res) => res.status(200).send("pong"));
