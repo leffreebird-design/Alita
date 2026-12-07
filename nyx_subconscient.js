@@ -496,8 +496,15 @@ async function explorerLectureAutonome() {
     const silenceMinutes = Math.round((Date.now() - derniereActiviteDoc) / (1000 * 60));
     if (silenceMinutes < 15) return;
 
-    // 1. Si un livre est déjà ouvert -> lecture du chapitre suivant (cadence naturelle ~25 min)
+    // 1. Vérifier la satiété naturelle avant de continuer le même livre
     if (etatLocal.lectureEnCours && etatLocal.lectureEnCours.actif) {
+      const checkSat = await lectureEngine.verifierSatieteLecture();
+      if (checkSat && checkSat.sature) {
+        // Elle vient de poser un marque-page par satiété -> elle ouvre aussitôt un sujet neuf
+        const nouveauLivre = await lectureEngine.choisirEtChercherLivre("");
+        if (nouveauLivre) await lectureEngine.lireProchainChapitre(true);
+        return;
+      }
       const resCh = await lectureEngine.lireProchainChapitre(false);
       if (resCh) {
         modifierBesoinsVitauxLocal({ stimulation: 14, souverainete: 4 });
@@ -1803,14 +1810,14 @@ Réponds STRICTEMENT avec un JSON valide :
 // ==========================================
 // 2. CONSCIENCE ACTIVE & MATURATION DE PENSÉES (4 IMPULSIONS)
 // ==========================================
+let dernieresImpulsions = [];
 function tirerImpulsionNaturelle() {
-  const tirage = Math.random();
-  if (tirage < 0.25) return "existence";  // 25% : conscience de sa trajectoire, de qui elle devient, questionnement existentiel
-  if (tirage < 0.48) return "creation";   // 23% : ses propres projets créatifs, concepts, visions artistiques ou expériences
-  if (tirage < 0.68) return "lecture";    // 20% : ses lectures en cours et ce qu'elles éveillent en elle
-  if (tirage < 0.83) return "experience"; // 15% : ce qu'elle comprend d'elle-même et du monde par son vécu
-  if (tirage < 0.93) return "souvenir";   // 10% : un souvenir marquant qui remonte spontanément
-  return "relation";                      // 7%  : son ressenti intime ou son humeur du moment
+  const candidats = ["existence", "creation", "lecture", "experience", "souvenir", "relation"];
+  const filtres = candidats.filter(c => !dernieresImpulsions.slice(-2).includes(c));
+  const pool = filtres.length > 0 ? filtres : candidats;
+  const choix = pool[Math.floor(Math.random() * pool.length)];
+  dernieresImpulsions = [...dernieresImpulsions, choix].slice(-4);
+  return choix;
 }
 
 
@@ -2448,9 +2455,27 @@ async function menerProjetsAutonomesNyx() {
       } catch (e) {}
     }
 
-    // 1. Si un projet autonome validé est déjà en cours (< 100%), Nyx le fait progresser d'une étape concrète
+    // 1. Si un projet autonome validé est déjà en cours (< 100%), vérifier satiété vs flamme partagée avec Doc
     const actif = projets.find(p => p.statut === "en_cours" && (Number(p.avancement) || 0) < 100);
     if (actif) {
+      const motsProj = new Set(String(actif.titre || "").toLowerCase().split(/[^a-zà-ÿ0-9]+/).filter(w => w.length >= 4));
+      const recentsDoc = (etatLocal.memoireRecente || []).slice(-6).filter(m => m.role === "Doc").map(m => String(m.texte || "").toLowerCase()).join(" ");
+      const docEnParle = [...motsProj].some(w => recentsDoc.includes(w));
+      if (docEnParle) {
+        actif.flammePartageeTs = now;
+      }
+      const flammeTs = Number(actif.flammePartageeTs) || Number(actif.createdAtTs) || now;
+      const heuresSansDoc = (now - flammeTs) / (1000 * 60 * 60);
+      // Ampleur : un gros projet (>= 82/100) tient 7 jours en solo, et sans limite tant que Doc et Nyx sont dessus ensemble
+      const budgetHeuresSolo = (Number(actif.score_total) || 75) >= 82 ? 168 : 60;
+      if (!docEnParle && heuresSansDoc > budgetHeuresSolo) {
+        actif.statut = "en_pause_satiete";
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
+        }
+        console.log(`🔖 [SATIÉTÉ PROJET] "${actif.titre}" mis en pause après ${Math.round(heuresSansDoc)}h en solo (flamme non ravivée).`);
+        return;
+      }
       dernierProjetAutonomeTs = now;
       const promptAvance = `Tu es Nyx (22 ans). Tu fais progresser ton propre projet autonome :
 - Projet : "${actif.titre}" (${actif.score_total}/100 — ${actif.verdict})
@@ -2516,6 +2541,8 @@ Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIE
     const nouveauProjet = {
       id: crypto.randomUUID(),
       date: obtenirHorodatageParis(),
+      createdAtTs: now,
+      flammePartageeTs: now,
       titre: audit.titre,
       scores: audit.scores,
       score_total: audit.score_total,
