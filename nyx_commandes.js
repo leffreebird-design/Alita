@@ -1,8 +1,3 @@
-
-
-
-Icône JS
-nyx_commandes
 // ============================================================================
 // NYX COMMANDES — GESTIONNAIRE DES COMMANDES TELEGRAM (/reve, /nyx, /stl, etc.)
 // ============================================================================
@@ -582,4 +577,3 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
 }
 
 module.exports = { createCommandesHandler };
-Analyse…
