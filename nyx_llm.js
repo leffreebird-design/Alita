@@ -976,21 +976,8 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
     }
   }
 
-  // 2. RELAIS LIBRE SANS FILTRE EN TÊTE (OpenRouter Dolphin / Hermes) dès que Venice est coupé ou en /eco
+  // 2. GEMINI EN TÊTE (sa vraie personnalité agile & nuancée) — bascule instantanée sur OpenRouter Dolphin uniquement si Gemini bloque ou sature
   let raisonRepliGemini = "";
-  if (OPENROUTER_API_KEY) {
-    try {
-      const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
-      if (res && res.trim().length > 0) {
-        enregistrerBasculeMoteur("OpenRouter-Dolphin", "relais libre sans filtre", "libre");
-        return res;
-      }
-    } catch (eOREco) {
-      console.warn("[CASCADE CHAT] OpenRouter KO :", eOREco.response?.data?.error?.message || eOREco.message);
-    }
-  }
-
-  // 3. Repli Gemini uniquement si OpenRouter est saturé
   if (GEMINI_API_KEY_FREE) {
     const candidatsGem = await getModelesGeminiActifs(GEMINI_API_KEY_FREE, false);
     for (const modGem of candidatsGem) {
@@ -998,17 +985,31 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
         const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
         if (res && res.trim().length > 0) {
           const nomPropre = modGem.includes("4-carbon") ? "Gemini-4-Carbon" : (modGem.includes("4-neon") ? "Gemini-4-Neon" : (modGem.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite"));
-          enregistrerBasculeMoteur(nomPropre, raisonRepliGemini || "relais secondaire", "courant");
+          enregistrerBasculeMoteur(nomPropre, raisonRepliGemini || "nominal", "courant");
           return res.replace(/\[DEVELOPPER\]/gi, '').trim();
         }
       } catch (eGF) {
         const msgGf = String(eGF.message || "");
         if (msgGf.startsWith("GEMINI_CORPO_BLOCK")) {
           raisonRepliGemini = "blocage filtre corpo Gemini";
+          console.warn(`[CASCADE CHAT] ${modGem} bloqué par filtre corpo -> bascule OpenRouter Dolphin.`);
           break;
         }
         raisonRepliGemini = `quota/latence ${modGem} (${eGF.response?.status || msgGf.slice(0, 30)})`;
       }
+    }
+  }
+
+  // 3. Repli sans filtre : OpenRouter Dolphin / Hermes (puis Groq Llama uniquement, zéro gpt-oss/qwen)
+  if (OPENROUTER_API_KEY) {
+    try {
+      const res = await appelerOpenRouter(systemBase, historique, prompt, MODEL_OPENROUTER_CHAT, tempDiscussion, plafondTokens);
+      if (res && res.trim().length > 0) {
+        enregistrerBasculeMoteur("OpenRouter-Dolphin", raisonRepliGemini || "relais libre sans filtre", "libre");
+        return res;
+      }
+    } catch (eOREco) {
+      console.warn("[CASCADE CHAT] OpenRouter KO :", eOREco.response?.data?.error?.message || eOREco.message);
     }
   }
 
