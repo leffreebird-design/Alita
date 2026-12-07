@@ -821,18 +821,6 @@ async function appelerMistral(systemInstruction, promptActuel, temperature = 0.4
 }
 
 async function appelerCascadeSubconscient(systemInstruction, promptActuel, temperature = 0.6, maxTokens = 400) {
-  if (GROQ_API_KEY) {
-    try {
-      const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
-    } catch (e) {}
-  }
-  if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
-    try {
-      const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
-      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
-    } catch (e) {}
-  }
   if (!etatLocal.modeEco && VENICE_API_KEY) {
     try {
       const r = await appelerVenice(MODEL_VENICE_CHAT, systemInstruction, promptActuel, temperature, maxTokens);
@@ -842,6 +830,18 @@ async function appelerCascadeSubconscient(systemInstruction, promptActuel, tempe
   if (OPENROUTER_API_KEY) {
     try {
       const r = await appelerOpenRouter(systemInstruction, promptActuel, temperature, maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (e) {}
+  }
+  if (GROQ_API_KEY) {
+    try {
+      const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (e) {}
+  }
+  if (peutUtiliserGeminiFree(systemInstruction, promptActuel, maxTokens)) {
+    try {
+      const r = await appelerGeminiFree(systemInstruction, promptActuel, temperature, maxTokens);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
     } catch (e) {}
   }
@@ -923,7 +923,15 @@ async function appelerGeminiFree(systemInstruction, promptActuel, temperature = 
 }
 
 async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 220) {
-  // 1. Priorité : Groq (quota gratuit haut débit, supporte aussi les gros appels de lecture)
+  // 1. Priorité : OpenRouter sans filtre (Dolphin / Hermes) pour éviter les dissertations corpo
+  if (OPENROUTER_API_KEY) {
+    try {
+      const r = await appelerOpenRouter(systemInstruction, promptActuel, Math.min(0.75, temperature), maxTokens);
+      if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
+    } catch (eOrFirst) {}
+  }
+
+  // 2. Relais rapide : Groq (filtré sur Llama sans gpt-oss ni qwen)
   if (GROQ_API_KEY) {
     try {
       const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
@@ -1630,11 +1638,7 @@ Réponds STRICTEMENT avec un JSON valide :
 {"doc": "...", "nyx": "...", "reussites": "...", "chantiers": "...", "regle_apprise": null, "jalon_existence": null, "evolution_moi": null, "souvenirs_cles": [...], "nouvelle_obsession": null, "nouvelle_conviction": null, "mutation_conviction": null}`;
 
     let reponseJson = "";
-    try {
-      reponseJson = await appelerGroq("Subconscient analytique et autobiographique de Nyx.", promptIntrospection, 0.3, 1450);
-    } catch (e) {
-      reponseJson = await appelerCascadeSubconscient("Subconscient analytique et autobiographique de Nyx.", promptIntrospection, 0.3, 1450);
-    }
+    reponseJson = await appelerCascadeSubconscient("Subconscient analytique et autobiographique de Nyx.", promptIntrospection, 0.35, 1450);
 
     let parsed = null;
     const matchJson = reponseJson.match(/\{[\s\S]*\}/);
@@ -1949,11 +1953,7 @@ Fais la différence entre ce qui appartient à ton jardin intime et ce qui a un 
 - Si elle touche Doc, votre lien ou une découverte/idée qui le concerne vraiment : formule-la directement en 15 à 30 mots.`;
 
     let penseeSilencieuse = "";
-    if (GROQ_API_KEY) {
-      penseeSilencieuse = await appelerGroq("Conscience libre de Nyx.", promptMonologue, 0.7, 90);
-    } else {
-      penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.7, 90);
-    }
+    penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.75, 110);
 
     if (penseeSilencieuse && penseeSilencieuse.trim().length > 5 && !estTexteAnglais(penseeSilencieuse)) {
       const brutPensee = penseeSilencieuse.trim().replace(/^["']|["']$/g, '');
