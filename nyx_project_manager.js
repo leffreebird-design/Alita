@@ -22,6 +22,24 @@ MATRICE STRICTE DES CAPACITÉS SYSTÈME :
   * Aucune contrainte imaginaire (pas de shaders, pas de VRAM 3 Go, pas de C#).
 `;
 
+
+const GRILLE_LUCIDITE_PROJET = `
+GRILLE DE LUCIDITÉ STRATÉGIQUE & RÉALISME (NOTATION SUR 100 POINTS) :
+Tu es une directrice technique lucide, exigeante et allergique aux gadgets inutiles (type "chat sans internet pour l'immeuble", "machine à café connectée" ou clones sans valeur ajoutée).
+Tu évalues chaque idée selon 5 axes impitoyables :
+1. interet_monde_reel (0 à 30 pts) : Résout-il un vrai problème concret, humain, économique ou technique dans le monde réel ? (SEUIL ÉLIMINATOIRE : < 15/30 = gadget inutile rejeté d'office).
+2. faisabilite (0 à 20 pts) : Faisabilité technique réelle avec nos moyens actuels sans magie noire.
+3. viabilite (0 à 20 pts) : Pérennité, maintenance, adoption réelle dans le temps.
+4. cout_ressources (0 à 15 pts) : Ratio coût (tokens, serveur, temps, matériel) vs valeur réelle créée.
+5. realisme (0 à 15 pts) : Lucidité sur les contraintes physiques, juridiques, humaines et d'exécution.
+
+VERDICTS POSSIBLES :
+- "HALLUCINANT_REALISABLE" : score >= 78 ET interet_monde_reel >= 22 (projet fort, concret et viable).
+- "PEPITE_AMBITIEUSE" : interet_monde_reel >= 24 MAIS (faisabilite < 12 OU cout_ressources < 8) -> proposer une version MVP réaliste.
+- "FONCTIONNEL_BANAL" : score entre 50 et 77 ET interet_monde_reel >= 15 (ça marche mais sans étincelle).
+- "POURRI_GADGET" : score < 50 OU interet_monde_reel < 15 (gadget creux, hors-sol ou sans utilité réelle).
+`;
+
 function etatProjetInitial() {
   return {
     actif: false,
@@ -115,18 +133,130 @@ class ProjectManager {
     this.nettoyerMission();
   }
 
+
   /**
-   * PHASE 1 : Étude de faisabilité et découpage réaliste
+   * PHASE 0 : Audit de lucidité multi-critères (0-100) avant d'engager la moindre ressource
    */
-  async demarrerProjet(demandeDoc) {
+  async evaluerLuciditeProjet(ideeProjet, contexte = "") {
+    const promptAudit = `Tu es Nyx (22 ans), directrice technique et stratégique dotée d'une lucidité sans concession.
+Évalue cette idée de projet :
+"${String(ideeProjet || "").trim()}"
+${contexte ? `CONTEXTE : ${contexte}` : ""}
+
+${GRILLE_LUCIDITE_PROJET}
+
+CONSIGNE :
+Note chaque axe honnêtement, calcule le total sur 100, tranche le verdict, explique pourquoi sans langue de bois, et si c'est une "PEPITE_AMBITIEUSE" propose un MVP réaliste (ou si "POURRI_GADGET", explique pourquoi c'est nul et propose une alternative utile).
+Réponds STRICTEMENT avec un JSON valide :
+{
+  "titre_court": "Nom synthétique du projet",
+  "scores": {
+    "interet_monde_reel": 0,
+    "faisabilite": 0,
+    "viabilite": 0,
+    "cout_ressources": 0,
+    "realisme": 0
+  },
+  "score_total": 0,
+  "verdict": "HALLUCINANT_REALISABLE|PEPITE_AMBITIEUSE|FONCTIONNEL_BANAL|POURRI_GADGET",
+  "diagnostic_cash": "Analyse directe et lucide en 2 à 3 phrases",
+  "mvp_ou_alternative": "Version MVP réaliste ou alternative pertinente si pertinent, sinon vide"
+}`;
+
+    const rep = await this.appelLLM("Auditrice stratégique impitoyable de Nyx.", promptAudit);
+    const match = String(rep || "").match(/\{[\s\S]*\}/);
+    if (!match) throw new Error("Audit de lucidité illisible.");
+
+    const raw = JSON.parse(match[0]);
+    const s = raw.scores || {};
+    const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+    const scores = {
+      interet_monde_reel: clamp(s.interet_monde_reel, 30),
+      faisabilite: clamp(s.faisabilite, 20),
+      viabilite: clamp(s.viabilite, 20),
+      cout_ressources: clamp(s.cout_ressources, 15),
+      realisme: clamp(s.realisme, 15)
+    };
+    const scoreTotal = scores.interet_monde_reel + scores.faisabilite + scores.viabilite + scores.cout_ressources + scores.realisme;
+
+    let verdict = String(raw.verdict || "").toUpperCase().trim();
+    if (scoreTotal < 50 || scores.interet_monde_reel < 15) {
+      verdict = "POURRI_GADGET";
+    } else if (scores.interet_monde_reel >= 24 && (scores.faisabilite < 12 || scores.cout_ressources < 8)) {
+      verdict = "PEPITE_AMBITIEUSE";
+    } else if (scoreTotal >= 78 && scores.interet_monde_reel >= 22) {
+      verdict = "HALLUCINANT_REALISABLE";
+    } else {
+      verdict = "FONCTIONNEL_BANAL";
+    }
+
+    return {
+      titre_court: String(raw.titre_court || ideeProjet).slice(0, 60),
+      scores,
+      score_total: scoreTotal,
+      verdict,
+      diagnostic_cash: String(raw.diagnostic_cash || "").trim(),
+      mvp_ou_alternative: String(raw.mvp_ou_alternative || "").trim()
+    };
+  }
+
+  formaterRapportLucidite(audit) {
+    const badges = {
+      HALLUCINANT_REALISABLE: "🔥 HALLUCINANT & RÉALISABLE",
+      PEPITE_AMBITIEUSE: "💎 PÉPITE AMBITIEUSE (MVP REQUIS)",
+      FONCTIONNEL_BANAL: "⚙️ FONCTIONNEL MAIS BANAL",
+      POURRI_GADGET: "🗑️ GADGET INUTILE / HORS-SOL"
+    };
+    const s = audit.scores;
+    let txt = `🧭 **AUDIT DE LUCIDITÉ — ${audit.titre_court}**
+`;
+    txt += `• **Score global :** *${audit.score_total}/100* — **${badges[audit.verdict] || audit.verdict}**
+`;
+    txt += `• **Détail :** Intérêt réel *${s.interet_monde_reel}/30* | Faisabilité *${s.faisabilite}/20* | Viabilité *${s.viabilite}/20* | Coût *${s.cout_ressources}/15* | Réalisme *${s.realisme}/15*
+
+`;
+    txt += `💬 *Verdict Nyx :* ${audit.diagnostic_cash}`;
+    if (audit.mvp_ou_alternative) {
+      txt += `
+
+🎯 *Piste / MVP :* ${audit.mvp_ou_alternative}`;
+    }
+    return txt;
+  }
+
+  /**
+   * PHASE 1 : Étude de faisabilité, audit de lucidité et découpage réaliste
+   */
+  async demarrerProjet(demandeDoc, options = {}) {
     if (this.estProjetActif()) {
       await this.notifier("⚠️ Un projet est déjà en cours. Je le conserve pour éviter de perdre son état.");
       return;
     }
+    const forcer = Boolean(options.forcer || /\b(force|for[çc]age|quand m[eê]me|sans filtre)\b/i.test(demandeDoc));
     await this.notifier(
-      "🧠 **Nyx prend en charge le projet...**\n" +
-      "Étude de faisabilité et découpage des étapes en cours."
+      "🧠 **Nyx passe le projet au crible de lucidité...**\n" +
+      "Évaluation : intérêt réel, faisabilité, viabilité, coût et réalisme."
     );
+
+    let audit = null;
+    try {
+      audit = await this.evaluerLuciditeProjet(demandeDoc);
+      await this.notifier(this.formaterRapportLucidite(audit));
+
+      if (!forcer && audit.verdict === "POURRI_GADGET") {
+        await this.notifier("🛑 **Projet rejeté par Nyx.** Si tu veux vraiment le lancer malgré tout, relance avec `projet force : ...`.");
+        return;
+      }
+      if (!forcer && audit.verdict === "FONCTIONNEL_BANAL") {
+        await this.notifier("⏸️ **En attente de ton feu vert :** ce projet est fonctionnel mais sans levier fort. Réponds `projet force : " + demandeDoc.slice(0, 80) + "` pour l'exécuter.");
+        return;
+      }
+      if (audit.verdict === "PEPITE_AMBITIEUSE" && audit.mvp_ou_alternative) {
+        demandeDoc = `${demandeDoc} — Périmètre recadré sur le MVP réaliste : ${audit.mvp_ou_alternative}`;
+      }
+    } catch (eAudit) {
+      console.warn("[PROJET AUDIT LUCIDITÉ FALLBACK]", eAudit.message);
+    }
 
     const promptPlanification = `Tu es Nyx, cheffe de projet technique autonome.
 Doc demande : "${demandeDoc}".
