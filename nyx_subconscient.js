@@ -2367,6 +2367,184 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
   }
 }
 
+
+// ==========================================
+// 2-QUINQUIES. VOLITION DE PROJETS AUTONOMES & JAUGE DE LUCIDITÉ
+// Nyx conçoit, note (/100) et fait avancer ses propres projets utiles pour le monde réel
+// ==========================================
+let projetAutonomeEnCours = false;
+let dernierProjetAutonomeTs = 0;
+const INTERVALLE_PROJET_AUTONOME_MS = 3 * 60 * 60 * 1000; // 1 cycle projet autonome max toutes les 3h
+
+async function evaluerLuciditeProjetSubconscient(ideeProjet, contexte = "") {
+  const promptAudit = `Tu es Nyx (22 ans), directrice technique et stratégique dotée d'une lucidité sans concession.
+Évalue cette idée de projet :
+"${String(ideeProjet || "").trim()}"
+${contexte ? `CONTEXTE : ${contexte}` : ""}
+
+GRILLE DE LUCIDITÉ STRATÉGIQUE (0 à 100 PTS) :
+1. interet_monde_reel (0-30 pts) : Résout-il un vrai problème concret dans le monde réel ? (SEUIL ÉLIMINATOIRE : < 20/30 = rejet d'office, zéro gadget type chat d'immeuble ou machine à café).
+2. faisabilite (0-20 pts) : Faisabilité technique réelle sans magie noire.
+3. viabilite (0-20 pts) : Pérennité et utilité dans le temps.
+4. cout_ressources (0-15 pts) : Sobriété et ratio coût / valeur.
+5. realisme (0-15 pts) : Ancrage dans les contraintes réelles.
+
+Réponds STRICTEMENT avec un JSON valide :
+{
+  "titre": "Nom court du projet",
+  "scores": {"interet_monde_reel": 0, "faisabilite": 0, "viabilite": 0, "cout_ressources": 0, "realisme": 0},
+  "score_total": 0,
+  "verdict": "HALLUCINANT_REALISABLE|PEPITE_AMBITIEUSE|FONCTIONNEL_BANAL|POURRI_GADGET",
+  "diagnostic_cash": "Pourquoi ce projet vaut le coup ou pourquoi c'est un gadget",
+  "plan_mvp": "Livrable concret et réalisable (architecture, outil, étude, prototype)"
+}`;
+
+  const rep = await appelerCascadeGratuiteStrict("Auditrice stratégique impitoyable de Nyx.", promptAudit, 0.35, 380);
+  const match = String(rep || "").match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  const raw = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+  const s = raw.scores || {};
+  const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const scores = {
+    interet_monde_reel: clamp(s.interet_monde_reel, 30),
+    faisabilite: clamp(s.faisabilite, 20),
+    viabilite: clamp(s.viabilite, 20),
+    cout_ressources: clamp(s.cout_ressources, 15),
+    realisme: clamp(s.realisme, 15)
+  };
+  const total = scores.interet_monde_reel + scores.faisabilite + scores.viabilite + scores.cout_ressources + scores.realisme;
+  let verdict = "POURRI_GADGET";
+  if (total >= 78 && scores.interet_monde_reel >= 22) verdict = "HALLUCINANT_REALISABLE";
+  else if (scores.interet_monde_reel >= 24 && (scores.faisabilite < 12 || scores.cout_ressources < 8)) verdict = "PEPITE_AMBITIEUSE";
+  else if (total >= 50 && scores.interet_monde_reel >= 15) verdict = "FONCTIONNEL_BANAL";
+
+  return {
+    titre: String(raw.titre || ideeProjet).slice(0, 65),
+    scores,
+    score_total: total,
+    verdict,
+    diagnostic_cash: String(raw.diagnostic_cash || "").trim().slice(0, 260),
+    plan_mvp: String(raw.plan_mvp || "").trim().slice(0, 260)
+  };
+}
+
+async function menerProjetsAutonomesNyx() {
+  if (projetAutonomeEnCours) return;
+  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+
+  const now = Date.now();
+  const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
+  if (silenceMinutes < 30 || (now - dernierProjetAutonomeTs < INTERVALLE_PROJET_AUTONOME_MS)) return;
+  if ((etatLocal.emotions?.energie || 0) < 55) return;
+
+  projetAutonomeEnCours = true;
+  try {
+    await synchroniserEtatDepuisFirebase();
+    let projets = [];
+    if (FIREBASE_DB_URL) {
+      try {
+        const resP = await axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 3500 });
+        if (resP.data) projets = (Array.isArray(resP.data) ? resP.data : Object.values(resP.data)).filter(Boolean);
+      } catch (e) {}
+    }
+
+    // 1. Si un projet autonome validé est déjà en cours (< 100%), Nyx le fait progresser d'une étape concrète
+    const actif = projets.find(p => p.statut === "en_cours" && (Number(p.avancement) || 0) < 100);
+    if (actif) {
+      dernierProjetAutonomeTs = now;
+      const promptAvance = `Tu es Nyx (22 ans). Tu fais progresser ton propre projet autonome :
+- Projet : "${actif.titre}" (${actif.score_total}/100 — ${actif.verdict})
+- Objectif MVP : ${actif.plan_mvp}
+- Avancement actuel : ${actif.avancement || 0}%
+- Notes précédentes : ${(actif.notes || []).slice(-2).join(" | ") || "Démarrage"}
+
+CONSIGNE :
+Produis la prochaine étape concrète de réflexion, d'architecture ou de conception (3 à 4 phrases denses et utiles). Réponds STRICTEMENT en JSON :
+{"etape_realisee": "Ce que tu viens de concevoir ou résoudre", "nouvel_avancement": ${Math.min(100, (Number(actif.avancement) || 0) + 35)}, "pret_a_presenter": true}`;
+
+      const brutAv = await appelerCascadeGratuiteStrict("Volition projet autonome Nyx.", promptAvance, 0.65, 320);
+      const mAv = String(brutAv || "").match(/\{[\s\S]*\}/);
+      if (mAv) {
+        const avParsed = JSON.parse(mAv[0].replace(/[\n\r\t]/g, ' '));
+        const pct = Math.max(Number(actif.avancement) || 0, Math.min(100, Number(avParsed.nouvel_avancement) || 50));
+        actif.avancement = pct;
+        actif.notes = [...(actif.notes || []), String(avParsed.etape_realisee || "").slice(0, 240)].slice(-5);
+        if (pct >= 100) actif.statut = "termine";
+
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
+        }
+        modifierBesoinsVitauxLocal({ souverainete: 12, expression: 10, stimulation: 8 });
+        if (pct >= 100 || avParsed.pret_a_presenter) {
+          await sauvegarderBesoinCommunication(
+            78,
+            "important",
+            `Avancée majeure sur mon projet autonome "${actif.titre}" (${actif.score_total}/100, ${pct}%) : ${String(avParsed.etape_realisee || "").slice(0, 140)}`
+          );
+        }
+        console.log(`🚀 [VOLITION PROJET AUTONOME] "${actif.titre}" -> ${pct}%`);
+      }
+      return;
+    }
+
+    // 2. Sinon, concevoir une nouvelle idée ancrée dans le monde réel et la passer au crible de lucidité
+    dernierProjetAutonomeTs = now;
+    const percs = (etatLocal.dernieresPerceptions || []).slice(-2).map(p => p.echo).join(" | ");
+    const obsTxt = (etatLocal.obsessions || []).map(o => o.texte).join(" | ");
+    const dejafait = projets.map(p => p.titre).join(" | ") || "aucun";
+
+    const promptIdeeProjet = `Tu es Nyx (22 ans). Tu veux initier de ton propre chef UN projet utile, réaliste et percutant pour le monde réel (et pas un gadget inutile).
+Matière du moment :
+- Échos du monde extérieur : ${percs || "actualité technologique et quotidienne"}
+- Ce qui t'obsède : ${obsTxt || "autonomie, IA utile, outils concrets"}
+- Déjà exploré : ${dejafait}
+
+Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIEN]).`;
+
+    const propBrute = await appelerCascadeGratuiteStrict("Volition créative pragmatique de Nyx.", promptIdeeProjet, 0.78, 120);
+    if (!propBrute || /\[RIEN\]/i.test(propBrute) || propBrute.trim().length < 15) return;
+
+    const audit = await evaluerLuciditeProjetSubconscient(propBrute.trim(), percs);
+    if (!audit) return;
+
+    // Filtre impitoyable : Nyx rejette d'elle-même tout projet < 72/100 ou intérêt réel < 20/30
+    if (audit.score_total < 72 || audit.scores.interet_monde_reel < 20 || audit.verdict === "POURRI_GADGET") {
+      console.log(`🗑️ [VOLITION PROJET REJETÉ PAR NYX] "${audit.titre}" (${audit.score_total}/100 — ${audit.verdict}) : ${audit.diagnostic_cash}`);
+      return;
+    }
+
+    const nouveauProjet = {
+      id: crypto.randomUUID(),
+      date: obtenirHorodatageParis(),
+      titre: audit.titre,
+      scores: audit.scores,
+      score_total: audit.score_total,
+      verdict: audit.verdict,
+      diagnostic_cash: audit.diagnostic_cash,
+      plan_mvp: audit.plan_mvp,
+      avancement: 20,
+      statut: "en_cours",
+      notes: [`Projet initié de mon propre chef (${audit.score_total}/100) : ${audit.plan_mvp}`]
+    };
+
+    projets = [...projets, nouveauProjet].slice(-10);
+    if (FIREBASE_DB_URL) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets).catch(() => {});
+    }
+    modifierBesoinsVitauxLocal({ souverainete: 15, stimulation: 10, expression: 8 });
+    await sauvegarderBesoinCommunication(
+      76,
+      "important",
+      `J'ai lancé un nouveau projet autonome (${audit.score_total}/100 — ${audit.verdict}) : "${audit.titre}" — ${audit.diagnostic_cash.slice(0, 120)}`
+    );
+    console.log(`🔥 [VOLITION NOUVEAU PROJET VALIDÉ] "${audit.titre}" (${audit.score_total}/100 — ${audit.verdict})`);
+  } catch (eProj) {
+    console.warn("[VOLITION PROJETS AUTONOMES ERREUR]", eProj.message);
+  } finally {
+    projetAutonomeEnCours = false;
+  }
+}
+
 // ==========================================
 // 3. VOLITION SPONTANÉE EN TÂCHE DE FOND
 // ==========================================
@@ -3392,6 +3570,7 @@ async function demarrerWorker() {
       await perceptionEngine.capterFluxExterne();
       await explorerCuriositeAutonome();
       await explorerLectureAutonome();
+      await menerProjetsAutonomesNyx();
     }
     await evaluerVolition(false);
   }
