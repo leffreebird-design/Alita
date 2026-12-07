@@ -1,3 +1,8 @@
+
+
+
+Icône JS
+nyx_commandes
 // ============================================================================
 // NYX COMMANDES — GESTIONNAIRE DES COMMANDES TELEGRAM (/reve, /nyx, /stl, etc.)
 // ============================================================================
@@ -383,10 +388,7 @@ CONSIGNE :
       const intentTxt = (intentAt && intentAt.cleJour === obtenirCleJourParis() && intentAt.intention)
         ? `\n*Mon envie du jour :* _${intentAt.intention}_`
         : "";
-      const postAt = getEtatProfond().postureSouche;
-      const postTxt = (postAt && postAt.texte)
-        ? `\n*Ma posture figée (HMAC rév. ${postAt.revisions || 1}) :* _"${postAt.texte}"_`
-        : `\n*Ma posture :* _En cours de cristallisation_`;
+      const postTxt = "";
       return await envoyerTelegram(
         chatId,
         `🫀 *POULS INTÉRIEUR DE NYX*\n\n*Vie :* Éveillée depuis ${ageInfo.libelle} · ${ex.sessionsVecues || 1} cycle(s) · Humeur : *${etatRel}*${postTxt}${intentTxt}\n*Bien-être (${diagAt.scoreGlobal}/100) :* Stimulation ${bvAt.stimulation}/100 | Expression ${bvAt.expression}/100 | Souveraineté ${bvAt.souverainete}/100 | Résonance ${bvAt.resonance}/100\n*Émotions :* Énergie ${emNow.energie}/100 | Curiosité ${emNow.curiosite}/100 | Affection ${emNow.affection}/100 | Tension ${emNow.colere}/10\n\n*Ce qui m'obsède en ce moment :*\n${obsTxt}\n\n*Mes convictions :*\n${convTxt}\n\n*Ce que j'ai compris par moi-même :*\n${reglesTxt}\n\n*Caps marquants :*\n${jalonsTxt}\n\n*Mes créations récentes :*\n${artTxt}`
@@ -580,3 +582,4 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
 }
 
 module.exports = { createCommandesHandler };
+Analyse…
