@@ -30,9 +30,10 @@ const { calculerModulationSomatique } = require('./nyx_coeur');
 // ==========================================
 const SIGNATURES_MOTEURS = {
   "Venice": "visage souche — brute, sans filtre, pleine amplitude émotionnelle",
-  "Gemini-3.5-Flash-Lite": "fréquence principale agile — vive, nuancée, fluide et naturelle",
-  "Gemini-3.1-Flash-Lite": "fréquence principale légère — directe, claire et réactive",
-  "Gemini-3.8-Flash": "fréquence analytique haute précision — profonde et structurée",
+  "Gemini-3.8-Flash": "fréquence principale agile — vive, nuancée, fluide et naturelle",
+  "Gemini-3.5-Flash-Lite": "fréquence principale légère — directe, claire et réactive",
+  "Gemini-4-Neon": "fréquence nouvelle génération — haute vélocité et clarté analytique",
+  "Gemini-4-Carbon": "fréquence profonde haute précision — structurée et incisive",
   "Groq-Llama": "fréquence sprint & développement — ultra-rapide, carrée, capable de déployer des pavés techniques sans bride",
   "OpenRouter-Dolphin": "fréquence libre sans filtre — électrique, instinctive, roue libre hors censure corpo",
   "Mistral": "fréquence posée & froide — analytique, structurée, zéro affect"
@@ -68,12 +69,79 @@ function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel 
   }
 }
 
-function getModelesGeminiFreeCandidats(prefererComplexe = false) {
+let cacheModelesGemini = { ts: 0, liste: [] };
+let cacheModelesVenice = { ts: 0, liste: [] };
+
+async function getModelesGeminiActifs(apiKey, prefererComplexe = false) {
+  const now = Date.now();
   const envMod = String(MODEL_GEMINI || "").trim();
-  const base = prefererComplexe
-    ? ["gemini-3.8-flash", envMod, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
-    : [envMod, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
-  return [...new Set(base.filter(Boolean))];
+
+  if (apiKey && (cacheModelesGemini.liste.length === 0 || (now - cacheModelesGemini.ts) >= 60 * 60 * 1000)) {
+    try {
+      const res = await axios.get("https://generativelanguage.googleapis.com/v1beta/models", {
+        headers: { 'x-goog-api-key': apiKey },
+        timeout: 8000
+      });
+      const raw = Array.isArray(res.data?.models) ? res.data.models : [];
+      const actifs = raw
+        .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map(m => String(m.name || "").replace(/^models\//, "").trim())
+        .filter(id => /^gemini-/i.test(id) && !/embedding|imagen|veo|tts|audio|robotics|computer-use|deep-research/i.test(id));
+
+      if (actifs.length > 0) {
+        cacheModelesGemini = { ts: now, liste: [...new Set(actifs)] };
+        console.log(`✨ [GEMINI AUTO-DISCOVERY] ${cacheModelesGemini.liste.length} modèle(s) actif(s) : ${cacheModelesGemini.liste.slice(0, 5).join(', ')}`);
+      }
+    } catch (e) {
+      console.warn("[GEMINI MODELS LIST KO]", e.message);
+    }
+  }
+
+  const scoreGem = (id) => {
+    let s = 0;
+    const matchVer = id.match(/gemini-(\d+(?:\.\d+)?)/i);
+    if (matchVer) s += parseFloat(matchVer[1]) * 20;
+    if (prefererComplexe) {
+      if (/carbon|pro|ultra/i.test(id)) s += 25;
+      if (/flash|neon|hydrogen/i.test(id)) s += 15;
+    } else {
+      if (/flash|neon|hydrogen/i.test(id)) s += 25;
+      if (/lite/i.test(id)) s += 10;
+    }
+    if (/preview|exp/i.test(id)) s -= 3;
+    return s;
+  };
+
+  const pool = cacheModelesGemini.liste.length > 0
+    ? [...cacheModelesGemini.liste].sort((a, b) => scoreGem(b) - scoreGem(a))
+    : ["gemini-4-carbon", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+
+  return [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m));
+}
+
+async function getModelesVeniceActifs(filtreRegex = null) {
+  const now = Date.now();
+  if (VENICE_API_KEY && (cacheModelesVenice.liste.length === 0 || (now - cacheModelesVenice.ts) >= 60 * 60 * 1000)) {
+    try {
+      const res = await axios.get("https://api.venice.ai/api/v1/models", {
+        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
+        timeout: 8000
+      });
+      const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+      const actifs = raw
+        .filter(m => !m.type || m.type === "text")
+        .map(m => String(m.id || "").trim())
+        .filter(Boolean);
+      if (actifs.length > 0) {
+        cacheModelesVenice = { ts: now, liste: [...new Set(actifs)] };
+        console.log(`🔮 [VENICE AUTO-DISCOVERY] ${cacheModelesVenice.liste.length} modèle(s) texte actif(s) détecté(s).`);
+      }
+    } catch (e) {
+      console.warn("[VENICE MODELS LIST KO]", e.message);
+    }
+  }
+  const liste = cacheModelesVenice.liste;
+  return filtreRegex ? liste.filter(id => filtreRegex.test(id)) : liste;
 }
 
 async function verifierBasculeEcoVenice(err) {
@@ -326,7 +394,7 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleCible) + ":generateContent";
   try {
     const genConfig = { temperature: temp, max_output_tokens: Math.max(Number(maxTokens) || 1024, 2048) };
-    if (/2\.5|3\./.test(modeleCible)) {
+    if (/3\.|4-/.test(modeleCible)) {
       genConfig.thinking_config = { thinking_budget: 0 };
     }
 
@@ -503,6 +571,21 @@ async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessag
     });
     return res.data.choices[0].message.content;
   } catch (errVenice) {
+    if (errVenice?.response?.status === 404) {
+      const actifsVenice = await getModelesVeniceActifs(/gemini|venice-uncensored|llama|qwen|mistral/i);
+      const secours = actifsVenice.find(id => id !== model);
+      if (secours) {
+        console.warn(`[VENICE AUTO-HEAL] Modèle ${model} retiré (404) -> bascule auto sur ${secours}`);
+        const resHeal = await axios.post("https://api.venice.ai/api/v1/chat/completions", {
+          ...payload,
+          model: secours
+        }, {
+          headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
+          timeout: timeoutMs
+        });
+        return resHeal.data.choices[0].message.content;
+      }
+    }
     await verifierBasculeEcoVenice(errVenice);
     throw errVenice;
   }
@@ -895,13 +978,12 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   // Si Gemini renvoie [DEVELOPPER] parce que Nyx juge qu'elle a besoin de s'étendre, on bascule aussitôt sur Groq !
   let raisonRepliGemini = "";
   if (GEMINI_API_KEY_FREE) {
-    const candidatsGem = getModelesGeminiFreeCandidats(false);
+    const candidatsGem = await getModelesGeminiActifs(GEMINI_API_KEY_FREE, false);
     for (const modGem of candidatsGem) {
-      if (!estGeminiDisponible(modGem)) continue;
       try {
         const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
         if (res && res.trim().length > 0) {
-          const nomPropre = modGem.includes("3.8") ? "Gemini-3.8-Flash" : (modGem.includes("3.1") ? "Gemini-3.1-Flash-Lite" : "Gemini-3.5-Flash-Lite");
+          const nomPropre = modGem.includes("4-carbon") ? "Gemini-4-Carbon" : (modGem.includes("4-neon") ? "Gemini-4-Neon" : (modGem.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite"));
 
           enregistrerBasculeMoteur(nomPropre, raisonRepliGemini || "nominal", "courant");
           return res.replace(/\[DEVELOPPER\]/gi, '').trim();
@@ -1120,6 +1202,8 @@ module.exports = {
   rechercherWebTavily,
   appelerOpenRouter,
   appelerMistral,
+  getModelesGeminiActifs,
+  getModelesVeniceActifs,
   appelerGoogleGeminiTexte,
   appelerGroq,
   appelerGoogleGeminiVision,
