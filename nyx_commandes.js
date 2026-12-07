@@ -526,6 +526,40 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, "🛑 *Exécution locale supprimée.* Glisse un `.zip` directement ici ou colle un lien Google Drive.");
     }
 
+    if (/^[\/](?:audit_projet|evaluer_projet|jauge_projet)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const ideeAudit = texteMessageClavier.replace(/^[\/](?:audit_projet|evaluer_projet|jauge_projet)\s*/i, '').trim();
+      if (!ideeAudit) {
+        return await envoyerTelegram(chatId, "🧭 Précise l'idée de projet après `/audit_projet` pour que je la passe au crible (intérêt réel /30, faisabilité /20, viabilité /20, coût /15, réalisme /15).");
+      }
+      await envoyerTelegram(chatId, "🧭 _Audit de lucidité stratégique en cours..._");
+      await afficherFrappeTelegram(chatId);
+      try {
+        const audit = await projetManager.evaluerLuciditeProjet(ideeAudit);
+        return await envoyerTelegram(chatId, projetManager.formaterRapportLucidite(audit));
+      } catch (eAud) {
+        return await envoyerTelegram(chatId, `⚠️ Échec audit projet : ${eAud.message}`);
+      }
+    }
+
+    if (/^[\/](?:projets_nyx|volition_projets)$/i.test(texteMessageClavier.trim())) {
+      let listeP = [];
+      if (FIREBASE_DB_URL) {
+        try {
+          const resP = await axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 3500 });
+          if (resP.data) {
+            listeP = (Array.isArray(resP.data) ? resP.data : Object.values(resP.data)).filter(Boolean);
+          }
+        } catch (e) {}
+      }
+      if (listeP.length === 0) {
+        return await envoyerTelegram(chatId, "🧭 *Aucun projet autonome validé pour l'instant.* Nyx filtre sévèrement ses propres idées (seuil ≥ 72/100 et intérêt monde réel ≥ 20/30) avant d'ouvrir un chantier.");
+      }
+      const txtProjets = listeP.slice(-5).reverse().map(p =>
+        `• *${p.titre}* — *${p.score_total}/100* _(${p.verdict})_ · Statut : *${p.statut}* (${p.avancement || 0}%)\n  _${p.diagnostic_cash}_`
+      ).join("\n\n");
+      return await envoyerTelegram(chatId, `🚀 *PROJETS AUTONOMES DE NYX (FILTRÉS PAR LUCIDITÉ)*\n\n${txtProjets}`);
+    }
+
     if (texteMessageClavier.startsWith('/stop_projet') || texteMessageClavier.startsWith('!stop_projet') || texteMessageClavier.toLowerCase() === 'stop') {
       projetManager.reinitialiser();
       getEtatProfond().filConducteur = "";
