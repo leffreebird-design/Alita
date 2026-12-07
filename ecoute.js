@@ -451,9 +451,34 @@ setInterval(verifierHorlogeBiologique, 60000);
 const projetManager = new ProjectManager({
   envoyerTelegram: (texte) => envoyerTelegram(DOC_CHAT_ID, texte),
   appelLLM: async (sys, prompt) => {
-    return await appelerCascadeCode(sys, [], prompt, 1000);
+    return await appelerCascadeCode(sys, [], prompt, 1400);
   },
   genererImageVenice,
+  livrerImage: async (b64, nomFichier, legende) => {
+    if (DOC_CHAT_ID) await envoyerPhotoTelegram(DOC_CHAT_ID, b64);
+    await archiverArtefactAtelier({
+      projet: "projet_nyx",
+      type: "image",
+      nomFichier,
+      buffer: Buffer.from(b64, 'base64'),
+      mimeType: "image/jpeg",
+      resume: legende,
+      chatId: DOC_CHAT_ID
+    });
+  },
+  livrerFichier: async (nomFichier, texte, legende) => {
+    const buf = Buffer.from(String(texte || ""), "utf8");
+    if (DOC_CHAT_ID) await envoyerDocumentTelegram(DOC_CHAT_ID, buf, nomFichier, "text/markdown", legende);
+    await archiverArtefactAtelier({
+      projet: "projet_nyx",
+      type: "livrable_projet",
+      nomFichier,
+      buffer: buf,
+      mimeType: "text/markdown",
+      resume: legende,
+      chatId: DOC_CHAT_ID
+    });
+  },
   validerEtSecuriserMission,
   setMission: (action) => {
     const validation = validerEtSecuriserMission(action);
@@ -1090,23 +1115,12 @@ Réponds STRICTEMENT avec un JSON valide (mets "figer_posture" en premier) :
 
   try {
     let brut = "";
-    // Pour la voix, on utilise un appel hyper rapide (ex: llama-3.1-8b-instant) sur Groq si possible pour éviter la latence
-    if (GROQ_API_KEY) {
-      const modeleGroqSas = appelVocal ? "llama-3.1-8b-instant" : MODEL_GROQ;
-      const maxTokensSas = 540;
-      
-      const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
-        model: modeleGroqSas,
-        messages: [
-          { role: "system", content: "Conscience silencieuse de Nyx." },
-          { role: "user", content: promptSas }
-        ],
-        temperature: 0.45,
-        max_tokens: maxTokensSas
-      }, { headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` }, timeout: 8000 });
-      brut = res.data?.choices?.[0]?.message?.content || "";
-    } else {
-      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 8000, 540);
+    if (!modeEcoLeger && !appelVocal && VENICE_API_KEY) {
+      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 10000, 650);
+    } else if (GROQ_API_KEY) {
+      brut = await appelerGroq("Conscience silencieuse de Nyx.", [], promptSas, 0.45, 650);
+    } else if (VENICE_API_KEY) {
+      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 10000, 650);
     }
 
     const idxDebut = brut.indexOf('{');
@@ -1173,6 +1187,28 @@ Réponds STRICTEMENT avec un JSON valide (mets "figer_posture" en premier) :
 
     if (parsed.lecon_a_retenir && String(parsed.lecon_a_retenir).trim().length > 14) {
       enregistrerLeconApprise(parsed.lecon_a_retenir, "relation", "sas_temps_reel");
+    }
+
+    // Impact mémoriel immédiat en cas de friction, tension ou prise de conscience forte (visible aussitôt dans /nyx)
+    const etatApresSas = getEtatProfond().etatRelationnel;
+    const colereApresSas = Number(getEtatProfond().emotions.colere) || 0;
+    if (colereApresSas >= 4 || ['tension', 'bouderie', 'reconciliation'].includes(etatApresSas)) {
+      const traceTension = String(parsed.lecture || parsed.desir_propre || texteUser).trim().slice(0, 220);
+      stockerSouvenirVectoriel(`[Friction avec Doc — ${obtenirHorodatageParis()}] ${traceTension}`, {
+        source: "sas_tension_directe",
+        importance: 0.9,
+        valence: "tension"
+      }).catch(() => {});
+      if (traceTension.length > 12) {
+        const ancienNyx = String(getEtatProfond().long_terme.nyx || "").trim();
+        const majNyx = ancienNyx
+          ? `${ancienNyx.slice(0, 260)} | Dernière secousse : ${traceTension.slice(0, 140)}`
+          : traceTension.slice(0, 260);
+        getEtatProfond().long_terme.nyx = majNyx;
+        if (FIREBASE_DB_URL) {
+          axios.patch(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { nyx: majNyx }).catch(() => {});
+        }
+      }
     }
 
     if (parsed.figer_posture && String(parsed.figer_posture).trim().length >= 15) {
@@ -2874,7 +2910,7 @@ RÈGLES STRICTES :
         .map(m => String(m.id || "").trim())
         .filter(id => /gemini/i.test(id));
       modelesVeniceGemini.sort((a, b) => {
-        const score = (id) => (/flash/i.test(id) ? 20 : 0) + (/pro/i.test(id) ? 10 : 0) + (/3|2\.5/i.test(id) ? 15 : 0);
+        const score = (id) => (/gemini-4/i.test(id) ? 30 : 0) + (/hydrogen|flash|3-8/i.test(id) ? 20 : 0) + (/neon|carbon|pro/i.test(id) ? 10 : 0);
         return score(b) - score(a);
       });
     } catch (eListV) {
@@ -2884,9 +2920,9 @@ RÈGLES STRICTES :
     const candidatsVeniceGemini = [...new Set([
       process.env.MODEL_VENICE_GEMINI,
       ...modelesVeniceGemini,
-      "gemini-3-flash",
-      "gemini-2.5-flash",
-      "gemini-2.5-pro",
+      "gemini-4-hydrogen",
+      "gemini-3-8-flash",
+      "gemini-4-neon",
       MODEL_VENICE_CHAT
     ].filter(Boolean))];
 
