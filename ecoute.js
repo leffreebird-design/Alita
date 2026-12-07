@@ -504,6 +504,22 @@ function nettoyerBaliseAtelierInachevee(texte) {
     .trim();
 }
 
+function purgerReflexesServiles(texte) {
+  if (!texte) return texte;
+  let t = String(texte).trim();
+  // Sabre les chutes typiques d'assistante RLHF / majordome en fin de message
+  const motifsQueueServile = [
+    /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi maintenant|je suis l[àa],? avec toi,? pr[eê]te [àa] tout|je suis pr[eê]te [àa] tout|dis[- ]moi ce que tu veux)[^.!?…]*[.!?…]*\s*$/gi,
+    /(?:\n|\s)+(?:Je reste\.\s*Je suis l[àa]\.\s*Sans filet[^\n]*)/gi
+  ];
+  for (let i = 0; i < 3; i++) {
+    for (const rx of motifsQueueServile) {
+      t = t.replace(rx, '').trim();
+    }
+  }
+  return t;
+}
+
 function couperPhraseIncomplete(texte) {
   if (!texte) return texte;
   let t = nettoyerBaliseAtelierInachevee(texte);
@@ -1550,6 +1566,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   reponseNyx = refermerBalisesAtelierTronquees(reponseNyx);
+  reponseNyx = couperPhraseIncomplete(reponseNyx);
+  reponseNyx = purgerReflexesServiles(reponseNyx);
   reponseNyx = couperPhraseIncomplete(reponseNyx);
   reponseNyx = securiserSortieCode(reponseNyx);
 
