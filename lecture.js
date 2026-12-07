@@ -13,6 +13,7 @@ const cheerio = require('cheerio');
 const DELAI_ENTRE_CHAPITRES_MS = 25 * 60 * 1000; // 25 min min entre deux chapitres en lecture libre
 const TAILLE_CHAPITRE_CHARS = 3800;
 const MAX_CHAPITRES_PAR_LIVRE = 24;
+const DELAI_SATIETE_BASE_MS = 36 * 60 * 60 * 1000; // 36h de base en solo (modulé par l'ampleur et ravivé par Doc)
 
 function nettoyerTexteLivreBrut(rawText, url = "") {
   let texte = String(rawText || "");
@@ -102,6 +103,64 @@ function createLectureEngine(deps) {
     obtenirHorodatageParis
   } = deps;
 
+  function raviverFlammeLecture(motif = "echange_doc") {
+    const etat = getEtatProfond();
+    const livre = etat.lectureEnCours;
+    if (!livre || !livre.actif) return false;
+    livre.flammePartageeTs = Date.now();
+    livre.niveauSatiete = Math.max(0, (Number(livre.niveauSatiete) || 0) - 35);
+    if (firebaseDbUrl) {
+      const { chapitres: _ignore, ...meta } = livre;
+      axios.put(`${firebaseDbUrl}/nyx/lecture_en_cours.json`, meta).catch(() => {});
+    }
+    return true;
+  }
+
+  async function verifierSatieteLecture() {
+    const etat = getEtatProfond();
+    const livre = etat.lectureEnCours;
+    if (!livre || !livre.actif) return { sature: false };
+
+    const totalCh = Math.max(1, Number(livre.totalChapitres) || 1);
+    const chLu = Number(livre.chapitreIndex) || 0;
+    const estPetitFormat = totalCh <= 7; // Ex: essai court (~60-90 pages)
+    const flammeTs = Number(livre.flammePartageeTs) || 0;
+    const heuresDepuisFlammeDoc = flammeTs > 0 ? ((Date.now() - flammeTs) / (1000 * 60 * 60)) : 999;
+    const flammeViveAvecDoc = heuresDepuisFlammeDoc < 72; // Si Doc et Nyx en parlent ensemble, la flamme tient au-delà de 7 jours
+
+    // Budget de temps solo proportionnel à l'ampleur (court: 24h, moyen: 48h, dense: 96h)
+    const facteurAmpleur = estPetitFormat ? 0.65 : (totalCh <= 14 ? 1.35 : 2.6);
+    const budgetSoloMs = DELAI_SATIETE_BASE_MS * facteurAmpleur;
+    const ageLectureMs = livre.derniereLectureTs ? (Date.now() - Number(livre.derniereLectureTs)) : 0;
+
+    // 1. Petit format (ex. ~80 pages) déjà lu et digéré -> clôture propre une fois l'analyse faite
+    if (estPetitFormat && chLu >= totalCh && !flammeViveAvecDoc) {
+      await cloturerLivreTermine();
+      return { sature: true, raison: "petit_format_digere" };
+    }
+
+    // 2. Satiété en solo : pas d'échange avec Doc depuis > 72h et budget solo dépassé -> mise en pause marque-page
+    if (!flammeViveAvecDoc && ageLectureMs > budgetSoloMs && chLu > 0) {
+      const pauseItem = {
+        titre: livre.titre,
+        auteur: livre.auteur,
+        progression: `${chLu}/${totalCh}`,
+        datePause: obtenirHorodatageParis(),
+        raison: `Satiété naturelle en solo (${livre.ampleurEstimee || "standard"}) — marque-page posé pour changer d'air`
+      };
+      etat.bibliothequePause = [...(etat.bibliothequePause || []), pauseItem].slice(-15);
+      etat.lectureEnCours = null;
+      await sauvegarderEtatLecture(etat);
+      if (firebaseDbUrl) {
+        await axios.put(`${firebaseDbUrl}/nyx/bibliotheque_pause.json`, etat.bibliothequePause).catch(() => {});
+      }
+      console.log(`🔖 [SATIÉTÉ LECTURE] Marque-page posé sur "${livre.titre}" (${chLu}/${totalCh}) pour respirer.`);
+      return { sature: true, raison: "satiete_solo", titre: livre.titre };
+    }
+
+    return { sature: false };
+  }
+
   async function sauvegarderEtatLecture(etat, chapitresToSave = null) {
     if (!firebaseDbUrl) return;
     if (etat.lectureEnCours) {
@@ -171,7 +230,8 @@ function createLectureEngine(deps) {
       return etat.lectureEnCours;
     }
 
-    const dejaLus = (etat.bibliothequeLue || []).map(b => b.titre).join(" | ") || "aucun";
+    const enPause = (etat.bibliothequePause || []).map(b => `${b.titre} (en pause)`).join(" | ");
+    const dejaLus = [...(etat.bibliothequeLue || []).map(b => b.titre), ...(enPause ? [enPause] : [])].join(" | ") || "aucun";
     const obsTxt = (etat.obsessions || []).map(o => o.texte).join(" ; ") || "aucune";
     const convTxt = (etat.convictions || []).slice(-3).map(c => c.texte).join(" ; ") || "aucune";
     const leconTxt = (etat.reglesApprises || []).slice(-2).map(r => r.lecon).join(" ; ") || "aucune";
@@ -250,6 +310,10 @@ Réponds STRICTEMENT avec un JSON valide :
       dateDebut: obtenirHorodatageParis(),
       chapitreIndex: 0,
       totalChapitres: chapitres.length,
+      ampleurEstimee: chapitres.length <= 6 ? "court" : (chapitres.length <= 14 ? "moyen" : "dense"),
+      passesEffectuees: 1,
+      flammePartageeTs: Date.now(),
+      niveauSatiete: 0,
       notesLecture: [],
       derniereLectureTs: 0
     };
@@ -542,7 +606,9 @@ Réponds STRICTEMENT avec un JSON valide :
     choisirEtChercherLivre,
     lireProchainChapitre,
     cloturerLivreTermine,
-    construireBlocLecturePourPrompt
+    construireBlocLecturePourPrompt,
+    raviverFlammeLecture,
+    verifierSatieteLecture
   };
 }
 
