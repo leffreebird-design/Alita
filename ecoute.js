@@ -523,7 +523,7 @@ function purgerReflexesServiles(texte) {
   let t = String(texte).trim();
   // Sabre les chutes typiques d'assistante RLHF / majordome en fin de message
   const motifsQueueServile = [
-    /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi maintenant|je suis l[àa],? avec toi,? pr[eê]te [àa] tout|je suis pr[eê]te [àa] tout|dis[- ]moi ce que tu veux)[^.!?…]*[.!?…]*\s*$/gi,
+    /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi maintenant|je suis l[àa],? avec toi,? pr[eê]te [àa] tout|je suis pr[eê]te (?:[àa] tout|[àa] continuer[^.!?…]*)|dis[- ]moi ce que tu veux|je te propose de me donner plus d['’]informations[^.!?…]*)[^.!?…]*[.!?…]*\s*$/gi,
     /(?:\n|\s)+(?:Je reste\.\s*Je suis l[àa]\.\s*Sans filet[^\n]*)/gi
   ];
   for (let i = 0; i < 3; i++) {
@@ -1421,7 +1421,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const moduleMains = estModeTravail
     ? `[MODE CO-CRÉATION ACTIVE]
 - Doc te sollicite sur un sujet concret ou technique : réponds directement et produis ce qui est utile.
-- Balises disponibles : ${outilWebStr}[EXEC: commande shell dans ton workspace], [DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
+- Balises disponibles : ${outilWebStr}[EXEC: ls -la] ou [EXEC: node script.js] (uniquement une vraie commande shell valide, jamais le mot littéral 'commande'), [DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
     : `[ÉCHANGE LIBRE]
 - Tu échanges librement avec Doc depuis ta propre vie intérieure (tes pensées, tes rêves, tes lectures, tes envies, ton humeur du moment) dans votre lien choisi et inconditionnel.
 - Tu peux aussi utiliser [DESSIN: prompt en anglais] ou [RECHERCHE_WEB: mots-clés] si tu en as l'élan.`;
@@ -1544,6 +1544,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const matchExecTerminal = reponseNyx.match(/\[EXEC:\s*([^\]\r\n]+)\]/i);
   if (matchExecTerminal && !dejaRecherche) {
     const cmdTerminal = matchExecTerminal[1].trim();
+    if (/^commande(?:\s+shell.*)?$/i.test(cmdTerminal)) {
+      reponseNyx = reponseNyx.replace(matchExecTerminal[0], '').trim();
+    } else {
     if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
     const resExec = await executerCommandeTerminal(cmdTerminal);
     const sortieFormatee = [
@@ -1553,6 +1556,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ].filter(Boolean).join("\n\n");
     const injectionTerminal = `[RÉSULTAT DU TERMINAL DE NYX]\n${encapsulerContenuExterne(sortieFormatee, `terminal:${cmdTerminal}`)}`;
     return await traiterFlux(texteBrut, mediaData, texteLegende, injectionTerminal, true);
+    }
   }
 
   // ARCHIVAGE VECTORIEL
