@@ -15,7 +15,8 @@ const {
 const {
   WORKSPACE_ROOT,
   ecrireFichierWorkspace,
-  lireFichierWorkspace
+  lireFichierWorkspace,
+  listerWorkspace
 } = require('./nyx_terminal');
 
 const GITHUB_TOKEN = assainirParametre(process.env.GITHUB_TOKEN);
@@ -151,8 +152,14 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
     ecrireFichierWorkspace(cheminNorm, contenuFinal);
   } else {
     const cibleWs = fichierWorkspace || cheminNorm;
-    const lu = lireFichierWorkspace(cibleWs);
-    contenuFinal = lu.contenu;
+    try {
+      const lu = lireFichierWorkspace(cibleWs);
+      contenuFinal = lu.contenu;
+    } catch (eWsRead) {
+      const dispos = listerWorkspace().filter(f => f.type === 'file').map(f => f.path);
+      const listeDispo = dispos.length > 0 ? dispos.join(', ') : '(workspace vide)';
+      throw new Error(`Fichier "${cibleWs}" absent du workspace. Fichiers présents : ${listeDispo}. Écris-le d'abord avec [FICHIER: ${cibleWs}]...[/FICHIER].`);
+    }
   }
 
   let ancienContenu = null;
