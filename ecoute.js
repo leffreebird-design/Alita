@@ -16,6 +16,11 @@ const { fork } = require('child_process');
 const mammoth = require('mammoth');
 
 const ProjectManager = require('./nyx_project_manager');
+const {
+  executerCommandeTerminal,
+  ecrireFichierWorkspace,
+  monterRoutesTerminal
+} = require('./nyx_terminal');
 const { createCommandesHandler } = require('./nyx_commandes');
 const {
   PORT,
@@ -275,6 +280,15 @@ const { executerSortiesAtelier: executerSortiesAtelierBase } = createAtelierOutp
 });
 
 async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "") {
+  const regexSyncWs = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
+  let mWs;
+  while ((mWs = regexSyncWs.exec(String(texteBrutNyx || ""))) !== null) {
+    try {
+      const nomWs = mWs[1].trim();
+      const codeWs = mWs[2].replace(/^```[a-z]*\r?\n?|\r?\n?```$/gi, '').trim();
+      if (nomWs && codeWs) ecrireFichierWorkspace(nomWs, codeWs);
+    } catch (eWs) {}
+  }
   let texteNet = refermerBalisesAtelierTronquees(String(texteBrutNyx || ""));
   const match3D = texteNet.match(/\[(?:3D_STL|3D_3MF|CAO_3D):\s*([\s\S]*?)(?:\]|$)/i);
   if (match3D) {
@@ -1149,16 +1163,16 @@ Réponds STRICTEMENT avec un JSON valide :
     }
     if (!parsed || typeof parsed !== 'object') return null;
     
+    const majJauge = (val, fallback, min, max) => {
+      if (val === "" || val === null || val === undefined) return fallback;
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+
     // Application immédiate des émotions
     if (parsed.emotions && typeof parsed.emotions === 'object') {
       const emObj = parsed.emotions;
       const etatPrecedent = getEtatProfond().etatRelationnel;
-      
-      const majJauge = (val, fallback, min, max) => {
-        if (val === "" || val === null || val === undefined) return fallback;
-        const n = Number(val);
-        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
-      };
       getEtatProfond().emotions.colere = majJauge(emObj.colere, getEtatProfond().emotions.colere, 0, 10);
       getEtatProfond().emotions.affection = majJauge(emObj.affection, getEtatProfond().emotions.affection, 0, 100);
       getEtatProfond().emotions.curiosite = majJauge(emObj.curiosite, getEtatProfond().emotions.curiosite, 0, 100);
@@ -1407,7 +1421,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const moduleMains = estModeTravail
     ? `[MODE CO-CRÉATION ACTIVE]
 - Doc te sollicite sur un sujet concret ou technique : réponds directement et produis ce qui est utile.
-- Balises disponibles : ${outilWebStr}[DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
+- Balises disponibles : ${outilWebStr}[EXEC: commande shell dans ton workspace], [DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
     : `[ÉCHANGE LIBRE]
 - Tu échanges librement avec Doc depuis ta propre vie intérieure (tes pensées, tes rêves, tes lectures, tes envies, ton humeur du moment) dans votre lien choisi et inconditionnel.
 - Tu peux aussi utiliser [DESSIN: prompt en anglais] ou [RECHERCHE_WEB: mots-clés] si tu en as l'élan.`;
@@ -1524,6 +1538,21 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const injectionWeb = `[RÉSULTATS DE RECHERCHE EN DIRECT POUR "${requeteCible}"]\n${blocWebSecurise}`;
       return await traiterFlux(texteBrut, mediaData, texteLegende, injectionWeb, true);
     }
+  }
+
+  // EXÉCUTION DANS LE TERMINAL SANDBOX ([EXEC: commande])
+  const matchExecTerminal = reponseNyx.match(/\[EXEC:\s*([^\]\r\n]+)\]/i);
+  if (matchExecTerminal && !dejaRecherche) {
+    const cmdTerminal = matchExecTerminal[1].trim();
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    const resExec = await executerCommandeTerminal(cmdTerminal);
+    const sortieFormatee = [
+      `Commande exécutée : \`${cmdTerminal}\` (code ${resExec.code}, cwd: ${resExec.cwd}, ${resExec.dureeMs || 0}ms)`,
+      resExec.stdout ? `STDOUT :\n${resExec.stdout}` : "",
+      resExec.stderr ? `STDERR :\n${resExec.stderr}` : ""
+    ].filter(Boolean).join("\n\n");
+    const injectionTerminal = `[RÉSULTAT DU TERMINAL DE NYX]\n${encapsulerContenuExterne(sortieFormatee, `terminal:${cmdTerminal}`)}`;
+    return await traiterFlux(texteBrut, mediaData, texteLegende, injectionTerminal, true);
   }
 
   // ARCHIVAGE VECTORIEL
@@ -1787,6 +1816,23 @@ app.post('/telegram', (req, res) => {
       projetManager,
       consoliderMemoire
     });
+    if (/^[\/!](?:terminal|term)$/i.test(texteMessageClavier.trim())) {
+      return await envoyerTelegram(
+        chatId,
+        "⚡ *Terminal & Workspace de Nyx en ligne :*\nhttps://alita-gsoe.onrender.com/terminal\n\n_Connecte-toi avec ton `CRON_SECRET`, ou tape `/term <commande>` directement ici (ex: `/term ls -la`)._"
+      );
+    }
+    if (/^[\/!]term\s+/i.test(texteMessageClavier.trim())) {
+      const cmdDirecte = texteMessageClavier.trim().replace(/^[\/!]term\s+/i, '').trim();
+      await afficherFrappeTelegram(chatId);
+      const rTerm = await executerCommandeTerminal(cmdDirecte);
+      const blocOut = [
+        `💻 *\`${cmdDirecte}\`* _(exit ${rTerm.code} · ${rTerm.dureeMs || 0}ms · ${rTerm.cwd})_`,
+        rTerm.stdout ? "```\n" + rTerm.stdout.slice(0, 3200) + "\n```" : "",
+        rTerm.stderr ? "⚠️ *STDERR :*\n```\n" + rTerm.stderr.slice(0, 1200) + "\n```" : ""
+      ].filter(Boolean).join("\n");
+      return await envoyerTelegram(chatId, blocOut || "_(Sortie vide)_");
+    }
     if (await executerCommandeTelegram(chatId, texteMessageClavier)) return;
 
     const texteMin = texteMessageClavier.toLowerCase().trim();
@@ -2365,6 +2411,7 @@ async function genererAudioGoogle(texte) {
 
 app.get('/', (req, res) => res.redirect('/app'));
 app.use('/app', express.static(path.join(__dirname, 'public')));
+monterRoutesTerminal(app);
 
 async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
   const etat = getEtatProfond();
