@@ -1,0 +1,3 @@
+Test d'intégration du pipeline GitHub - Nyx & Doc
+Date : 8 décembre 2026
+État : Workspace opérationnel, connexion GitHub validée par lecture de package.json.
