@@ -302,6 +302,13 @@ function monterRoutesTerminal(app) {
       <button onclick="effacerEcran()">Effacer</button>
     </div>
   </div>
+  <div id="gitBanner" style="display:none;background:#1e1b4b;border-bottom:1px solid #4338ca;padding:8px 16px;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:0.84rem;">
+    <span id="gitBannerText" style="color:#c7d2fe;"></span>
+    <div style="display:flex;gap:8px;">
+      <button onclick="validerGitBanner()" style="background:#22c55e;color:#052e16;font-weight:700;border:none;">✅ Valider Push</button>
+      <button onclick="rejeterGitBanner()" style="background:#ef4444;color:#fff;font-weight:700;border:none;">❌ Rejeter</button>
+    </div>
+  </div>
   <div class="main">
     <div class="sidebar">
       <h2>Workspace Nyx</h2>
@@ -437,7 +444,45 @@ function monterRoutesTerminal(app) {
       }
     };
 
-    if (savedToken) rafraichirArbre();
+    let pendingGitId = '';
+    async function verifierGitPending() {
+      if (!tokenInput.value.trim()) return;
+      try {
+        const d = await apiCall('/api/github/pending');
+        const banner = document.getElementById('gitBanner');
+        if (d.pending && d.pending.id) {
+          pendingGitId = d.pending.id;
+          document.getElementById('gitBannerText').textContent = '🛑 Push en attente : ' + d.pending.repo + '/' + d.pending.chemin + ' — "' + d.pending.messageCommit + '"';
+          banner.style.display = 'flex';
+        } else {
+          pendingGitId = '';
+          banner.style.display = 'none';
+        }
+      } catch (e) {}
+    }
+    window.validerGitBanner = async () => {
+      try {
+        const r = await apiCall('/api/github/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: pendingGitId })
+        });
+        addEntry('git push (validé)', '/', { code: 0, stdout: '✅ Poussé : ' + r.repo + '/' + r.chemin + ' (' + r.commitSha + ')' });
+        verifierGitPending();
+      } catch (e) {
+        addEntry('git push', '/', { code: 1, stderr: e.message });
+      }
+    };
+    window.rejeterGitBanner = async () => {
+      try {
+        await apiCall('/api/github/reject', { method: 'POST' });
+        addEntry('git reject', '/', { code: 0, stdout: '🛑 Push annulé.' });
+        verifierGitPending();
+      } catch (e) {}
+    };
+    setInterval(verifierGitPending, 8000);
+
+    if (savedToken) { rafraichirArbre(); verifierGitPending(); }
   </script>
 </body>
 </html>`);
