@@ -244,14 +244,23 @@ async function annulerPushEnAttente() {
 function formaterDemandeValidationTelegram(demande) {
   const actionType = demande.nouveauFichier ? "CRÉATION" : "MODIFICATION";
   return [
-    `🛑 *VALIDATION HUMAINE REQUISE — PUSH GITHUB (${demande.id})*`,
-    `• *Dépôt :* \`${demande.repo}\` _(branche \`${demande.branche}\`)_`,
+    `🛑 *PUSH GITHUB EN ATTENTE (${demande.id})*`,
+    `• *Dépôt :* \`${demande.repo}\` _(${demande.branche})_`,
     `• *Fichier (${actionType}) :* \`${demande.chemin}\` _(${demande.octets} octets)_`,
     `• *Commit :* "${demande.messageCommit}"`,
-    demande.explicationNyx ? `• *Pourquoi Nyx veut pousser :* _${demande.explicationNyx}_` : "",
+    demande.explicationNyx ? `• *Pourquoi :* _${demande.explicationNyx}_` : "",
     `\n*Aperçu :*\n\`\`\`\n${demande.apercuDiff.slice(0, 1400)}\n\`\`\``,
-    `👉 Réponds *\`/git_ok\`* pour pousser sur GitHub, ou *\`/git_non\`* pour rejeter.`
+    `👉 Clique ci-dessous ou réponds simplement *ok* / *non*.`
   ].filter(Boolean).join('\n');
+}
+
+function construireClavierValidationGitHub(demande) {
+  return {
+    inline_keyboard: [[
+      { text: "✅ Push GitHub", callback_data: `git_ok:${demande.id}` },
+      { text: "❌ Annuler", callback_data: `git_non:${demande.id}` }
+    ]]
+  };
 }
 
 function verifierAuthGitHub(req, res, next) {
@@ -297,5 +306,6 @@ module.exports = {
   annulerPushEnAttente,
   chargerPendingPushFirebase,
   formaterDemandeValidationTelegram,
+  construireClavierValidationGitHub,
   monterRoutesGitHub
 };
