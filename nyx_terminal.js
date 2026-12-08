@@ -34,7 +34,11 @@ function assurerWorkspace() {
 
 function resoudreCheminWorkspace(cible = "") {
   assurerWorkspace();
-  const nettoye = String(cible || "").trim();
+  let nettoye = String(cible || "").trim().replace(/\\/g, '/');
+  // Si le modèle préfixe par /tmp/nyx_workspace/ ou tmp/nyx_workspace/, on ramène à la racine du workspace
+  nettoye = nettoye
+    .replace(/^\/tmp\/nyx_workspace\/?/i, '')
+    .replace(/^tmp\/nyx_workspace\/?/i, '');
   const absolu = path.isAbsolute(nettoye)
     ? path.resolve(nettoye)
     : path.resolve(cwdCourant, nettoye);
