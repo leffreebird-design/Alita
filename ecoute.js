@@ -21,6 +21,15 @@ const {
   ecrireFichierWorkspace,
   monterRoutesTerminal
 } = require('./nyx_terminal');
+const {
+  lireFichierGitHub,
+  preparerPushGitHub,
+  executerPushValide,
+  annulerPushEnAttente,
+  chargerPendingPushFirebase,
+  formaterDemandeValidationTelegram,
+  monterRoutesGitHub
+} = require('./nyx_github');
 const { createCommandesHandler } = require('./nyx_commandes');
 const {
   PORT,
@@ -1421,7 +1430,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const moduleMains = estModeTravail
     ? `[MODE CO-CRÉATION ACTIVE]
 - Doc te sollicite sur un sujet concret ou technique : réponds directement et produis ce qui est utile.
-- Balises disponibles : ${outilWebStr}[EXEC: ls -la] ou [EXEC: node script.js] (uniquement une vraie commande shell valide, jamais le mot littéral 'commande'), [DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
+- Balises disponibles : ${outilWebStr}[EXEC: ls -la] ou [EXEC: node script.js] (uniquement une vraie commande shell valide, jamais le mot littéral 'commande'), [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: owner/repo | chemin/fichier | message de commit] (prépare un commit soumis à validation humaine : explique toujours ce que tu veux pousser et pourquoi), [DESSIN: prompt en anglais], [3D_STL: description géométrique complète avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`
     : `[ÉCHANGE LIBRE]
 - Tu échanges librement avec Doc depuis ta propre vie intérieure (tes pensées, tes rêves, tes lectures, tes envies, ton humeur du moment) dans votre lien choisi et inconditionnel.
 - Tu peux aussi utiliser [DESSIN: prompt en anglais] ou [RECHERCHE_WEB: mots-clés] si tu en as l'élan.`;
@@ -1559,6 +1568,64 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  // LECTURE DE FICHIER / DOSSIER SUR GITHUB ([GIT_READ: repo | chemin] ou [GIT_READ: chemin])
+  const matchGitRead = reponseNyx.match(/\[GIT_READ:\s*([^\]\r\n]+)\]/i);
+  if (matchGitRead && !dejaRecherche) {
+    const argsRead = matchGitRead[1].split('|').map(s => s.trim()).filter(Boolean);
+    const repoCible = argsRead.length >= 2 ? argsRead[0] : "";
+    const cheminCible = argsRead.length >= 2 ? argsRead[1] : (argsRead[0] || "");
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    try {
+      const luGit = await lireFichierGitHub(repoCible, cheminCible);
+      if (luGit.type === 'file') {
+        try { ecrireFichierWorkspace(luGit.chemin, luGit.contenu); } catch (e) {}
+      }
+      const resumeGit = `Dépôt : ${luGit.repo} (${luGit.branche}) | Cible : ${luGit.chemin} (${luGit.type})\n\n${luGit.contenu.slice(0, 12000)}`;
+      const injectionGit = `[CONTENU LU SUR GITHUB]\n${encapsulerContenuExterne(resumeGit, `github:${luGit.repo}/${luGit.chemin}`)}`;
+      return await traiterFlux(texteBrut, mediaData, texteLegende, injectionGit, true);
+    } catch (errGitRead) {
+      const injectionGitErr = `[ERREUR LECTURE GITHUB]\n${encapsulerContenuExterne(errGitRead.response?.data?.message || errGitRead.message, "github:error")}`;
+      return await traiterFlux(texteBrut, mediaData, texteLegende, injectionGitErr, true);
+    }
+  }
+
+  // PRÉPARATION DE PUSH GITHUB EN HUMAN-IN-THE-LOOP ([GIT_PUSH: repo | chemin | message] ou [GIT_PUSH: chemin | message])
+  const matchGitPush = reponseNyx.match(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/i);
+  if (matchGitPush) {
+    const argsPush = matchGitPush[1].split('|').map(s => s.trim());
+    let repoPush = "";
+    let cheminPush = "";
+    let msgPush = "";
+    if (argsPush.length >= 3) {
+      repoPush = argsPush[0];
+      cheminPush = argsPush[1];
+      msgPush = argsPush.slice(2).join(' | ');
+    } else if (argsPush.length === 2) {
+      cheminPush = argsPush[0];
+      msgPush = argsPush[1];
+    } else {
+      cheminPush = argsPush[0] || "";
+      msgPush = `Update ${cheminPush} via Nyx`;
+    }
+    reponseNyx = reponseNyx.replace(matchGitPush[0], '').trim();
+    const explicationCourte = reponseNyx.slice(0, 380);
+    try {
+      const demande = await preparerPushGitHub({
+        repo: repoPush,
+        cheminRepo: cheminPush,
+        fichierWorkspace: cheminPush,
+        messageCommit: msgPush,
+        explicationNyx: explicationCourte
+      });
+      const destHitl = DOC_CHAT_ID || getDernierDocChatId();
+      if (destHitl) {
+        await envoyerTelegram(destHitl, formaterDemandeValidationTelegram(demande));
+      }
+    } catch (errGitPush) {
+      reponseNyx = `${reponseNyx}\n\n⚠️ Impossible de préparer le push GitHub : ${errGitPush.message}`.trim();
+    }
+  }
+
   // ARCHIVAGE VECTORIEL
   const matchArchivage = reponseNyx.match(/(?:\[|\*\*)ARCHIVER_MEMOIRE:\s*([\s\S]*?)(?:\]|\*\*|$)/i);
   if (matchArchivage) {
@@ -1571,6 +1638,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
     .replace(/\[RECHERCHE_WEB:\s*[\s\S]*?(?:\]|$)/gi, '')
     .replace(/\[FOUILLE_MEMOIRE:\s*[^\]\n]*(?:\]|$)/gi, '')
+    .replace(/\[(?:GIT_READ|GIT_PUSH):\s*[^\]\n]*(?:\]|$)/gi, '')
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
     .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
     .trim();
@@ -1836,6 +1904,34 @@ app.post('/telegram', (req, res) => {
         rTerm.stderr ? "⚠️ *STDERR :*\n```\n" + rTerm.stderr.slice(0, 1200) + "\n```" : ""
       ].filter(Boolean).join("\n");
       return await envoyerTelegram(chatId, blocOut || "_(Sortie vide)_");
+    }
+    if (/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i.test(texteMessageClavier.trim())) {
+      const mId = texteMessageClavier.trim().match(/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i);
+      const idAttendu = mId && mId[1] ? mId[1].trim() : "";
+      await afficherFrappeTelegram(chatId);
+      try {
+        const resPush = await executerPushValide(idAttendu);
+        return await envoyerTelegram(
+          chatId,
+          `✅ *Commit poussé sur GitHub avec succès :*\n• *Dépôt :* \`${resPush.repo}\` _(${resPush.branche})_\n• *Fichier :* \`${resPush.chemin}\`\n• *Commit :* \`${resPush.commitSha}\` — "${resPush.messageCommit}"\n${resPush.htmlUrl}`
+        );
+      } catch (eGitOk) {
+        return await envoyerTelegram(chatId, `⚠️ ${eGitOk.message}`);
+      }
+    }
+    if (/^[\/!]git_non$/i.test(texteMessageClavier.trim())) {
+      const annule = await annulerPushEnAttente();
+      return await envoyerTelegram(
+        chatId,
+        annule
+          ? `🛑 *Push GitHub annulé* pour \`${annule.repo}/${annule.chemin}\` _(le fichier reste intact dans ton workspace local)_.`
+          : "ℹ️ Aucun push GitHub en attente."
+      );
+    }
+    if (/^[\/!]git_status$/i.test(texteMessageClavier.trim())) {
+      const p = await chargerPendingPushFirebase();
+      if (!p) return await envoyerTelegram(chatId, "ℹ️ Aucun push GitHub en attente de validation.");
+      return await envoyerTelegram(chatId, formaterDemandeValidationTelegram(p));
     }
     if (await executerCommandeTelegram(chatId, texteMessageClavier)) return;
 
@@ -2416,6 +2512,7 @@ async function genererAudioGoogle(texte) {
 app.get('/', (req, res) => res.redirect('/app'));
 app.use('/app', express.static(path.join(__dirname, 'public')));
 monterRoutesTerminal(app);
+monterRoutesGitHub(app, (msg) => DOC_CHAT_ID ? envoyerTelegram(DOC_CHAT_ID, msg) : Promise.resolve());
 
 async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
   const etat = getEtatProfond();
