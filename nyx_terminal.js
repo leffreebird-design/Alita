@@ -1,0 +1,499 @@
+// ============================================================================
+// NYX TERMINAL — SANDBOX D'EXÉCUTION, WORKSPACE & INTERFACE WEB (/terminal)
+// ============================================================================
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const {
+  CRON_SECRET,
+  comparerTokenSecurise,
+  assainirParametre,
+  obtenirHorodatageParis
+} = require('./nyx_config');
+
+const WORKSPACE_ROOT = process.env.NYX_WORKSPACE_DIR
+  ? path.resolve(process.env.NYX_WORKSPACE_DIR)
+  : path.join('/tmp', 'nyx_workspace');
+
+const MAX_OUTPUT_CHARS = 12000;
+const DEFAULT_TIMEOUT_MS = 20000;
+const MAX_TIMEOUT_MS = 60000;
+
+let cwdCourant = WORKSPACE_ROOT;
+let historiqueTerminal = [];
+
+function assurerWorkspace() {
+  if (!fs.existsSync(WORKSPACE_ROOT)) {
+    fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
+  }
+  if (!fs.existsSync(cwdCourant)) {
+    cwdCourant = WORKSPACE_ROOT;
+  }
+  return WORKSPACE_ROOT;
+}
+
+function resoudreCheminWorkspace(cible = "") {
+  assurerWorkspace();
+  const nettoye = String(cible || "").trim();
+  const absolu = path.isAbsolute(nettoye)
+    ? path.resolve(nettoye)
+    : path.resolve(cwdCourant, nettoye);
+
+  const rel = path.relative(WORKSPACE_ROOT, absolu);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Accès hors du workspace interdit (${WORKSPACE_ROOT}).`);
+  }
+  return absolu;
+}
+
+function ecrireFichierWorkspace(cheminRelatif, contenu) {
+  const dest = resoudreCheminWorkspace(cheminRelatif);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, String(contenu ?? ""), 'utf8');
+  return {
+    chemin: path.relative(WORKSPACE_ROOT, dest) || path.basename(dest),
+    octets: Buffer.byteLength(String(contenu ?? ""), 'utf8')
+  };
+}
+
+function lireFichierWorkspace(cheminRelatif) {
+  const src = resoudreCheminWorkspace(cheminRelatif);
+  if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
+    throw new Error(`Fichier introuvable : ${cheminRelatif}`);
+  }
+  const brut = fs.readFileSync(src, 'utf8');
+  return {
+    chemin: path.relative(WORKSPACE_ROOT, src),
+    contenu: brut.slice(0, 24000),
+    tronque: brut.length > 24000
+  };
+}
+
+function listerWorkspace(sousDossier = "") {
+  const dir = resoudreCheminWorkspace(sousDossier);
+  if (!fs.existsSync(dir)) return [];
+  const resultats = [];
+
+  function parcourir(curDir, profondeur = 0) {
+    if (profondeur > 3 || resultats.length >= 120) return;
+    const entries = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(curDir, ent.name);
+      const rel = path.relative(WORKSPACE_ROOT, full);
+      if (ent.isDirectory()) {
+        resultats.push({ type: 'dir', path: rel + '/' });
+        parcourir(full, profondeur + 1);
+      } else if (ent.isFile()) {
+        const st = fs.statSync(full);
+        resultats.push({ type: 'file', path: rel, size: st.size });
+      }
+    }
+  }
+
+  parcourir(dir, 0);
+  return resultats;
+}
+
+function nettoyerVariablesSensiblesEnv() {
+  const envPropre = { ...process.env };
+  const clesSensibles = [
+    'TELEGRAM_BOT_TOKEN',
+    'TELEGRAM_WEBHOOK_SECRET',
+    'CRON_SECRET',
+    'FIREBASE_DB_URL',
+    'SUPABASE_KEY',
+    'VENICE_API_KEY',
+    'OPENROUTER_API_KEY',
+    'MISTRAL_API_KEY',
+    'GEMINI_API_KEY',
+    'GEMINI_API_KEY_FREE',
+    'GEMINI_API_KEY_PAID',
+    'GOOGLE_API_KEY',
+    'GROQ_API_KEY',
+    'TAVILY_API_KEY',
+    'GOOGLE_TTS_API_KEY'
+  ];
+  for (const k of clesSensibles) {
+    delete envPropre[k];
+  }
+  envPropre.NYX_WORKSPACE = WORKSPACE_ROOT;
+  envPropre.TERM = 'xterm-256color';
+  return envPropre;
+}
+
+function executerCommandeTerminal(commandeBrute, options = {}) {
+  assurerWorkspace();
+  const cmd = String(commandeBrute || "").trim();
+  if (!cmd) {
+    return Promise.resolve({
+      succes: false,
+      code: 1,
+      stdout: "",
+      stderr: "Commande vide.",
+      cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/"
+    });
+  }
+
+  // Blocage des commandes destructrices hors workspace
+  if (/(?:rm\s+-rf\s+\/(?:\s|$)|:\(\)\{\s*:\|:&\s*\};:|shutdown|reboot|mkfs|dd\s+if=)/i.test(cmd)) {
+    return Promise.resolve({
+      succes: false,
+      code: 126,
+      stdout: "",
+      stderr: "Commande bloquée par protection système.",
+      cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/"
+    });
+  }
+
+  // Gestion persistante du `cd` dans le workspace
+  const matchCd = cmd.match(/^cd(?:\s+(.*))?$/);
+  if (matchCd) {
+    try {
+      const cible = (matchCd[1] || "").trim().replace(/^["']|["']$/g, '');
+      cwdCourant = cible ? resoudreCheminWorkspace(cible) : WORKSPACE_ROOT;
+      if (!fs.statSync(cwdCourant).isDirectory()) {
+        throw new Error("La cible n'est pas un répertoire.");
+      }
+      const relCwd = path.relative(WORKSPACE_ROOT, cwdCourant) || "/";
+      return Promise.resolve({ succes: true, code: 0, stdout: "", stderr: "", cwd: relCwd });
+    } catch (eCd) {
+      return Promise.resolve({
+        succes: false,
+        code: 1,
+        stdout: "",
+        stderr: eCd.message,
+        cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/"
+      });
+    }
+  }
+
+  const timeoutMs = Math.max(2000, Math.min(MAX_TIMEOUT_MS, Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS));
+  const debutTs = Date.now();
+
+  return new Promise((resolve) => {
+    const child = spawn('/bin/bash', ['-c', cmd], {
+      cwd: cwdCourant,
+      env: nettoyerVariablesSensiblesEnv(),
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let tueParTimeout = false;
+
+    const timer = setTimeout(() => {
+      tueParTimeout = true;
+      try { child.kill('SIGKILL'); } catch (e) {}
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < MAX_OUTPUT_CHARS) {
+        stdout += chunk.toString('utf8');
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < MAX_OUTPUT_CHARS) {
+        stderr += chunk.toString('utf8');
+      }
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({
+        succes: false,
+        code: 127,
+        stdout: stdout.slice(0, MAX_OUTPUT_CHARS),
+        stderr: err.message,
+        cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/",
+        dureeMs: Date.now() - debutTs
+      });
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (tueParTimeout) {
+        stderr += `\n[TIMEOUT] Commande interrompue après ${Math.round(timeoutMs / 1000)}s.`;
+      }
+      const resultat = {
+        succes: code === 0 && !tueParTimeout,
+        code: code ?? (tueParTimeout ? 124 : 1),
+        stdout: stdout.slice(0, MAX_OUTPUT_CHARS).trimEnd(),
+        stderr: stderr.slice(0, MAX_OUTPUT_CHARS).trimEnd(),
+        cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/",
+        dureeMs: Date.now() - debutTs
+      };
+
+      historiqueTerminal.push({
+        date: obtenirHorodatageParis(),
+        cmd,
+        code: resultat.code,
+        cwd: resultat.cwd,
+        stdout: resultat.stdout.slice(0, 1500),
+        stderr: resultat.stderr.slice(0, 1500)
+      });
+      if (historiqueTerminal.length > 40) historiqueTerminal.shift();
+
+      resolve(resultat);
+    });
+  });
+}
+
+function verifierAuthTerminal(req, res, next) {
+  const tokenHeader = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  const tokenQuery = assainirParametre(req.query?.token);
+  const fourni = tokenHeader || tokenQuery;
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(fourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Token CRON_SECRET invalide." });
+  }
+  next();
+}
+
+function monterRoutesTerminal(app) {
+  assurerWorkspace();
+
+  app.get('/terminal', (req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nyx — Terminal &amp; Workspace</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; background: #070b12; color: #e2e8f0; height: 100vh; display: flex; flex-direction: column; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; background: #0d1320; border-bottom: 1px solid #1e293b; flex-wrap: wrap; }
+    .title { color: #00f0ff; font-weight: 700; font-size: 0.95rem; letter-spacing: 0.04em; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    input, button { font-family: inherit; font-size: 0.84rem; border-radius: 7px; border: 1px solid #334155; }
+    input { background: #070b12; color: #f8fafc; padding: 6px 10px; outline: none; }
+    input:focus { border-color: #00f0ff; }
+    button { background: #1e293b; color: #e2e8f0; padding: 6px 11px; cursor: pointer; }
+    button:hover { border-color: #00f0ff; color: #fff; }
+    button.primary { background: #00f0ff; color: #070b12; font-weight: 700; border: none; }
+    .main { flex: 1; display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
+    @media (max-width: 780px) { .main { grid-template-columns: 1fr; grid-template-rows: 170px 1fr; } }
+    .sidebar { background: #0a101b; border-right: 1px solid #1e293b; padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .sidebar h2 { margin: 0; font-size: 0.78rem; text-transform: uppercase; color: #64748b; letter-spacing: 0.06em; }
+    .tree { font-size: 0.8rem; line-height: 1.55; }
+    .tree-item { cursor: pointer; padding: 2px 6px; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tree-item:hover { background: #1e293b; color: #00f0ff; }
+    .console-wrap { display: flex; flex-direction: column; min-height: 0; }
+    .screen { flex: 1; padding: 14px 16px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.88rem; line-height: 1.5; }
+    .entry { margin-bottom: 14px; }
+    .prompt-line { color: #00f0ff; font-weight: 700; }
+    .out-ok { color: #cbd5e1; }
+    .out-err { color: #f87171; }
+    .meta { color: #64748b; font-size: 0.74rem; }
+    .cmdbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #0d1320; border-top: 1px solid #1e293b; }
+    .cwd-badge { color: #38bdf8; font-weight: 700; font-size: 0.85rem; }
+    #cmdInput { flex: 1; font-size: 0.9rem; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title">⚡ NYX TERMINAL · /tmp/nyx_workspace</div>
+    <div class="controls">
+      <input id="tokenInput" type="password" placeholder="CRON_SECRET" style="width:210px" />
+      <button onclick="rafraichirArbre()">↻ Fichiers</button>
+      <button onclick="effacerEcran()">Effacer</button>
+    </div>
+  </div>
+  <div class="main">
+    <div class="sidebar">
+      <h2>Workspace Nyx</h2>
+      <div id="tree" class="tree">Entre ton CRON_SECRET puis clique sur ↻ Fichiers.</div>
+    </div>
+    <div class="console-wrap">
+      <div id="screen" class="screen">
+        <div class="entry meta">Shell Linux isolé prêt. Raccourcis : ↑ / ↓ historique · Entrée pour exécuter.</div>
+      </div>
+      <form id="cmdForm" class="cmdbar">
+        <span id="cwdLabel" class="cwd-badge">nyx:/$</span>
+        <input id="cmdInput" type="text" placeholder="Ex: ls -la, node -v, python3 --version, cat mon_script.js..." autocomplete="off" autofocus />
+        <button type="submit" class="primary">Exec</button>
+      </form>
+    </div>
+  </div>
+  <script>
+    const tokenInput = document.getElementById('tokenInput');
+    const screen = document.getElementById('screen');
+    const cmdForm = document.getElementById('cmdForm');
+    const cmdInput = document.getElementById('cmdInput');
+    const cwdLabel = document.getElementById('cwdLabel');
+    const treeEl = document.getElementById('tree');
+
+    const savedToken = localStorage.getItem('nyx_cron_secret') || '';
+    if (savedToken) tokenInput.value = savedToken;
+    tokenInput.addEventListener('change', () => {
+      localStorage.setItem('nyx_cron_secret', tokenInput.value.trim());
+      rafraichirArbre();
+    });
+
+    let cmdHistory = [];
+    let histIdx = -1;
+
+    function addEntry(cmd, cwd, res) {
+      const box = document.createElement('div');
+      box.className = 'entry';
+      const head = document.createElement('div');
+      head.className = 'prompt-line';
+      head.textContent = 'nyx:' + (cwd || '/') + '$ ' + cmd;
+      box.appendChild(head);
+
+      if (res.stdout) {
+        const out = document.createElement('div');
+        out.className = 'out-ok';
+        out.textContent = res.stdout;
+        box.appendChild(out);
+      }
+      if (res.stderr) {
+        const err = document.createElement('div');
+        err.className = 'out-err';
+        err.textContent = res.stderr;
+        box.appendChild(err);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = '[exit ' + res.code + (res.dureeMs !== undefined ? ' · ' + res.dureeMs + 'ms' : '') + ']';
+      box.appendChild(meta);
+
+      screen.appendChild(box);
+      screen.scrollTop = screen.scrollHeight;
+    }
+
+    async function apiCall(url, opts = {}) {
+      const token = tokenInput.value.trim();
+      const headers = { ...(opts.headers || {}), 'Authorization': 'Bearer ' + token };
+      const r = await fetch(url, { ...opts, headers });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.erreur || 'HTTP ' + r.status);
+      return data;
+    }
+
+    async function rafraichirArbre() {
+      if (!tokenInput.value.trim()) return;
+      try {
+        const data = await apiCall('/api/terminal/files');
+        cwdLabel.textContent = 'nyx:' + (data.cwd || '/') + '$';
+        if (!data.files || data.files.length === 0) {
+          treeEl.textContent = '(Workspace vide)';
+          return;
+        }
+        treeEl.innerHTML = '';
+        for (const f of data.files) {
+          const item = document.createElement('div');
+          item.className = 'tree-item';
+          item.textContent = (f.type === 'dir' ? '📁 ' : '📄 ') + f.path;
+          if (f.type === 'file') {
+            item.onclick = () => {
+              cmdInput.value = 'cat "' + f.path + '"';
+              cmdInput.focus();
+            };
+          }
+          treeEl.appendChild(item);
+        }
+      } catch (e) {
+        treeEl.textContent = '⚠️ ' + e.message;
+      }
+    }
+
+    window.effacerEcran = () => { screen.innerHTML = ''; };
+
+    cmdInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
+        e.preventDefault();
+        histIdx = Math.max(0, histIdx === -1 ? cmdHistory.length - 1 : histIdx - 1);
+        cmdInput.value = cmdHistory[histIdx];
+      } else if (e.key === 'ArrowDown' && histIdx !== -1) {
+        e.preventDefault();
+        histIdx++;
+        if (histIdx >= cmdHistory.length) { histIdx = -1; cmdInput.value = ''; }
+        else cmdInput.value = cmdHistory[histIdx];
+      }
+    });
+
+    cmdForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const cmd = cmdInput.value.trim();
+      if (!cmd) return;
+      cmdInput.value = '';
+      cmdHistory.push(cmd);
+      histIdx = -1;
+      try {
+        const res = await apiCall('/api/terminal/exec', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cmd })
+        });
+        cwdLabel.textContent = 'nyx:' + (res.cwd || '/') + '$';
+        addEntry(cmd, res.cwd, res);
+        rafraichirArbre();
+      } catch (err) {
+        addEntry(cmd, '/', { code: 1, stderr: err.message });
+      }
+    };
+
+    if (savedToken) rafraichirArbre();
+  </script>
+</body>
+</html>`);
+  });
+
+  app.post('/api/terminal/exec', verifierAuthTerminal, async (req, res) => {
+    const { cmd, timeoutMs } = req.body || {};
+    const resultat = await executerCommandeTerminal(cmd, { timeoutMs });
+    return res.json(resultat);
+  });
+
+  app.get('/api/terminal/files', verifierAuthTerminal, (req, res) => {
+    try {
+      const files = listerWorkspace(req.query?.dir || "");
+      return res.json({
+        workspace: WORKSPACE_ROOT,
+        cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/",
+        files
+      });
+    } catch (e) {
+      return res.status(400).json({ erreur: e.message });
+    }
+  });
+
+  app.post('/api/terminal/write', verifierAuthTerminal, (req, res) => {
+    try {
+      const { path: relPath, content } = req.body || {};
+      if (!relPath) return res.status(400).json({ erreur: "Champ 'path' requis." });
+      const info = ecrireFichierWorkspace(relPath, content);
+      return res.json({ succes: true, ...info });
+    } catch (e) {
+      return res.status(400).json({ erreur: e.message });
+    }
+  });
+
+  app.get('/api/terminal/read', verifierAuthTerminal, (req, res) => {
+    try {
+      const relPath = String(req.query?.path || "").trim();
+      if (!relPath) return res.status(400).json({ erreur: "Paramètre 'path' requis." });
+      const data = lireFichierWorkspace(relPath);
+      return res.json({ succes: true, ...data });
+    } catch (e) {
+      return res.status(400).json({ erreur: e.message });
+    }
+  });
+
+  app.get('/api/terminal/history', verifierAuthTerminal, (req, res) => {
+    return res.json({ historique: historiqueTerminal.slice(-20) });
+  });
+}
+
+module.exports = {
+  WORKSPACE_ROOT,
+  assurerWorkspace,
+  ecrireFichierWorkspace,
+  lireFichierWorkspace,
+  listerWorkspace,
+  executerCommandeTerminal,
+  monterRoutesTerminal
+};
