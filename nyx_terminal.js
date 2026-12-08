@@ -112,7 +112,8 @@ function nettoyerVariablesSensiblesEnv() {
     'GOOGLE_API_KEY',
     'GROQ_API_KEY',
     'TAVILY_API_KEY',
-    'GOOGLE_TTS_API_KEY'
+    'GOOGLE_TTS_API_KEY',
+    'GITHUB_TOKEN'
   ];
   for (const k of clesSensibles) {
     delete envPropre[k];
