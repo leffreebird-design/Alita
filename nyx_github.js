@@ -1,10 +1,9 @@
 // ============================================================================
 // NYX GITHUB — CONNECTEUR GITHUB API AVEC VALIDATION HUMAINE OBLIGATOIRE (HITL)
+// File d'attente multi-commits + rafraîchissement SHA anti-409
 // ============================================================================
 const axios = require('axios');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const {
   FIREBASE_DB_URL,
   CRON_SECRET,
@@ -13,7 +12,6 @@ const {
   obtenirHorodatageParis
 } = require('./nyx_config');
 const {
-  WORKSPACE_ROOT,
   ecrireFichierWorkspace,
   lireFichierWorkspace,
   listerWorkspace
@@ -23,7 +21,7 @@ const GITHUB_TOKEN = assainirParametre(process.env.GITHUB_TOKEN);
 const GITHUB_DEFAULT_REPO = assainirParametre(process.env.GITHUB_DEFAULT_REPO);
 const GITHUB_DEFAULT_BRANCH = assainirParametre(process.env.GITHUB_DEFAULT_BRANCH) || 'main';
 
-let pendingPush = null;
+let pendingQueue = [];
 
 function estGitHubConfigure() {
   return Boolean(GITHUB_TOKEN && GITHUB_TOKEN.length >= 10);
@@ -92,28 +90,51 @@ async function lireFichierGitHub(repoBrut, cheminBrut, branche = GITHUB_DEFAULT_
   };
 }
 
-async function chargerPendingPushFirebase() {
-  if (pendingPush) return pendingPush;
-  if (!FIREBASE_DB_URL) return null;
-  try {
-    const res = await axios.get(`${FIREBASE_DB_URL}/nyx/git_pending.json`, { timeout: 3500 });
-    if (res.data && res.data.id && res.data.statut === 'en_attente') {
-      pendingPush = res.data;
-      return pendingPush;
-    }
-  } catch (e) {}
-  return null;
+async function chargerFilePendingFirebase() {
+  if (FIREBASE_DB_URL) {
+    try {
+      const res = await axios.get(`${FIREBASE_DB_URL}/nyx/git_queue.json`, { timeout: 3500 });
+      if (res.data) {
+        const arr = Array.isArray(res.data) ? res.data : Object.values(res.data);
+        const valides = arr.filter(item => item && item.id && item.statut === 'en_attente');
+        if (valides.length > 0) {
+          pendingQueue = valides;
+          return pendingQueue;
+        }
+      }
+      // Rétrocompatibilité avec l'ancien nœud unique /nyx/git_pending.json
+      const resLegacy = await axios.get(`${FIREBASE_DB_URL}/nyx/git_pending.json`, { timeout: 3000 }).catch(() => ({ data: null }));
+      if (resLegacy.data && resLegacy.data.id && resLegacy.data.statut === 'en_attente') {
+        pendingQueue = [resLegacy.data];
+        await sauvegarderFilePending(pendingQueue);
+        await axios.delete(`${FIREBASE_DB_URL}/nyx/git_pending.json`).catch(() => {});
+        return pendingQueue;
+      }
+      pendingQueue = [];
+    } catch (e) {}
+  }
+  return pendingQueue.filter(item => item && item.id && item.statut === 'en_attente');
 }
 
-async function sauvegarderPendingPush(obj) {
-  pendingPush = obj;
+async function sauvegarderFilePending(liste) {
+  pendingQueue = (Array.isArray(liste) ? liste : []).filter(Boolean).slice(-15);
   if (FIREBASE_DB_URL) {
-    if (obj) {
-      await axios.put(`${FIREBASE_DB_URL}/nyx/git_pending.json`, obj, { timeout: 4000 }).catch(() => {});
+    if (pendingQueue.length > 0) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/git_queue.json`, pendingQueue, { timeout: 4000 }).catch(() => {});
     } else {
+      await axios.delete(`${FIREBASE_DB_URL}/nyx/git_queue.json`, { timeout: 4000 }).catch(() => {});
       await axios.delete(`${FIREBASE_DB_URL}/nyx/git_pending.json`, { timeout: 4000 }).catch(() => {});
     }
   }
+}
+
+async function chargerPendingPushFirebase(idCible = "") {
+  const file = await chargerFilePendingFirebase();
+  if (file.length === 0) return null;
+  if (idCible) {
+    return file.find(item => item.id === idCible) || null;
+  }
+  return file[file.length - 1];
 }
 
 function construireApercuDiff(ancienContenu, nouveauContenu) {
@@ -137,8 +158,8 @@ function construireApercuDiff(ancienContenu, nouveauContenu) {
 }
 
 /**
- * Étape 1 (HITL) : Prépare le commit et le met en attente de validation humaine.
- * N'envoie JAMAIS rien en écriture vers GitHub tant que Doc n'a pas validé.
+ * Étape 1 (HITL) : Prépare le commit et l'ajoute à la file d'attente de validation humaine.
+ * Si un commit en attente existe déjà pour le même repo/branche/chemin, il est remplacé proprement.
  */
 async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuDirect, messageCommit, branche, explicationNyx }) {
   const repoNorm = normaliserRepo(repo);
@@ -195,20 +216,46 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
     apercuDiff
   };
 
-  await sauvegarderPendingPush(demande);
+  const fileActuelle = await chargerFilePendingFirebase();
+  const sansDoublonCible = fileActuelle.filter(
+    item => !(item.repo === repoNorm && item.branche === brancheCible && item.chemin === cheminNorm)
+  );
+  sansDoublonCible.push(demande);
+  await sauvegarderFilePending(sansDoublonCible);
   return demande;
 }
 
 /**
  * Étape 2 (HITL) : Exécute réellement le commit sur GitHub APRÈS validation explicite de Doc.
+ * Rafraîchit automatiquement le SHA distant juste avant le PUT pour éviter tout 409 Conflict.
  */
 async function executerPushValide(idAttendu = "") {
-  const demande = await chargerPendingPushFirebase();
-  if (!demande || demande.statut !== 'en_attente') {
+  const file = await chargerFilePendingFirebase();
+  if (file.length === 0) {
     throw new Error("Aucun push GitHub en attente de validation.");
   }
-  if (idAttendu && demande.id !== idAttendu) {
-    throw new Error(`ID de confirmation invalide (attendu : ${demande.id}).`);
+
+  const demande = idAttendu
+    ? file.find(item => item.id === idAttendu)
+    : file[file.length - 1];
+
+  if (!demande || demande.statut !== 'en_attente') {
+    throw new Error(idAttendu
+      ? `Demande "${idAttendu}" introuvable ou déjà traitée.`
+      : "Aucun push GitHub en attente de validation.");
+  }
+
+  // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
+  let shaActuel = demande.shaExistant || "";
+  try {
+    const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
+    if (distant && distant.type === 'file' && distant.sha) {
+      shaActuel = distant.sha;
+    }
+  } catch (eCheck) {
+    if (eCheck?.response?.status === 404) {
+      shaActuel = "";
+    }
   }
 
   const url = `https://api.github.com/repos/${demande.repo}/contents/${demande.chemin.split('/').map(encodeURIComponent).join('/')}`;
@@ -217,8 +264,8 @@ async function executerPushValide(idAttendu = "") {
     content: Buffer.from(demande.contenu, 'utf8').toString('base64'),
     branch: demande.branche
   };
-  if (demande.shaExistant) {
-    payload.sha = demande.shaExistant;
+  if (shaActuel) {
+    payload.sha = shaActuel;
   }
 
   const res = await axios.put(url, payload, {
@@ -229,7 +276,8 @@ async function executerPushValide(idAttendu = "") {
   const commitSha = res.data?.commit?.sha?.slice(0, 7) || "ok";
   const htmlUrl = res.data?.content?.html_url || `https://github.com/${demande.repo}/blob/${demande.branche}/${demande.chemin}`;
 
-  await sauvegarderPendingPush(null);
+  const restante = file.filter(item => item.id !== demande.id);
+  await sauvegarderFilePending(restante);
 
   return {
     id: demande.id,
@@ -238,14 +286,21 @@ async function executerPushValide(idAttendu = "") {
     chemin: demande.chemin,
     messageCommit: demande.messageCommit,
     commitSha,
-    htmlUrl
+    htmlUrl,
+    restants: restante.length
   };
 }
 
-async function annulerPushEnAttente() {
-  const demande = await chargerPendingPushFirebase();
-  await sauvegarderPendingPush(null);
-  return demande;
+async function annulerPushEnAttente(idCible = "") {
+  const file = await chargerFilePendingFirebase();
+  if (file.length === 0) return null;
+  const cible = idCible
+    ? file.find(item => item.id === idCible)
+    : file[file.length - 1];
+  if (!cible) return null;
+  const restante = file.filter(item => item.id !== cible.id);
+  await sauvegarderFilePending(restante);
+  return cible;
 }
 
 function formaterDemandeValidationTelegram(demande) {
@@ -264,7 +319,7 @@ function formaterDemandeValidationTelegram(demande) {
 function construireClavierValidationGitHub(demande) {
   return {
     inline_keyboard: [[
-      { text: "✅ Push GitHub", callback_data: `git_ok:${demande.id}` },
+      { text: `✅ Push ${demande.chemin.split('/').pop()}`, callback_data: `git_ok:${demande.id}` },
       { text: "❌ Annuler", callback_data: `git_non:${demande.id}` }
     ]]
   };
@@ -281,17 +336,21 @@ function verifierAuthGitHub(req, res, next) {
 
 function monterRoutesGitHub(app, notifierTelegram = null) {
   app.get('/api/github/pending', verifierAuthGitHub, async (req, res) => {
-    const p = await chargerPendingPushFirebase();
-    if (!p) return res.json({ pending: null });
-    const { contenu, ...resumeSansContenu } = p;
-    return res.json({ pending: resumeSansContenu });
+    const file = await chargerFilePendingFirebase();
+    if (!file || file.length === 0) return res.json({ pending: null, queue: [] });
+    const resumeListe = file.map(({ contenu, ...rest }) => rest);
+    return res.json({
+      pending: resumeListe[resumeListe.length - 1],
+      queue: resumeListe
+    });
   });
 
   app.post('/api/github/approve', verifierAuthGitHub, async (req, res) => {
     try {
       const resultat = await executerPushValide(req.body?.id || "");
       if (typeof notifierTelegram === 'function') {
-        await notifierTelegram(`✅ *Push GitHub validé & envoyé :* \`${resultat.repo}/${resultat.chemin}\` (${resultat.commitSha})\n${resultat.htmlUrl}`).catch(() => {});
+        const suiteMsg = resultat.restants > 0 ? ` _(${resultat.restants} autre(s) en attente)_` : "";
+        await notifierTelegram(`✅ *Push GitHub validé & envoyé :* \`${resultat.repo}/${resultat.chemin}\` (${resultat.commitSha})${suiteMsg}\n${resultat.htmlUrl}`).catch(() => {});
       }
       return res.json({ succes: true, ...resultat });
     } catch (e) {
@@ -300,7 +359,7 @@ function monterRoutesGitHub(app, notifierTelegram = null) {
   });
 
   app.post('/api/github/reject', verifierAuthGitHub, async (req, res) => {
-    const annule = await annulerPushEnAttente();
+    const annule = await annulerPushEnAttente(req.body?.id || "");
     return res.json({ succes: true, annule: annule ? annule.chemin : null });
   });
 }
@@ -312,6 +371,7 @@ module.exports = {
   executerPushValide,
   annulerPushEnAttente,
   chargerPendingPushFirebase,
+  chargerFilePendingFirebase,
   formaterDemandeValidationTelegram,
   construireClavierValidationGitHub,
   monterRoutesGitHub
