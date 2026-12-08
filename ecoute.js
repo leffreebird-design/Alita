@@ -28,6 +28,7 @@ const {
   annulerPushEnAttente,
   chargerPendingPushFirebase,
   formaterDemandeValidationTelegram,
+  construireClavierValidationGitHub,
   monterRoutesGitHub
 } = require('./nyx_github');
 const { createCommandesHandler } = require('./nyx_commandes');
@@ -189,24 +190,28 @@ function validerEtSecuriserMission(actionBrute) {
 // ==========================================
 // 3. CONNECTEURS TELEGRAM & SORTIES ATELIER
 // ==========================================
-async function envoyerTelegram(chatId, text) {
+async function envoyerTelegram(chatId, text, extraOptions = {}) {
   if (!text || !TELEGRAM_BOT_TOKEN) return;
   const TAILLE_MAX = 4000;
 
   for (let i = 0; i < text.length; i += TAILLE_MAX) {
     const bloc = text.slice(i, i + TAILLE_MAX);
+    const isLast = (i + TAILLE_MAX) >= text.length;
+    const extra = isLast ? extraOptions : {};
     try {
       const urlTelegram = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
       await axios.post(urlTelegram, {
         chat_id: chatId,
         text: bloc,
-        parse_mode: 'Markdown'
+        parse_mode: 'Markdown',
+        ...extra
       }, { timeout: 12000 });
     } catch (err) {
       const urlTelegramFallback = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
       await axios.post(urlTelegramFallback, {
         chat_id: chatId,
-        text: bloc
+        text: bloc,
+        ...extra
       }, { timeout: 12000 }).catch(e => console.error("[TELEGRAM ERREUR]", e.message));
     }
   }
@@ -1619,7 +1624,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       });
       const destHitl = DOC_CHAT_ID || getDernierDocChatId();
       if (destHitl) {
-        await envoyerTelegram(destHitl, formaterDemandeValidationTelegram(demande));
+        await envoyerTelegram(destHitl, formaterDemandeValidationTelegram(demande), {
+          reply_markup: construireClavierValidationGitHub(demande)
+        });
       }
     } catch (errGitPush) {
       reponseNyx = `${reponseNyx}\n\n⚠️ Impossible de préparer le push GitHub : ${errGitPush.message}`.trim();
@@ -1816,6 +1823,38 @@ app.post('/telegram', (req, res) => {
   }
   res.sendStatus(200);
 
+  const cb = req.body?.callback_query;
+  if (cb) {
+    const cbChatId = cb.message?.chat?.id;
+    if (!DOC_CHAT_ID || cbChatId !== DOC_CHAT_ID) return;
+    const dataCb = String(cb.data || "");
+    const urlAnswerCb = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/answerCallbackQuery";
+    axios.post(urlAnswerCb, { callback_query_id: cb.id }).catch(() => {});
+    if (dataCb.startsWith("git_ok:")) {
+      const idCb = dataCb.slice(7).trim();
+      empilerTraitement(async () => {
+        try {
+          const resPush = await executerPushValide(idCb);
+          await envoyerTelegram(
+            cbChatId,
+            `✅ *Poussé sur GitHub :* \`${resPush.repo}/${resPush.chemin}\` (${resPush.commitSha})\n${resPush.htmlUrl}`
+          );
+        } catch (eCb) {
+          await envoyerTelegram(cbChatId, `⚠️ ${eCb.message}`);
+        }
+      });
+    } else if (dataCb.startsWith("git_non:")) {
+      empilerTraitement(async () => {
+        const annule = await annulerPushEnAttente();
+        await envoyerTelegram(
+          cbChatId,
+          annule ? `🛑 *Push annulé* pour \`${annule.chemin}\`.` : "ℹ️ Aucun push en attente."
+        );
+      });
+    }
+    return;
+  }
+
   const msg = req.body?.message;
   if (!msg || !DOC_CHAT_ID || msg.chat.id !== DOC_CHAT_ID) {
     if (!DOC_CHAT_ID) console.error("[SÉCURITÉ] Message Telegram bloqué : DOC_CHAT_ID non configuré dans l'environnement.");
@@ -1905,7 +1944,30 @@ app.post('/telegram', (req, res) => {
       ].filter(Boolean).join("\n");
       return await envoyerTelegram(chatId, blocOut || "_(Sortie vide)_");
     }
-    if (/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i.test(texteMessageClavier.trim())) {
+    const txtTrimGit = texteMessageClavier.trim();
+    const estOuiNaturel = /^(?:ok|oui|go|vas[- ]?y|valide|pousse|push|c['’]est bon|parfait)[.! ]*$/i.test(txtTrimGit);
+    const estNonNaturel = /^(?:non|annule|stop|rejette|pas maintenant)[.! ]*$/i.test(txtTrimGit);
+    if (estOuiNaturel || estNonNaturel) {
+      const pendingNat = await chargerPendingPushFirebase();
+      if (pendingNat && pendingNat.statut === 'en_attente') {
+        if (estOuiNaturel) {
+          await afficherFrappeTelegram(chatId);
+          try {
+            const resPush = await executerPushValide(pendingNat.id);
+            return await envoyerTelegram(
+              chatId,
+              `✅ *Poussé sur GitHub :* \`${resPush.repo}/${resPush.chemin}\` (${resPush.commitSha})\n${resPush.htmlUrl}`
+            );
+          } catch (eGitNat) {
+            return await envoyerTelegram(chatId, `⚠️ ${eGitNat.message}`);
+          }
+        } else {
+          const annule = await annulerPushEnAttente();
+          return await envoyerTelegram(chatId, `🛑 *Push annulé* pour \`${annule.chemin}\`.`);
+        }
+      }
+    }
+    if (/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i.test(txtTrimGit)) {
       const mId = texteMessageClavier.trim().match(/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i);
       const idAttendu = mId && mId[1] ? mId[1].trim() : "";
       await afficherFrappeTelegram(chatId);
