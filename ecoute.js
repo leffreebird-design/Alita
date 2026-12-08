@@ -298,7 +298,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
   let mWs;
   while ((mWs = regexSyncWs.exec(String(texteBrutNyx || ""))) !== null) {
     try {
-      const nomWs = mWs[1].trim();
+      const nomWs = mWs[1].trim().replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
       const codeWs = mWs[2].replace(/^```[a-z]*\r?\n?|\r?\n?```$/gi, '').trim();
       if (nomWs && codeWs) ecrireFichierWorkspace(nomWs, codeWs);
     } catch (eWs) {}
@@ -1594,6 +1594,19 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  // Synchronisation immédiate des blocs [FICHIER: ...] dans le workspace AVANT tout [GIT_PUSH: ...]
+  {
+    const rxPreSyncWs = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
+    let mPreWs;
+    while ((mPreWs = rxPreSyncWs.exec(String(reponseNyx || ""))) !== null) {
+      try {
+        const nomPreWs = mPreWs[1].trim().replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
+        const codePreWs = mPreWs[2].replace(/^```[a-z]*\r?\n?|\r?\n?```$/gi, '').trim();
+        if (nomPreWs && codePreWs) ecrireFichierWorkspace(nomPreWs, codePreWs);
+      } catch (ePreWs) {}
+    }
+  }
+
   // PRÉPARATION DE PUSH GITHUB EN HUMAN-IN-THE-LOOP ([GIT_PUSH: repo | chemin | message] ou [GIT_PUSH: chemin | message])
   const matchGitPush = reponseNyx.match(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/i);
   if (matchGitPush) {
@@ -1615,10 +1628,11 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     reponseNyx = reponseNyx.replace(matchGitPush[0], '').trim();
     const explicationCourte = reponseNyx.slice(0, 380);
     try {
+      const cheminClean = cheminPush.replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
       const demande = await preparerPushGitHub({
         repo: repoPush,
-        cheminRepo: cheminPush,
-        fichierWorkspace: cheminPush,
+        cheminRepo: cheminClean,
+        fichierWorkspace: cheminClean,
         messageCommit: msgPush,
         explicationNyx: explicationCourte
       });
