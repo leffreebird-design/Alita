@@ -1,8 +1,3 @@
-
-
-
-Icône JS
-nyx_subconscient
 const axios = require('axios');
 const https = require('https');
 const crypto = require('crypto');
@@ -3706,4 +3701,3 @@ if (process.env.NYX_EMBEDDED_WORKER !== '1') {
     console.log(`[NYX SUBCONSCIENT] Serveur de veille lancé sur le port ${PORT}`);
   });
 }
-Traité et analysé dans le code
