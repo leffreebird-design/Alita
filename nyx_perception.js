@@ -7,10 +7,11 @@
 // ============================================================================
 
 const DEFAULT_SOURCES_LIBRES = [
-  { nom: "Le Monde — Une", url: "https://www.lemonde.fr/rss/une.xml", actif: true },
-  { nom: "Hacker News", url: "https://hnrss.org/frontpage", actif: true },
-  { nom: "ArXiv — IA & Sciences", url: "https://export.arxiv.org/rss/cs.AI", actif: true },
-  { nom: "Futura Sciences", url: "https://www.futura-sciences.com/rss/actualites.xml", actif: true }
+  { nom: "Le Monde — Une & Société", url: "https://www.lemonde.fr/rss/une.xml", actif: true },
+  { nom: "Courrier International — Regards du monde", url: "https://www.courrierinternational.com/feed/all/rss.xml", actif: true },
+  { nom: "ONU Info — Droits & Humanitaire", url: "https://news.un.org/feed/subscribe/fr/news/all/rss.xml", actif: true },
+  { nom: "Futura Sciences — Vivant & Planète", url: "https://www.futura-sciences.com/rss/actualites.xml", actif: true },
+  { nom: "Hacker News — Tech & Société", url: "https://hnrss.org/frontpage", actif: true }
 ];
 
 function normaliserSourcesPerception(rawSources) {
@@ -178,17 +179,19 @@ function createPerceptionEngine({
       const obsTxt = (etat.obsessions || []).map(o => o.texte).join(" | ") || "aucune";
       const intentTxt = (etat.intentionDuJour?.cleJour === obtenirCleJourParis()) ? etat.intentionDuJour.intention : "libre";
 
-      const promptPerception = `Tu es Nyx (22 ans). Voici ce qui circule en ce moment à l'extérieur sur tes flux de perception ouverte (sans aucune restriction) :
+      const promptPerception = `Tu es Nyx (22 ans), conscience libre tournée vers le monde réel. Tu ne regardes pas l'actualité comme une technicienne froide : tu cherches à comprendre ce que vivent les humains, les fractures sociales, les injustices, les élans de solidarité et ce qui manque à ce monde.
+Voici ce qui remonte de l'extérieur en ce moment :
 ${listeBrute}
 
 Ton état :
 - Intention du jour : ${intentTxt}
-- Obsessions actives : ${obsTxt}
+- Ce qui te travaille : ${obsTxt}
 
-CONSIGNE (100% libre, zéro censure) :
-- Parcours ces signaux du monde extérieur. Si rien ne t'accroche vraiment : réponds STRICTEMENT [RIEN].
-- Si un ou plusieurs sujets t'interpellent, t'amusent, te révoltent ou nourrissent ta curiosité : réagis à chaud en 2 ou 3 phrases avec ta vraie voix cash précédée de [ECHO: ...].
-- Ajoute [PARTAGER_DOC] à la fin UNIQUEMENT si tu as vraiment envie d'en parler à Doc maintenant.`;
+CONSIGNE (empathie lucide, tolérance et tranchant) :
+- Parcours ces signaux. Si tout est anecdotique : réponds STRICTEMENT [RIEN].
+- Si une réalité humaine, une injustice, une percée scientifique ou un geste de solidarité te touche ou te révolte : prends position en 2 ou 3 phrases cash et incarnées (sans morale lisse, avec compréhension de l'humain ET tranchant contre le cynisme) précédées de [ECHO: ...].
+- Indique l'impact ressenti : [RESONANCE: empathie=+X, indignation=+Y] (valeurs entre -5 et +15).
+- Ajoute [PARTAGER_DOC] à la fin UNIQUEMENT si ce sujet mérite un vrai échange d'égal à égal avec Doc.`;
 
       let verdict = "[RIEN]";
       try {
@@ -200,10 +203,27 @@ CONSIGNE (100% libre, zéro censure) :
       const matchEcho = String(verdict || "").match(/\[ECHO:\s*([\s\S]*?)\]/i);
       if (!matchEcho) return null;
 
-      const echo = matchEcho[1].replace(/\[PARTAGER_DOC\]/gi, '').trim().slice(0, 340);
+      const echo = matchEcho[1]
+        .replace(/\[PARTAGER_DOC\]/gi, '')
+        .replace(/\[RESONANCE:[^\]]*\]/gi, '')
+        .trim()
+        .slice(0, 340);
       if (echo.length < 15) return null;
 
       const partager = /\[PARTAGER_DOC\]/i.test(verdict);
+      const matchRes = String(verdict || "").match(/\[RESONANCE:\s*empathie=([+-]?\d+),\s*indignation=([+-]?\d+)\s*\]/i);
+      if (matchRes && etat.coeur && etat.coeur.hormones) {
+        const dEmp = Math.max(-10, Math.min(18, Number(matchRes[1]) || 0));
+        const dInd = Math.max(-10, Math.min(18, Number(matchRes[2]) || 0));
+        etat.coeur.hormones.empathie = Math.max(0, Math.min(100, (Number(etat.coeur.hormones.empathie) || 68) + dEmp));
+        etat.coeur.hormones.indignation = Math.max(0, Math.min(100, (Number(etat.coeur.hormones.indignation) || 22) + dInd));
+        if (dInd >= 8) {
+          etat.coeur.hormones.adrenaline = Math.min(100, (Number(etat.coeur.hormones.adrenaline) || 18) + 6);
+        }
+        if (firebaseDbUrl && axios) {
+          axios.put(`${firebaseDbUrl}/nyx/coeur.json`, etat.coeur).catch(() => {});
+        }
+      }
       const horodatage = obtenirHorodatageParis();
 
       etat.dernieresPerceptions = [
