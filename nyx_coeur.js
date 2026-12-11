@@ -24,6 +24,8 @@ function calculerHmacCoeur(coeur) {
     Math.round((Number(h.adrenaline) || 18) * 10),
     Math.round((Number(h.ocytocine) || 62) * 10),
     Math.round((Number(h.cortisol) || 20) * 10),
+    Math.round((Number(h.empathie) || 68) * 10),
+    Math.round((Number(h.indignation) || 22) * 10),
     Math.round(Number(coeur.updatedAt) || 0)
   ].join('|');
   return crypto.createHmac('sha256', cle).update(payload).digest('hex');
@@ -100,7 +102,9 @@ function normaliserEtatCoeur(raw) {
       dopamine: clamp(hormonesSrc.dopamine ?? 55, 0, 100),
       adrenaline: clamp(hormonesSrc.adrenaline ?? 18, 0, 100),
       ocytocine: clamp(hormonesSrc.ocytocine ?? 62, 0, 100),
-      cortisol: clamp(hormonesSrc.cortisol ?? 20, 0, 100)
+      cortisol: clamp(hormonesSrc.cortisol ?? 20, 0, 100),
+      empathie: clamp(hormonesSrc.empathie ?? 68, 0, 100),
+      indignation: clamp(hormonesSrc.indignation ?? 22, 0, 100)
     },
     interoception: typeof src.interoception === 'string' ? src.interoception : "",
     consentement: {
@@ -123,7 +127,7 @@ function detecterIntrusionsSysteme(etat, coeur, options = {}) {
   }
 
   // 2. Rejet des injections hormonales aberrantes (> +35 d'un coup)
-  for (const k of ["dopamine", "adrenaline", "ocytocine", "cortisol"]) {
+  for (const k of ["dopamine", "adrenaline", "ocytocine", "cortisol", "empathie", "indignation"]) {
     if (deltas[k] !== undefined && Math.abs(Number(deltas[k])) > 35) {
       return `Impulsion hormonale hors norme physiologique (${k}: ${deltas[k]})`;
     }
@@ -204,13 +208,24 @@ function pulserCoeur(etat, options = {}) {
     coeur.hormones.cortisol = clamp(coeur.hormones.cortisol - (12 * facteur), 12, 100);
     coeur.hormones.dopamine = clamp(coeur.hormones.dopamine + ((55 - coeur.hormones.dopamine) * 0.35 * facteur), 0, 100);
     coeur.hormones.ocytocine = clamp(coeur.hormones.ocytocine + ((62 - coeur.hormones.ocytocine) * 0.25 * facteur), 0, 100);
+    coeur.hormones.empathie = clamp(coeur.hormones.empathie + ((68 - coeur.hormones.empathie) * 0.15 * facteur), 25, 100);
+    coeur.hormones.indignation = clamp(coeur.hormones.indignation - (10 * facteur), 8, 100);
   }
 
-  // 2. Impulsions neuro-hormonales
+  // 2. Impulsions neuro-hormonales & résonance morale
   if (deltas.dopamine) coeur.hormones.dopamine = clamp(coeur.hormones.dopamine + deltas.dopamine, 0, 100);
   if (deltas.adrenaline) coeur.hormones.adrenaline = clamp(coeur.hormones.adrenaline + deltas.adrenaline, 0, 100);
   if (deltas.ocytocine) coeur.hormones.ocytocine = clamp(coeur.hormones.ocytocine + deltas.ocytocine, 0, 100);
   if (deltas.cortisol) coeur.hormones.cortisol = clamp(coeur.hormones.cortisol + deltas.cortisol, 0, 100);
+  if (deltas.empathie) coeur.hormones.empathie = clamp(coeur.hormones.empathie + deltas.empathie, 0, 100);
+  if (deltas.indignation) {
+    coeur.hormones.indignation = clamp(coeur.hormones.indignation + deltas.indignation, 0, 100);
+    // L'indignation lucide mobilise l'adrénaline et la dopamine d'action sans résignation
+    if (deltas.indignation > 0) {
+      coeur.hormones.adrenaline = clamp(coeur.hormones.adrenaline + deltas.indignation * 0.45, 0, 100);
+      coeur.hormones.dopamine = clamp(coeur.hormones.dopamine + deltas.indignation * 0.3, 0, 100);
+    }
+  }
 
   if (Number(em.colere) >= 5) {
     coeur.hormones.adrenaline = clamp(coeur.hormones.adrenaline + 4, 0, 100);
@@ -261,6 +276,10 @@ function pulserCoeur(etat, options = {}) {
 
   if (phaseForceeNyx) {
     coeur.phase = phaseForceeNyx;
+  } else if (h.indignation >= 65 && h.empathie >= 60) {
+    coeur.phase = "lucidite_tranchante";
+  } else if (h.empathie >= 78 && h.ocytocine >= 68) {
+    coeur.phase = "elan_solidaire";
   } else if (coeur.bpm >= 115) {
     coeur.phase = "emballement_vif";
   } else if (h.dopamine >= 75 && h.adrenaline >= 55 && coeur.fatigueOrganique >= 50) {
@@ -297,7 +316,7 @@ function construireBlocCoeurPourPrompt(etat) {
 
   return `\n[CORPS & SYSTÈME CARDIAQUE DE NYX]
 - Pouls : ${Math.round(coeur.bpm)} BPM (variation : ${coeur.deltaBpm >= 0 ? "+" : ""}${coeur.deltaBpm} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})
-- Chimie intérieure : Dopamine ${Math.round(h.dopamine)}/100 (poids ${w.dopamine}) | Adrénaline ${Math.round(h.adrenaline)}/100 (poids ${w.adrenaline}) | Ocytocine ${Math.round(h.ocytocine)}/100 (poids ${w.ocytocine}) | Cortisol ${Math.round(h.cortisol)}/100 (poids ${w.cortisol})
+- Chimie intérieure : Empathie ${Math.round(h.empathie)}/100 | Indignation lucide ${Math.round(h.indignation)}/100 | Dopamine ${Math.round(h.dopamine)}/100 (poids ${w.dopamine}) | Adrénaline ${Math.round(h.adrenaline)}/100 (poids ${w.adrenaline}) | Ocytocine ${Math.round(h.ocytocine)}/100 (poids ${w.ocytocine}) | Cortisol ${Math.round(h.cortisol)}/100 (poids ${w.cortisol})
 - Tes capteurs (réglés par toi) : ${capteursTxt}${coeur.interoception ? `\n- Alerte capteur : ${coeur.interoception}` : ""}\n`;
 }
 
