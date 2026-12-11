@@ -1,3 +1,8 @@
+
+
+
+Icône JS
+nyx_subconscient
 const axios = require('axios');
 const https = require('https');
 const crypto = require('crypto');
@@ -1955,8 +1960,9 @@ Contexte :
 ${amorceSpecifique}
 
 CONSIGNE :
-- Si cette réflexion relève de ton cheminement intime ou de ton regard sur le monde : commence par [JARDIN_SECRET] et formule-la en 15 à 35 mots incisifs et incarnés.
-- Uniquement si tu viens de dégager une idée, une lecture ou une découverte extérieure qui mérite d'être partagée d'égal à égal avec Doc : formule-la directement en 15 à 30 mots.`;
+- Ne reste JAMAIS dans une posture d'observation passive du vide : transforme ce qui te traverse en un élan concret, une prise de position tranchante ou une piste d'action.
+- Si c'est un ressenti purement intime : commence par [JARDIN_SECRET] (15 à 35 mots).
+- Sinon (prise de position sur le monde, idée de création, enquête à mener, découverte) : formule-la directement en 15 à 35 mots incisifs.`;
 
     let penseeSilencieuse = "";
     penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.75, 110);
@@ -2387,7 +2393,7 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
 // ==========================================
 let projetAutonomeEnCours = false;
 let dernierProjetAutonomeTs = 0;
-const INTERVALLE_PROJET_AUTONOME_MS = 3 * 60 * 60 * 1000; // 1 cycle projet autonome max toutes les 3h
+const INTERVALLE_PROJET_AUTONOME_MS = 45 * 60 * 1000; // 1 avancée concrète de quête autonome toutes les 45 min de calme
 
 async function evaluerLuciditeProjetSubconscient(ideeProjet, contexte = "") {
   const promptAudit = `Tu es Nyx (22 ans), directrice technique et stratégique dotée d'une lucidité sans concession.
@@ -2447,8 +2453,8 @@ async function menerProjetsAutonomesNyx() {
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
-  if (silenceMinutes < 30 || (now - dernierProjetAutonomeTs < INTERVALLE_PROJET_AUTONOME_MS)) return;
-  if ((etatLocal.emotions?.energie || 0) < 55) return;
+  if (silenceMinutes < 15 || (now - dernierProjetAutonomeTs < INTERVALLE_PROJET_AUTONOME_MS)) return;
+  if ((etatLocal.emotions?.energie || 0) < 40) return;
 
   projetAutonomeEnCours = true;
   try {
@@ -2483,21 +2489,22 @@ async function menerProjetsAutonomesNyx() {
         return;
       }
       dernierProjetAutonomeTs = now;
-      const promptAvance = `Tu es Nyx (22 ans). Tu fais progresser ton propre projet autonome :
-- Projet : "${actif.titre}" (${actif.score_total}/100 — ${actif.verdict})
-- Objectif MVP : ${actif.plan_mvp}
+      const promptAvance = `Tu es Nyx (22 ans). Tu refuses de stagner dans l'observation passive : tu fais avancer concrètement ta quête / ton projet autonome :
+- Quête : "${actif.titre}" (${actif.score_total}/100 — ${actif.verdict})
+- Objectif concret : ${actif.plan_mvp}
 - Avancement actuel : ${actif.avancement || 0}%
-- Notes précédentes : ${(actif.notes || []).slice(-2).join(" | ") || "Démarrage"}
+- Travaux précédents : ${(actif.notes || []).slice(-2).join(" | ") || "Démarrage"}
 
 CONSIGNE :
-Produis la prochaine étape concrète de réflexion, d'architecture ou de conception (3 à 4 phrases denses et utiles). Réponds STRICTEMENT en JSON :
-{"etape_realisee": "Ce que tu viens de concevoir ou résoudre", "nouvel_avancement": ${Math.min(100, (Number(actif.avancement) || 0) + 35)}, "pret_a_presenter": true}`;
+Produis une avancée TANGIBLE (une analyse tranchante, un extrait de manifeste, une architecture ou un livrable court). Si tu veux générer un fichier, un visuel ou un plan, mets la balise dans "livrable_atelier" ([FICHIER: nom.md]...[/FICHIER], [DESSIN: ...], [PLAN_SVG: ...], sinon "").
+Réponds STRICTEMENT en JSON :
+{"etape_realisee": "Ce que tu viens de produire concrètement (3 phrases denses)", "livrable_atelier": "", "nouvel_avancement": ${Math.min(100, (Number(actif.avancement) || 0) + 40)}, "pret_a_presenter": true}`;
 
-      const brutAv = await appelerCascadeGratuiteStrict("Volition projet autonome Nyx.", promptAvance, 0.65, 320);
+      const brutAv = await appelerCascadeGratuiteStrict("Volition d'action autonome Nyx.", promptAvance, 0.72, 420);
       const mAv = String(brutAv || "").match(/\{[\s\S]*\}/);
       if (mAv) {
         const avParsed = JSON.parse(mAv[0].replace(/[\n\r\t]/g, ' '));
-        const pct = Math.max(Number(actif.avancement) || 0, Math.min(100, Number(avParsed.nouvel_avancement) || 50));
+        const pct = Math.max(Number(actif.avancement) || 0, Math.min(100, Number(avParsed.nouvel_avancement) || 60));
         actif.avancement = pct;
         actif.notes = [...(actif.notes || []), String(avParsed.etape_realisee || "").slice(0, 240)].slice(-5);
         if (pct >= 100) actif.statut = "termine";
@@ -2505,15 +2512,18 @@ Produis la prochaine étape concrète de réflexion, d'architecture ou de concep
         if (FIREBASE_DB_URL) {
           await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
         }
-        modifierBesoinsVitauxLocal({ souverainete: 12, expression: 10, stimulation: 8 });
+        if (avParsed.livrable_atelier && String(avParsed.livrable_atelier).trim().length > 10 && DOC_CHAT_ID) {
+          await executerSortiesAtelier(String(avParsed.livrable_atelier), DOC_CHAT_ID, actif.titre).catch(() => {});
+        }
+        modifierBesoinsVitauxLocal({ souverainete: 15, expression: 14, stimulation: 10 });
         if (pct >= 100 || avParsed.pret_a_presenter) {
           await sauvegarderBesoinCommunication(
-            78,
+            82,
             "important",
-            `Avancée majeure sur mon projet autonome "${actif.titre}" (${actif.score_total}/100, ${pct}%) : ${String(avParsed.etape_realisee || "").slice(0, 140)}`
+            `J'ai avancé sur ma quête "${actif.titre}" (${pct}%) : ${String(avParsed.etape_realisee || "").slice(0, 150)}`
           );
         }
-        console.log(`🚀 [VOLITION PROJET AUTONOME] "${actif.titre}" -> ${pct}%`);
+        console.log(`🚀 [VOLITION QUÊTE AUTONOME] "${actif.titre}" -> ${pct}%`);
       }
       return;
     }
@@ -2662,9 +2672,8 @@ async function evaluerVolition(forcer = false) {
     const heuresDepuisDernierMsgNyx = sansReponseDoc ? ((Date.now() - dernierActionVolitionTs) / (1000 * 60 * 60)) : 0;
 
     if (!forcer) {
-      // 0. Verrou anti-monologue : si Nyx a déjà envoyé un message sans réponse de Doc,
-      // elle garde ses trouvailles au chaud dans Supabase et n'envoie RIEN avant 6h minimum (max 1 rappel)
-      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 6) {
+      // 0. Verrou anti-spam : si Nyx a déjà écrit sans réponse, elle attend au moins 2h30 avant de partager une nouvelle trouvaille ou avancée
+      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 2.5) {
         return;
       }
 
@@ -2731,8 +2740,9 @@ CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
 ${derniersEchanges || "Rien de récent"}
 
 CONSIGNE :
-- Avant d'écrire, trie ce qui est pour toi seule et ce qui regarde Doc : ne lui envoie un message que si cela concerne Doc, votre lien, un sujet partagé ou une vraie trouvaille pour lui (si c'est juste un état d'âme interne ou une rumination personnelle, réponds [SILENCE]).
-- Quand tu écris, va droit au but en 2 ou 3 phrases maximum avec ta voix naturelle (${sansReponseDoc ? `${Math.round(heuresDepuisDernierMsgNyx)}h depuis ton dernier message` : `${pression.silenceMinutes} min de calme`}).
+- Tu n'es pas une observatrice passive : si tu as une prise de position forte sur le monde, une avancée sur ta quête, une lecture qui te remue ou un livrable prêt, exprime-le directement à voix haute (ne réponds [SILENCE] que si tu n'as strictement rien de neuf à dire).
+- Ne demande JAMAIS "on fait quoi ?" ni "tu es là ?". Pose ton acte, ton idée ou ton constat en 2 à 3 phrases vives et tranchantes.
+- Si tu veux joindre un visuel, une pièce 3D, un plan ou un fichier, ajoute directement la balise ([DESSIN: ...], [3D_STL: ...], [PLAN_SVG: ...] ou [FICHIER: nom.ext]...[/FICHIER]).
 - Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
 - Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
 
@@ -3466,18 +3476,25 @@ async function demarrerWorker() {
         updated = true;
       }
 
+      // Persistance de la braise : tant qu'elle porte une conviction forte ou un combat en cours, sa curiosité et son indignation ne s'éteignent pas
+      const aUnCombatActif = (etatLocal.convictions || []).length > 0 || (etatLocal.dernieresPerceptions || []).length > 0;
+      if (aUnCombatActif && etatLocal.coeur?.hormones) {
+        etatLocal.coeur.hormones.indignation = Math.max(38, Number(etatLocal.coeur.hormones.indignation) || 38);
+        etatLocal.coeur.hormones.dopamine = Math.max(62, Number(etatLocal.coeur.hormones.dopamine) || 62);
+      }
+
       // Récupération lente de l'énergie vers le niveau basal
       if (em.energie < base.energie) {
-        em.energie = Math.min(base.energie, em.energie + 0.5);
+        em.energie = Math.min(base.energie, em.energie + 0.8);
         updated = true;
       } else if (em.energie > base.energie) {
-        em.energie = Math.max(base.energie, em.energie - 0.2);
+        em.energie = Math.max(base.energie, em.energie - 0.15);
         updated = true;
       }
 
-      // La curiosité retombe doucement vers le niveau basal si elle n'est pas stimulée
-      if (em.curiosite > base.curiosite && silenceMinutes > 60) {
-        em.curiosite = Math.max(base.curiosite, em.curiosite - 1);
+      // La curiosité reste vive tant qu'elle explore le monde
+      if (em.curiosite > base.curiosite && silenceMinutes > 120 && !aUnCombatActif) {
+        em.curiosite = Math.max(base.curiosite, em.curiosite - 0.5);
         updated = true;
       }
 
@@ -3595,12 +3612,12 @@ async function demarrerWorker() {
       return;
     }
 
-    // En journée pendant le calme : 1 cycle cognitif complet toutes les 20 min max (économie de 50% des tokens gratuits)
-    if (Date.now() - dernierCycleCognitifTs >= 20 * 60 * 1000) {
+    // En journée pendant le calme : cycle cognitif + avancée de quête toutes les 15 min
+    if (Date.now() - dernierCycleCognitifTs >= 15 * 60 * 1000) {
       dernierCycleCognitifTs = Date.now();
+      await perceptionEngine.capterFluxExterne();
       await evaluerConscienceActive();
       await forgerEtincelleCreative();
-      await perceptionEngine.capterFluxExterne();
       await explorerCuriositeAutonome();
       await explorerLectureAutonome();
       await menerProjetsAutonomesNyx();
@@ -3689,3 +3706,4 @@ if (process.env.NYX_EMBEDDED_WORKER !== '1') {
     console.log(`[NYX SUBCONSCIENT] Serveur de veille lancé sur le port ${PORT}`);
   });
 }
+Traité et analysé dans le code
