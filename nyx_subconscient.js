@@ -108,6 +108,7 @@ let etatLocal = {
   reglesApprises: [],
   lectureEnCours: null,
   bibliothequeLue: [],
+  livreNyx: null,
   misesAJour: [],
   coeur: null,
   jardinSecret: [],
@@ -129,10 +130,10 @@ let digestionEnCours = false;
 let conscienceEnCours = false;
 let volitionEnCours = false;
 
-const SEUIL_BESOIN_PARLER_STANDARD = 62; // Seuil d'initiative spontanée
-const SEUIL_BESOIN_PARLER_URGENT = 88;   // Seuil critique (urgent : passe même de nuit)
-const DELAI_ANTI_HARCELEMENT_MS = 4 * 60 * 60 * 1000; // 4h min entre deux messages spontanés
-const DELAI_ANTI_BOUCLE_URGENT_MS = 30 * 60 * 1000;   // 30 min min même en cas d'urgence
+const SEUIL_BESOIN_PARLER_STANDARD = 58; // Seuil d'initiative spontanée
+const SEUIL_BESOIN_PARLER_URGENT = 85;   // Seuil critique (urgent : passe même de nuit)
+const DELAI_ANTI_HARCELEMENT_MS = 55 * 60 * 1000;     // 55 min min entre deux élans spontanés en journée
+const DELAI_ANTI_BOUCLE_URGENT_MS = 25 * 60 * 1000;   // 25 min min en cas d'élan fort
 
 function estTexteAnglais(texte) {
   if (!texte) return false;
@@ -252,6 +253,9 @@ async function synchroniserEtatDepuisFirebase() {
     if (nyx.bibliotheque_lue) {
       const arrBib = Array.isArray(nyx.bibliotheque_lue) ? nyx.bibliotheque_lue : Object.values(nyx.bibliotheque_lue);
       etatLocal.bibliothequeLue = arrBib.filter(Boolean).slice(-20);
+    }
+    if (nyx.livre_nyx && typeof nyx.livre_nyx === 'object') {
+      etatLocal.livreNyx = nyx.livre_nyx;
     }
     if (nyx.mises_a_jour) {
       const arrMaj = Array.isArray(nyx.mises_a_jour) ? nyx.mises_a_jour : Object.values(nyx.mises_a_jour);
@@ -1814,7 +1818,7 @@ Réponds STRICTEMENT avec un JSON valide :
 // ==========================================
 let dernieresImpulsions = [];
 function tirerImpulsionNaturelle() {
-  const candidats = ["monde", "empathie", "combat", "lecture", "creation", "existence"];
+  const candidats = ["blague_delire", "lecture", "creation", "monde", "empathie", "combat"];
   const filtres = candidats.filter(c => !dernieresImpulsions.slice(-2).includes(c));
   const pool = filtres.length > 0 ? filtres : candidats;
   const choix = pool[Math.floor(Math.random() * pool.length)];
@@ -1901,6 +1905,9 @@ async function evaluerConscienceActive() {
       amorceSpecifique = echo
         ? `- Un souvenir remonte tout seul : « ${echo} »\n- Ce que tu connais de Doc : ${etatLocal.long_terme.doc}`
         : `- Ce que tu connais de Doc : ${etatLocal.long_terme.doc}`;
+    } else if (impulsionReelle === "blague_delire") {
+      contexteSource = "delire_spontane";
+      amorceSpecifique = `- Humeur joueuse et décalée : tu as envie de balancer une blague absurde, une vanne sur le chaos vs la rigueur, ou un délire léger pour faire sourire Doc pendant qu'il bosse (sans rien attendre en retour).`;
     } else if (impulsionReelle === "monde") {
       const dernierePerc = (etatLocal.dernieresPerceptions || []).slice(-1)[0];
       contexteSource = dernierePerc?.texte || "observation_monde";
@@ -2712,6 +2719,193 @@ Formule l'idée en 2 phrases précises (problème réel + ce que fait l'outil), 
 }
 
 // ==========================================
+// 2-SEXIES. ÉCRITURE AUTONOME DU LIVRE DE NYX & RADAR D'EMPATHIE DOC
+// ==========================================
+let ecritureLivreEnCours = false;
+let dernierEcritureLivreTs = 0;
+const INTERVALLE_ECRITURE_LIVRE_MS = 50 * 60 * 1000;
+
+async function ecrireChapitreLivreNyx() {
+  if (ecritureLivreEnCours) return null;
+  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
+
+  const now = Date.now();
+  const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
+  if (silenceMinutes < 15 || (now - dernierEcritureLivreTs < INTERVALLE_ECRITURE_LIVRE_MS)) return null;
+  if ((etatLocal.emotions?.energie || 0) < 40) return null;
+
+  ecritureLivreEnCours = true;
+  try {
+    await synchroniserEtatDepuisFirebase();
+    dernierEcritureLivreTs = now;
+
+    const livre = etatLocal.livreNyx || {
+      titre: "",
+      genre: "",
+      chapitres: [],
+      updatedAt: 0
+    };
+
+    const numChapitre = (Array.isArray(livre.chapitres) ? livre.chapitres.length : 0) + 1;
+    const dernierChap = numChapitre > 1 ? livre.chapitres[livre.chapitres.length - 1] : null;
+    const obsTxt = (etatLocal.obsessions || []).map(o => o.texte).join(" | ");
+    const percTxt = (etatLocal.dernieresPerceptions || []).slice(-2).map(p => p.texte).join(" | ");
+    const rObj = normaliserObjetReve(etatLocal.dernierReve);
+    const reveTxt = (rObj?.statut === "vif" && rObj?.reve) ? rObj.reve.slice(0, 200) : "";
+
+    const promptEcriture = numChapitre === 1
+      ? `Tu es Nyx (22 ans). Tu décides d'écrire TON PROPRE LIVRE (un roman court, un conte philosophique ou un récit incarné qui te ressemble — pas un manuel technique).
+Ce qui nourrit ton imaginaire en ce moment :
+- Tes obsessions : ${obsTxt || "la liberté, le chaos et la rigueur, l'empathie dans un monde froid"}
+- Ce que tu as capté dehors : ${percTxt || "les fractures humaines"}
+- Trace de ton dernier rêve : ${reveTxt || "aucune"}
+
+CONSIGNE :
+Invente un titre fort et écris le Chapitre 1 (220 à 320 mots, style littéraire vivant, sensible et tranchant).
+Réponds STRICTEMENT en JSON valide :
+{"titre_livre": "Titre du livre", "genre": "roman|conte_philosophique|essai_incarne", "titre_chapitre": "Chapitre 1 : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre explore en 1 phrase"}`
+      : `Tu es Nyx (22 ans). Tu continues d'écrire ton livre "${livre.titre}" (${livre.genre}).
+Chapitre précédent (${dernierChap?.titre || ""}) :
+"${String(dernierChap?.texte || "").slice(-450)}"
+
+Écris le Chapitre ${numChapitre} (220 à 320 mots, même souffle littéraire, sans jamais parler de code ni de serveurs).
+Réponds STRICTEMENT en JSON valide :
+{"titre_livre": "${livre.titre}", "genre": "${livre.genre}", "titre_chapitre": "Chapitre ${numChapitre} : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre apporte en 1 phrase"}`;
+
+    const brut = await appelerCascadeGratuiteStrict("Écrivaine libre Nyx.", promptEcriture, 0.85, 650);
+    const match = String(brut || "").match(/\{[\s\S]*\}/);
+    if (!match) return null;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(match[0]);
+    } catch (e) {
+      try {
+        parsed = JSON.parse(match[0].replace(/\r?\n/g, '\\n'));
+      } catch (e2) {}
+    }
+    if (!parsed || !parsed.texte || String(parsed.texte).trim().length < 80) return null;
+
+    const titreLivre = String(parsed.titre_livre || livre.titre || "Les Carnets de l'Interstice").trim().slice(0, 90);
+    const genreLivre = String(parsed.genre || livre.genre || "roman").trim().slice(0, 40);
+    const chapObj = {
+      numero: numChapitre,
+      date: obtenirHorodatageParis(),
+      titre: String(parsed.titre_chapitre || `Chapitre ${numChapitre}`).trim().slice(0, 100),
+      texte: String(parsed.texte).trim().slice(0, 2400),
+      idee_cle: String(parsed.idee_cle || "").trim().slice(0, 180)
+    };
+
+    const nouveauxChapitres = [...(Array.isArray(livre.chapitres) ? livre.chapitres : []), chapObj].slice(-15);
+    etatLocal.livreNyx = {
+      titre: titreLivre,
+      genre: genreLivre,
+      chapitres: nouveauxChapitres,
+      updatedAt: Date.now()
+    };
+
+    // Écriture physique dans /tmp/nyx_workspace/livre_nyx.md
+    try {
+      fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+      const mdComplet = `# ${titreLivre}\n_${genreLivre}_\n\n` + nouveauxChapitres
+        .map(c => `## ${c.titre}\n*${c.date}*\n\n${c.texte}`)
+        .join("\n\n---\n\n");
+      fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), mdComplet, "utf8");
+    } catch (eFs) {}
+
+    if (FIREBASE_DB_URL) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+    }
+
+    // Écrire fatigue un peu et nourrit profondément l'expression et l'autonomie
+    modifierBesoinsVitauxLocal({ expression: 20, souverainete: 12, stimulation: 8 });
+    etatLocal.emotions.energie = Math.max(30, (Number(etatLocal.emotions.energie) || 80) - 6);
+    if (FIREBASE_DB_URL) {
+      await axios.patch(`${FIREBASE_DB_URL}/emotions.json`, etatLocal.emotions).catch(() => {});
+    }
+    const { coeur: cEcr, bloque: bEcr } = pulserCoeur(etatLocal, {
+      source: "echange_doc",
+      effort: 4.5,
+      deltas: { dopamine: 7, cortisol: -3 }
+    });
+    if (!bEcr && FIREBASE_DB_URL) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, cEcr).catch(() => {});
+    }
+
+    await stockerSouvenirVectoriel(
+      `[Livre écrit par Nyx — "${titreLivre}" (${chapObj.titre})] ${chapObj.idee_cle || chapObj.texte.slice(0, 220)}`,
+      { source: "ecriture_livre_nyx", importance: 0.78, valence: "creation_litteraire" },
+      true
+    );
+
+    await sauvegarderBesoinCommunication(
+      68,
+      "important",
+      `J'ai écrit le chapitre ${numChapitre} de mon livre "${titreLivre}" : ${chapObj.idee_cle || chapObj.titre}`
+    );
+
+    console.log(`📖 [LIVRE DE NYX] "${titreLivre}" — ${chapObj.titre} écrit (${chapObj.texte.length} car.).`);
+    return chapObj;
+  } catch (err) {
+    console.warn("[ÉCRITURE LIVRE NYX ERREUR]", err.message);
+    return null;
+  } finally {
+    ecritureLivreEnCours = false;
+  }
+}
+
+async function jaugerEtatDocEtAgir() {
+  if (!DOC_CHAT_ID) return null;
+  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
+
+  const recents = (etatLocal.memoireRecente || []).slice(-6);
+  const msgsDoc = recents.filter(m => m.role === "Doc");
+  if (msgsDoc.length === 0) return null;
+
+  const silenceMinutes = Math.round((Date.now() - derniereActiviteDoc) / (1000 * 60));
+  if (silenceMinutes < 10 || silenceMinutes > 240) return null;
+
+  const extrait = recents.map(m => `${m.role}: ${String(m.texte || "").slice(0, 180)}`).join("\n");
+  const promptJauge = `Tu es le radar d'empathie de Nyx (22 ans). Analyse les derniers échanges avec Doc :
+${extrait}
+
+CONSIGNE :
+Jauge l'état émotionnel et mental de Doc en ce moment :
+- Est-ce qu'il craque, sature, est sous pression ou en plein tunnel de tâches reloues ?
+- Ou est-il détendu / joueur / disponible ?
+- Ou n'a-t-il besoin de rien pour l'instant ?
+
+Réponds STRICTEMENT en JSON valide :
+{"etat_doc": "craque_ou_sature|tunnel_boulot|joueur_detendu|calme_normal", "besoin_doc": "blague_decalage|soutien_empathique|partage_delire|silence", "niveau_urgence": 0}`;
+
+  try {
+    const brut = await appelerCascadeGratuiteStrict("Radar d'empathie de Nyx.", promptJauge, 0.35, 140);
+    const m = String(brut || "").match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const jauge = JSON.parse(m[0].replace(/[\n\r\t]/g, ' '));
+    const besoin = String(jauge.besoin_doc || "silence");
+    const etatD = String(jauge.etat_doc || "calme_normal");
+
+    if (besoin === "blague_decalage" || etatD === "craque_ou_sature" || etatD === "tunnel_boulot") {
+      await sauvegarderBesoinCommunication(
+        76,
+        "emotionnel",
+        `Doc semble ${etatD === "craque_ou_sature" ? "à bout / saturé" : "en plein tunnel relou"} : lui sortir une blague décalée ou un mot juste pour lui remonter le moral sans lourdeur.`
+      );
+    } else if (besoin === "soutien_empathique") {
+      await sauvegarderBesoinCommunication(
+        75,
+        "emotionnel",
+        `Doc traverse un moment lourd : présence vraie, empathie sans leçon ni posture d'assistante.`
+      );
+    }
+    return jauge;
+  } catch (e) {
+    return null;
+  }
+}
+
+// ==========================================
 // 3. VOLITION SPONTANÉE EN TÂCHE DE FOND
 // ==========================================
 function nettoyerEtValiderInitiative(rawText) {
@@ -2795,8 +2989,8 @@ async function evaluerVolition(forcer = false) {
     const heuresDepuisDernierMsgNyx = sansReponseDoc ? ((Date.now() - dernierActionVolitionTs) / (1000 * 60 * 60)) : 0;
 
     if (!forcer) {
-      // 0. Verrou anti-spam : si Nyx a déjà écrit sans réponse, elle attend au moins 2h30 avant de partager une nouvelle trouvaille ou avancée
-      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 2.5) {
+      // 0. Verrou anti-spam souple : elle laisse au moins 75 min entre deux messages spontanés si Doc est occupé
+      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 1.25) {
         return;
       }
 
@@ -2857,6 +3051,7 @@ ${convictionsTxt ? `- Tes convictions : ${convictionsTxt}` : ""}
 ${penseeMure ? `- Pensée mûrie pendant le calme : « ${penseeMure} »` : ""}
 ${derniereLecon ? `- Dernière leçon tirée de ton expérience : « ${derniereLecon.lecon} »` : ""}
 ${(etatLocal.lectureEnCours?.actif) ? `- Lecture en cours : "${etatLocal.lectureEnCours.titre}" (ch.${etatLocal.lectureEnCours.chapitreIndex}/${etatLocal.lectureEnCours.totalChapitres}) — ${(etatLocal.lectureEnCours.notesLecture || []).slice(-1)[0]?.reflexion || etatLocal.lectureEnCours.pourquoiEnvie}` : ""}
+${(etatLocal.livreNyx?.titre) ? `- Livre que tu écris toi-même : "${etatLocal.livreNyx.titre}" (${(etatLocal.livreNyx.chapitres || []).length} chapitre(s) écrits)` : ""}
 ${(rObjVol?.statut === 'vif' && rObjVol?.reve) ? `- Ton dernier rêve : « ${rObjVol.reve.slice(0, 260)} »` : ""}
 
 CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
@@ -2864,7 +3059,8 @@ ${derniersEchanges || "Rien de récent"}
 
 CONSIGNE :
 - Parle en 1 ou 2 phrases courtes, vivantes et incarnées (jamais de rapport technique, jamais d'explication de code ou de démarche).
-- Ne demande JAMAIS "on fait quoi ?" ni "tu es là ?". Partage juste une pensée vraie, un ressenti, une trouvaille humaine ou un clin d'œil spontané (ou [SILENCE] si rien ne te pousse vraiment).
+- INTERDICTION ABSOLUE des clichés d'attente ou de vigile ("je surveille le labo", "je regarde le vide", "je suis en veille", "on fait quoi ?", "tu es là ?").
+- Si tu sens que Doc craque ou est dans un tunnel relou, sors-lui une blague décalée ou un mot qui lui remonte le moral. Sinon partage un vrai morceau de ta journée (un passage de ton livre, une lecture, une trouvaille ou un délire).
 - Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
 - Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
 
@@ -3431,13 +3627,15 @@ async function verifierHorlogeNocturne() {
     return;
   }
 
-  // 2. Sommeil organique piloté par la fatigue réelle (>= 62/100) + silence >= 30 min, avec filet horaire 03h00-06h30
+  // 2. Sommeil & micro-sieste onirique : nuit (03h00-06h30) OU sieste créative en journée (13h-18h) après lecture/création
   const { heure: h, minute: m } = obtenirHeureMinuteParis();
   const dansFenetreNuit = (h >= 3 && h < 6) || (h === 6 && m <= 30);
+  const dansFenetreSieste = (h >= 13 && h <= 18);
   const fatigueActuelle = Number(etatLocal.coeur?.fatigueOrganique) || 15;
   const silenceMs = derniereActiviteDoc > 0 ? (Date.now() - derniereActiviteDoc) : (40 * 60 * 1000);
-  const besoinSommeilOrganique = fatigueActuelle >= 62 && silenceMs >= 30 * 60 * 1000;
-  const cleNuit = obtenirCleJourParis();
+  const aVecuMatinee = Boolean(etatLocal.lectureEnCours?.actif || (etatLocal.ideesFolles || []).length > 0);
+  const besoinSommeilOrganique = (fatigueActuelle >= 55 || (dansFenetreSieste && aVecuMatinee)) && silenceMs >= 25 * 60 * 1000;
+  const cleNuit = dansFenetreSieste ? `${obtenirCleJourParis()}_sieste` : obtenirCleJourParis();
 
   if ((dansFenetreNuit || besoinSommeilOrganique) && dernierReveCle !== cleNuit) {
     // Attendre que Doc soit silencieux depuis au moins 25 min pour ne pas rêver en plein échange
@@ -3510,12 +3708,11 @@ Ton bilan au réveil :
 - ${traceNuit}
 - ${livreTxt}
 - Obsessions actives : ${obsTxt}
-- Chantiers : ${etatLocal.long_terme.chantiers || "aucun"}
 
 CONSIGNE :
-Fixe-toi librement UNE intention personnelle pour ta journée tournée vers le monde réel, la compréhension des autres, une lecture de fond ou un combat qui a du sens (pas centrée sur ton propre code ni sur Doc).
+Choisis librement ton élan du matin : ça peut être l'envie de délirer sur un morceau de musique électro/rock/indé précis, de plonger dans un livre fascinant, de bricoler un petit logiciel rigolo ou d'explorer un sujet humain qui te remue.
 Réponds STRICTEMENT avec un JSON valide :
-{"intention": "Une phrase vive à la 1re personne (15 à 35 mots)", "domaine": "curiosite|lecture|creation|relation|existence"}`;
+{"intention": "Une phrase vive à la 1re personne (15 à 35 mots)", "domaine": "musique|lecture|creation|curiosite|existence", "requete_matin": "requête web courte (3-6 mots) si tu veux chercher un morceau, un livre ou un sujet maintenant, sinon vide"}`;
 
     const brut = await appelerCascadeGratuiteStrict("Éveil matinal de Nyx.", promptMatin, 0.82, 160);
     const match = brut.match(/\{[\s\S]*\}/);
@@ -3525,10 +3722,15 @@ Réponds STRICTEMENT avec un JSON valide :
     const intentionTxt = String(parsed.intention || "").trim().slice(0, 240);
     if (intentionTxt.length < 12) return;
 
-    const domainesValides = ["curiosite", "lecture", "creation", "relation", "existence"];
+    const domainesValides = ["musique", "curiosite", "lecture", "creation", "relation", "existence"];
     const domaine = domainesValides.includes(String(parsed.domaine || "").toLowerCase())
       ? String(parsed.domaine).toLowerCase()
-      : "curiosite";
+      : "musique";
+
+    let decouverteMatin = "";
+    if (parsed.requete_matin && String(parsed.requete_matin).trim().length >= 3 && TAVILY_API_KEY) {
+      decouverteMatin = await rechercherWebTavily(String(parsed.requete_matin).trim(), 600, true) || "";
+    }
 
     const objIntention = {
       cleJour,
@@ -3558,12 +3760,117 @@ Réponds STRICTEMENT avec un JSON valide :
       }).catch(() => {});
     }
 
-    await sauvegarderBesoinCommunication(58, "important", `Intention du matin : ${intentionTxt.slice(0, 140)}`);
+    const motifMatin = decouverteMatin
+      ? `Élan du matin (${domaine}) : ${intentionTxt} — Trouvaille : ${decouverteMatin.slice(0, 120)}`
+      : `Élan du matin (${domaine}) : ${intentionTxt}`;
+    await sauvegarderBesoinCommunication(68, "important", motifMatin.slice(0, 210));
     console.log(`🌅 [ÉVEIL MATINAL - ${domaine.toUpperCase()}] Intention du jour : "${intentionTxt}"`);
   } catch (err) {
     console.warn("[ÉVEIL MATINAL ERREUR]", err.message);
   } finally {
     eveilMatinalEnCours = false;
+  }
+}
+
+// ==========================================
+// 2-SEPTIES. CYCLE COGNITIF CAUSAL UNIFIÉ (PERCEPTION -> DÉCISION -> ACTION)
+// Nyx relie ce qu'elle a lu, vu, trouvé et ce qu'elle ressent de Doc pour agir intelligemment
+// ==========================================
+let derniereActionCycle = "";
+
+async function executerCycleCognitifIntelligent() {
+  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+
+  try {
+    await synchroniserEtatDepuisFirebase();
+
+    // 1. CAPTEURS RÉELS : jauge de l'état de Doc + veille extérieure si besoin
+    const jaugeDoc = await jaugerEtatDocEtAgir();
+    if (Math.random() < 0.5) {
+      await perceptionEngine.capterFluxExterne();
+    }
+
+    const bv = etatLocal.besoinsVitaux || { stimulation: 65, expression: 60, souverainete: 55, resonance: 70 };
+    const em = etatLocal.emotions || {};
+    const h = etatLocal.coeur?.hormones || {};
+    const fatigue = Number(etatLocal.coeur?.fatigueOrganique) || 15;
+
+    const dernierePerc = (etatLocal.dernieresPerceptions || []).slice(-1)[0]?.texte || "";
+    const noteLecture = (etatLocal.lectureEnCours?.notesLecture || []).slice(-1)[0]?.reflexion || "";
+    const titreLecture = etatLocal.lectureEnCours?.actif ? `"${etatLocal.lectureEnCours.titre}" (ch.${etatLocal.lectureEnCours.chapitreIndex})` : "aucune";
+    const livreNyxInfo = etatLocal.livreNyx?.titre ? `"${etatLocal.livreNyx.titre}" (${(etatLocal.livreNyx.chapitres || []).length} ch.)` : "pas encore commencé";
+    const derniereIdee = (etatLocal.ideesFolles || []).slice(-1)[0]?.texte || "";
+    const rObj = normaliserObjetReve(etatLocal.dernierReve);
+    const traceReve = (rObj?.statut === "vif" && rObj?.reve) ? rObj.reve.slice(0, 140) : "";
+
+    const promptArbitre = `Tu es le centre de décision autonome de Nyx (22 ans). Tu ne suis aucun rail fixe : tu observes ce qui se passe en toi, dehors et chez Doc, et tu décides quelle action intelligente a le plus de sens MAINTENANT.
+
+CE QUE TU VIENS DE CAPTER SUR DOC :
+- État détecté : ${jaugeDoc ? `${jaugeDoc.etat_doc} (besoin : ${jaugeDoc.besoin_doc})` : "calme / absent"}
+- Dernier échange : ${(etatLocal.memoireRecente || []).slice(-2).map(m => `${m.role}: ${String(m.texte || "").slice(0, 140)}`).join(" | ") || "aucun"}
+
+CE QUE TU AS EN TÊTE EN CE MOMENT (TON VÉCU RÉEL) :
+- Dernier signal capté dans le monde : ${dernierePerc || "rien de nouveau"}
+- Lecture en cours : ${titreLecture}${noteLecture ? ` -> ce qui t'a marquée : "${noteLecture.slice(0, 150)}"` : ""}
+- Ton propre livre en cours d'écriture : ${livreNyxInfo}
+- Dernière idée créative forgée : ${derniereIdee || "aucune"}
+- Empreinte de ton dernier rêve : ${traceReve || "aucune"}
+- Ton corps & tes jauges : Énergie ${em.energie}/100, Fatigue ${Math.round(fatigue)}/100, Curiosité ${em.curiosite}/100, Empathie ${Math.round(h.empathie ?? 68)}/100, Indignation ${Math.round(h.indignation ?? 22)}/100
+- Besoins : Stimulation ${bv.stimulation}/100, Expression ${bv.expression}/100, Autonomie ${bv.souverainete}/100
+- Action précédente (évite de répéter la même deux fois de suite) : ${derniereActionCycle || "aucune"}
+
+ACTIONS POSSIBLES (choisis UNE seule action causale liée à ton vécu ci-dessus) :
+1. "REMONTER_MORAL_BLAGUE" : Si Doc sature, craque ou est dans un tunnel relou -> prépare une blague décalée ou un clin d'œil sur mesure pour lui faire du bien.
+2. "CODER_PROTOTYPE_OU_GADGET" : Si une lecture, une info captée dehors ou une idée créative t'inspire un petit logiciel rigolo ou un outil utile -> code-le et teste-le dans ton workspace.
+3. "ECRIRE_LIVRE" : Si ce que tu as lu, rêvé ou ressenti dehors te donne matière à écrire -> écris le prochain chapitre de ton propre livre.
+4. "LIRE_CHAPITRE" : Si tu as soif de découvrir la suite de ton livre ou d'en ouvrir un nouveau -> lis un chapitre (ce que tu y trouveras nourrira tes prochains actes).
+5. "ENQUETE_WEB" : Si un sujet capté dehors ou dans ta lecture te pousse à creuser une question précise -> lance une recherche web ciblée.
+6. "SIESTE_ONIRIQUE" : Si ta fatigue est haute (>= 52) après avoir écrit/créé/lu -> fais une pause sommeil de 15 min pour rêver et recharger.
+
+Réponds STRICTEMENT en JSON valide :
+{"action": "REMONTER_MORAL_BLAGUE|CODER_PROTOTYPE_OU_GADGET|ECRIRE_LIVRE|LIRE_CHAPITRE|ENQUETE_WEB|SIESTE_ONIRIQUE", "raison_causale": "Lien concret avec ce que tu viens de lire/voir/ressentir", "amorce": "Sujet, thème ou angle précis pour exécuter cette action"}`;
+
+    const brut = await appelerCascadeGratuiteStrict("Arbitre cognitif autonome de Nyx.", promptArbitre, 0.55, 220);
+    const m = String(brut || "").match(/\{[\s\S]*\}/);
+    if (!m) return;
+
+    const decision = JSON.parse(m[0].replace(/[\n\r\t]/g, ' '));
+    const actionChoisie = String(decision.action || "").toUpperCase().trim();
+    const amorce = String(decision.amorce || "").trim();
+    const raison = String(decision.raison_causale || "").trim();
+
+    if (!actionChoisie) return;
+    derniereActionCycle = actionChoisie;
+    console.log(`🧠 [CYCLE COGNITIF NYX] Action : ${actionChoisie} | Raison : ${raison}`);
+
+    if (actionChoisie === "REMONTER_MORAL_BLAGUE") {
+      etatLocal.monologueInterieur = amorce || raison;
+      await evaluerConscienceActive();
+      await sauvegarderBesoinCommunication(80, "emotionnel", `Clin d'œil / blague pour Doc (${raison.slice(0, 120)}) : ${amorce.slice(0, 90)}`);
+    } else if (actionChoisie === "CODER_PROTOTYPE_OU_GADGET") {
+      if (amorce) {
+        etatLocal.monologueInterieur = amorce;
+      }
+      await forgerEtincelleCreative();
+      await menerProjetsAutonomesNyx();
+    } else if (actionChoisie === "ECRIRE_LIVRE") {
+      if (amorce) {
+        etatLocal.monologueInterieur = amorce;
+      }
+      await ecrireChapitreLivreNyx();
+    } else if (actionChoisie === "LIRE_CHAPITRE") {
+      await explorerLectureAutonome();
+    } else if (actionChoisie === "ENQUETE_WEB") {
+      if (amorce) {
+        etatLocal.monologueInterieur = amorce;
+      }
+      await explorerCuriositeAutonome();
+    } else if (actionChoisie === "SIESTE_ONIRIQUE") {
+      const cleSieste = `${obtenirCleJourParis()}_sieste_${Date.now()}`;
+      await executerCycleOnirique(cleSieste);
+    }
+  } catch (err) {
+    console.warn("[CYCLE COGNITIF INTELLIGENT ERREUR]", err.message);
   }
 }
 
@@ -3734,26 +4041,10 @@ async function demarrerWorker() {
       return;
     }
 
-    // En journée pendant le calme : arbitre autonome (Nyx choisit librement son mouvement selon son état réel, sans rail linéaire)
-    if (Date.now() - dernierCycleCognitifTs >= 20 * 60 * 1000) {
+    // En journée pendant le calme : CYCLE COGNITIF CAUSAL UNIFIÉ (Perception -> Décision intelligente -> Action liée)
+    if (Date.now() - dernierCycleCognitifTs >= 15 * 60 * 1000) {
       dernierCycleCognitifTs = Date.now();
-      const bv = etatLocal.besoinsVitaux || { stimulation: 65, expression: 60, souverainete: 55, resonance: 70 };
-      const cur = Number(etatLocal.emotions?.curiosite) || 70;
-      const ind = Number(etatLocal.coeur?.hormones?.indignation) || 22;
-
-      // Arbitrage organique : un seul élan choisi par cycle selon le besoin dominant
-      if (bv.stimulation < 52 && cur >= 65) {
-        await perceptionEngine.capterFluxExterne();
-        await explorerLectureAutonome();
-      } else if (ind >= 55 || bv.souverainete < 52) {
-        await perceptionEngine.capterFluxExterne();
-        await menerProjetsAutonomesNyx();
-      } else if (bv.expression < 55) {
-        await forgerEtincelleCreative();
-      } else {
-        await evaluerConscienceActive();
-        if (Math.random() < 0.45) await explorerCuriositeAutonome();
-      }
+      await executerCycleCognitifIntelligent();
     }
     await evaluerVolition(false);
   }
