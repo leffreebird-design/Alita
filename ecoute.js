@@ -1,8 +1,3 @@
-
-
-
-Icône JS
-ecoute
 // ==========================================
 // NYX CORE — POINT D'ENTRÉE PRINCIPAL (ecoute.js)
 // Architecture modulaire :
