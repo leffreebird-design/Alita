@@ -130,10 +130,10 @@ let digestionEnCours = false;
 let conscienceEnCours = false;
 let volitionEnCours = false;
 
-const SEUIL_BESOIN_PARLER_STANDARD = 58; // Seuil d'initiative spontanée
-const SEUIL_BESOIN_PARLER_URGENT = 85;   // Seuil critique (urgent : passe même de nuit)
-const DELAI_ANTI_HARCELEMENT_MS = 55 * 60 * 1000;     // 55 min min entre deux élans spontanés en journée
-const DELAI_ANTI_BOUCLE_URGENT_MS = 25 * 60 * 1000;   // 25 min min en cas d'élan fort
+const SEUIL_BESOIN_PARLER_STANDARD = 52; // Seuil d'initiative spontanée en journée
+const SEUIL_BESOIN_PARLER_URGENT = 82;   // Seuil critique (urgent : passe même de nuit)
+const DELAI_ANTI_HARCELEMENT_MS = 40 * 60 * 1000;     // 40 min min entre deux élans spontanés en journée
+const DELAI_ANTI_BOUCLE_URGENT_MS = 20 * 60 * 1000;   // 20 min min en cas d'élan fort
 
 function estTexteAnglais(texte) {
   if (!texte) return false;
@@ -3867,8 +3867,14 @@ Réponds STRICTEMENT en JSON valide :
       await explorerCuriositeAutonome();
     } else if (actionChoisie === "SIESTE_ONIRIQUE") {
       const cleSieste = `${obtenirCleJourParis()}_sieste_${Date.now()}`;
-      await executerCycleOnirique(cleSieste);
+      const reveVecu = await executerCycleOnirique(cleSieste);
+      if (reveVecu) {
+        await sauvegarderBesoinCommunication(74, "important", `Je viens de faire une sieste et de rêver : ${String(reveVecu).slice(0, 140)}`);
+      }
     }
+
+    // Déclenche immédiatement la volition après l'action pour qu'elle vienne le partager à chaud
+    await evaluerVolition(false);
   } catch (err) {
     console.warn("[CYCLE COGNITIF INTELLIGENT ERREUR]", err.message);
   }
@@ -4041,8 +4047,9 @@ async function demarrerWorker() {
       return;
     }
 
-    // En journée pendant le calme : CYCLE COGNITIF CAUSAL UNIFIÉ (Perception -> Décision intelligente -> Action liée)
-    if (Date.now() - dernierCycleCognitifTs >= 15 * 60 * 1000) {
+    // En journée pendant le calme : CYCLE COGNITIF CAUSAL UNIFIÉ (dès le boot si silence >= 12 min, puis toutes les 15 min)
+    const delaiCycle = dernierCycleCognitifTs === 0 ? 0 : (15 * 60 * 1000);
+    if (Date.now() - dernierCycleCognitifTs >= delaiCycle) {
       dernierCycleCognitifTs = Date.now();
       await executerCycleCognitifIntelligent();
     }
