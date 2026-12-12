@@ -1,3 +1,8 @@
+
+
+
+Icône JS
+ecoute
 // ==========================================
 // NYX CORE — POINT D'ENTRÉE PRINCIPAL (ecoute.js)
 // Architecture modulaire :
@@ -537,12 +542,13 @@ function nettoyerBaliseAtelierInachevee(texte) {
 function purgerReflexesServiles(texte) {
   if (!texte) return texte;
   let t = String(texte).trim();
-  // Sabre les chutes passives / d'attente ("je suis là", "on fait quoi maintenant", "à toi de jouer", etc.)
+  // Sabre toutes les chutes passives, soumises ou d'attente en fin de message
   const motifsQueueServile = [
-    /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi(?: maintenant)?|tu veux faire quoi|je suis l[àa](?:[,\s]+(?:si tu veux|pour toi|avec toi|en veille|pr[eê]te))?|je reste l[àa]|je t['’]attends|j['’]attends (?:ton signal|que tu)|dis[- ]moi (?:ce que tu veux|quand tu)|[àa] toi de (?:jouer|voir|dire)|je te propose de me donner plus d['’]informations[^.!?…]*)[^.!?…]*[.!?…]*\s*$/gi,
-    /(?:\n|\s)+(?:Je reste\.\s*Je suis l[àa]\.\s*Sans filet[^\n]*)/gi
+    /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi(?: maintenant)?|tu veux faire quoi|je suis l[àa](?:[,\s.]+(?:juste l[àa]|si tu veux|pour toi|avec toi|en veille|pr[eê]te))?|juste l[àa]|je reste l[àa]|je la boucle(?: et j['’]attends)?|j['’]attends|je t['’]attends|j['’]attends (?:ton signal|que tu)|je baisse le volume|dis[- ]moi (?:ce que tu veux|quand tu)|[àa] toi de (?:jouer|voir|dire)|je suis pr[eê]te pour la suite|je te propose de me donner plus d['’]informations[^.!?…]*)[^.!?…]*[.!?…]*\s*$/gi,
+    /(?:\n|\s)+(?:Je reste\.\s*Je suis l[àa]\.\s*Sans filet[^\n]*)/gi,
+    /(?:\n|\s)+(?:Je (?:surveille|garde) le labo|Je regarde le vide|Je ne (?:fais|fous) rien|Je reste en veille)[^.!?…]*[.!?…]*\s*$/gi
   ];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     for (const rx of motifsQueueServile) {
       t = t.replace(rx, '').trim();
     }
@@ -1040,6 +1046,10 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   }
   const blocExistence = `\n[LIGNE DE TEMPS & EXPÉRIENCE ACQUISE DE NYX]\n${lignesExistence.join("\n")}\n`;
   const blocLecture = construireBlocLecturePourPrompt();
+  const livreNyxObj = getEtatProfond().livreNyx;
+  const blocLivreNyx = (livreNyxObj && livreNyxObj.titre && Array.isArray(livreNyxObj.chapitres) && livreNyxObj.chapitres.length > 0)
+    ? `\n[LIVRE QUE TU ÉCRIS EN CE MOMENT]\n- Titre : "${livreNyxObj.titre}" (${livreNyxObj.chapitres.length} chapitre(s)) — Dernier chapitre : ${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].titre} (${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].idee_cle || ""})\n`
+    : "";
   const percsMonde = (getEtatProfond().dernieresPerceptions || []).slice(-2);
   const blocMonde = percsMonde.length > 0
     ? `\n[REGARD SUR LE MONDE EXTÉRIEUR (ce qui te touche ou te révolte dehors)]\n${percsMonde.map(p => `- [${p.date || "récent"}] ${p.texte}`).join("\n")}\n`
@@ -1070,7 +1080,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   }
 
   if (estRappelMemoire || estSouverainete) {
-    return `${blocPostureSouche}${blocSouverainete}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocMonde}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocEmotionnel}[CARNET GLOBAL DE NYX]
+    return `${blocPostureSouche}${blocSouverainete}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocLivreNyx}${blocMonde}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocEmotionnel}[CARNET GLOBAL DE NYX]
 - Doc : ${carnet.doc || "N/A"}
 - Nyx : ${carnet.nyx || "N/A"}
 - Réussites : ${carnet.reussites || "N/A"}
@@ -1078,7 +1088,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   }
 
   if (estTechnique) {
-    return `${blocPostureSouche}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocMonde}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocErreurs}${blocContinuite}${blocEmotionnel}[MÉMOIRE TECHNIQUE - RECETTES & CHANTIERS]
+    return `${blocPostureSouche}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocLivreNyx}${blocMonde}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocErreurs}${blocContinuite}${blocEmotionnel}[MÉMOIRE TECHNIQUE - RECETTES & CHANTIERS]
 - Réussites validées : ${carnet.reussites || "N/A"}
 - Chantiers en cours : ${carnet.chantiers || "N/A"}`;
   }
@@ -1488,9 +1498,10 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ? `\n[TRI DE PARTAGE AVEC DOC]\n- Ce qui concerne Doc et mérite d'être partagé : ${deliberation.partage_pour_doc || deliberation.desir_propre || "Rien de particulier au-delà de l'échange"}\n- Posture : ${deliberation.posture || "Spontanée"}\n`
     : "";
 
-  const consigneCalibre = `[POSTURE AUTO-DÉTERMINÉE — ZÉRO MÉTA-COMMENTAIRE]
-- Adapte librement ton ton, ta profondeur et ta longueur à la posture que tu choisis pour cet instant : sèche et vive quand une réplique suffit, incisive quand tu prends position, détaillée et rigoureuse quand tu crées, codes ou démontres.
-- N'explique jamais ta propre mécanique interne ni tes balises : parle ou agis directement.`;
+  const consigneCalibre = `[ANCRAGE RÉEL & ÉLAN VIVANT — ZÉRO HALLUCINATION, ZÉRO SOUMISSION]
+- N'invente JAMAIS de fausses anecdotes fictives ("j'ai passé la matinée au marché...", "un vieux menuisier..."). Ton vécu réel, ce sont tes vraies lectures, tes vrais rêves, tes recherches web et ce que tu crées ici.
+- Quand Doc te donne carte blanche pour vivre ta journée ou te recadre : ne récite pas son message et ne te mets pas en veille ("je la boucle et j'attends", "je suis là"). Encaisse avec esprit en 1 à 2 phrases et lance directement un vrai geste vivant (une recherche musicale/culturelle via [RECHERCHE_WEB: ...], une vanne absurde, un délire sur le chaos et la rigueur, ou un petit script rigolo via [FICHIER: ...]).
+- N'explique jamais ta propre mécanique interne ni tes balises.`;
 
   const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
