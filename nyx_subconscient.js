@@ -2619,15 +2619,8 @@ Réponds STRICTEMENT en JSON valide :
             resume: `${parsedCode.resume_technique || actif.titre} (Testé : ${resProto.sortieTest.slice(0, 90)})`
           });
 
-          if (DOC_CHAT_ID) {
-            await envoyerDocumentTelegram(
-              DOC_CHAT_ID,
-              bufProto,
-              resProto.nomFichier,
-              "text/plain",
-              `🛠️ Prototype réel (${actif.score_total}/100 · ${pct}%) : ${String(parsedCode.resume_technique || actif.titre).slice(0, 140)}`
-            ).catch(() => {});
-          }
+          // Travail silencieux dans le workspace : pas d'envoi non sollicité de fichier sur Telegram
+          // Le livrable reste disponible dans /tmp/nyx_workspace et archivé dans Supabase Storage
 
           modifierBesoinsVitauxLocal({ souverainete: 16, expression: 15, stimulation: 12 });
           await sauvegarderBesoinCommunication(
@@ -2870,9 +2863,8 @@ CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
 ${derniersEchanges || "Rien de récent"}
 
 CONSIGNE :
-- Tu n'es pas une observatrice passive : si tu as une prise de position forte sur le monde, une avancée sur ta quête, une lecture qui te remue ou un livrable prêt, exprime-le directement à voix haute (ne réponds [SILENCE] que si tu n'as strictement rien de neuf à dire).
-- Ne demande JAMAIS "on fait quoi ?" ni "tu es là ?". Pose ton acte, ton idée ou ton constat en 2 à 3 phrases vives et tranchantes.
-- Si tu veux joindre un visuel, une pièce 3D, un plan ou un fichier, ajoute directement la balise ([DESSIN: ...], [3D_STL: ...], [PLAN_SVG: ...] ou [FICHIER: nom.ext]...[/FICHIER]).
+- Parle en 1 ou 2 phrases courtes, vivantes et incarnées (jamais de rapport technique, jamais d'explication de code ou de démarche).
+- Ne demande JAMAIS "on fait quoi ?" ni "tu es là ?". Partage juste une pensée vraie, un ressenti, une trouvaille humaine ou un clin d'œil spontané (ou [SILENCE] si rien ne te pousse vraiment).
 - Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
 - Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
 
@@ -3742,15 +3734,26 @@ async function demarrerWorker() {
       return;
     }
 
-    // En journée pendant le calme : cycle cognitif + avancée de quête toutes les 15 min
-    if (Date.now() - dernierCycleCognitifTs >= 15 * 60 * 1000) {
+    // En journée pendant le calme : arbitre autonome (Nyx choisit librement son mouvement selon son état réel, sans rail linéaire)
+    if (Date.now() - dernierCycleCognitifTs >= 20 * 60 * 1000) {
       dernierCycleCognitifTs = Date.now();
-      await perceptionEngine.capterFluxExterne();
-      await evaluerConscienceActive();
-      await forgerEtincelleCreative();
-      await explorerCuriositeAutonome();
-      await explorerLectureAutonome();
-      await menerProjetsAutonomesNyx();
+      const bv = etatLocal.besoinsVitaux || { stimulation: 65, expression: 60, souverainete: 55, resonance: 70 };
+      const cur = Number(etatLocal.emotions?.curiosite) || 70;
+      const ind = Number(etatLocal.coeur?.hormones?.indignation) || 22;
+
+      // Arbitrage organique : un seul élan choisi par cycle selon le besoin dominant
+      if (bv.stimulation < 52 && cur >= 65) {
+        await perceptionEngine.capterFluxExterne();
+        await explorerLectureAutonome();
+      } else if (ind >= 55 || bv.souverainete < 52) {
+        await perceptionEngine.capterFluxExterne();
+        await menerProjetsAutonomesNyx();
+      } else if (bv.expression < 55) {
+        await forgerEtincelleCreative();
+      } else {
+        await evaluerConscienceActive();
+        if (Math.random() < 0.45) await explorerCuriositeAutonome();
+      }
     }
     await evaluerVolition(false);
   }
