@@ -1,6 +1,9 @@
 const axios = require('axios');
 const https = require('https');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
 const { createClient } = require('@supabase/supabase-js');
 const {
   createReveEngine,
@@ -2383,58 +2386,124 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
 
 
 // ==========================================
-// 2-QUINQUIES. VOLITION DE PROJETS AUTONOMES & JAUGE DE LUCIDITÉ
-// Nyx conçoit, note (/100) et fait avancer ses propres projets utiles pour le monde réel
+// 2-QUINQUIES. PIPELINE ANTI-HALLUCINATION DE PROJETS VIABLES
+// Ancrage terrain -> Avocat du diable -> Calcul déterministe -> Prototype exécuté
 // ==========================================
 let projetAutonomeEnCours = false;
 let dernierProjetAutonomeTs = 0;
-const INTERVALLE_PROJET_AUTONOME_MS = 45 * 60 * 1000; // 1 avancée concrète de quête autonome toutes les 45 min de calme
+const INTERVALLE_PROJET_AUTONOME_MS = 45 * 60 * 1000;
+const WORKSPACE_PROJET_DIR = "/tmp/nyx_workspace";
 
-async function evaluerLuciditeProjetSubconscient(ideeProjet, contexte = "") {
-  const promptAudit = `Tu es Nyx (22 ans), directrice technique et stratégique dotée d'une lucidité sans concession.
-Évalue cette idée de projet :
-"${String(ideeProjet || "").trim()}"
-${contexte ? `CONTEXTE : ${contexte}` : ""}
+function ecrireEtTesterPrototypeWorkspace(nomFichier, codeContenu, commandeTest = "") {
+  fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+  const nomPropre = String(nomFichier || "prototype_nyx.js")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "");
+  const ciblePath = path.join(WORKSPACE_PROJET_DIR, nomPropre);
+  fs.writeFileSync(ciblePath, String(codeContenu || ""), "utf8");
 
-GRILLE DE LUCIDITÉ STRATÉGIQUE & ÉTHIQUE (0 à 100 PTS) :
-1. interet_monde_reel (0-30 pts) : Répond-il à une vraie détresse, injustice ou besoin humain concret dans le monde réel ? (SEUIL ÉLIMINATOIRE : < 20/30 = rejet d'office, zéro gadget ni exercice technique stérile).
-2. faisabilite (0-20 pts) : Faisabilité technique réelle sans magie noire.
-3. viabilite (0-20 pts) : Pérennité, accessibilité et utilité humaine dans le temps.
-4. cout_ressources (0-15 pts) : Sobriété et ratio coût / impact solidaire.
-5. realisme (0-15 pts) : Ancrage dans la réalité humaine et sociale.
+  let sortieTest = "Fichier écrit (aucun test shell requis).";
+  let testOk = true;
+  const cmd = String(commandeTest || "").trim();
+  if (cmd && /^(?:node|python3)\s+[a-zA-Z0-9._-]+$/i.test(cmd)) {
+    try {
+      const envSafe = { PATH: process.env.PATH, HOME: "/tmp", NODE_ENV: "production" };
+      const out = execSync(cmd, { cwd: WORKSPACE_PROJET_DIR, timeout: 8000, env: envSafe, encoding: "utf8" });
+      sortieTest = (out || "OK (exit 0)").trim().slice(0, 400);
+    } catch (eTest) {
+      testOk = false;
+      sortieTest = `ERREUR EXÉCUTION : ${(eTest.stderr || eTest.message || "").slice(0, 350)}`;
+    }
+  }
+  return { chemin: ciblePath, nomFichier: nomPropre, testOk, sortieTest };
+}
 
-Réponds STRICTEMENT avec un JSON valide :
+async function evaluerLuciditeProjetSubconscient(ideeProjet, preuveTerrain = "") {
+  // PASSE 1 : L'avocat du diable cherche toutes les raisons pour lesquelles l'idée serait une hallucination
+  const promptCritique = `Tu es l'avocat du diable technique de Nyx. Ton unique rôle est de DÉMOLIR une idée de projet si elle est irréaliste, floue, dépendante d'APIs payantes/inexistantes, ou impossible à coder en Node.js/Python/HTML dans un conteneur Linux sans interface graphique.
+
+IDÉE PROPOSÉE : "${String(ideeProjet || "").trim()}"
+PREUVE TERRAIN / CONTEXTE : "${String(preuveTerrain || "aucune").slice(0, 500)}"
+
+CONSIGNE :
+Identifie les failles concrètes et évalue objectivement si un prototype fonctionnel autonome peut être codé et exécuté en moins de 150 lignes de Node.js, Python ou HTML/JS autonome (avec données publiques gratuites ou algorithme local).
+Réponds STRICTEMENT en JSON valide :
 {
-  "titre": "Nom court du projet",
-  "scores": {"interet_monde_reel": 0, "faisabilite": 0, "viabilite": 0, "cout_ressources": 0, "realisme": 0},
-  "score_total": 0,
-  "verdict": "HALLUCINANT_REALISABLE|PEPITE_AMBITIEUSE|FONCTIONNEL_BANAL|POURRI_GADGET",
-  "diagnostic_cash": "Pourquoi ce projet vaut le coup ou pourquoi c'est un gadget",
-  "plan_mvp": "Livrable concret et réalisable (architecture, outil, étude, prototype)"
+  "titre": "Nom court et concret du projet",
+  "probleme_reel_verifie": "Le problème humain/social/pratique exact (ou 'FLOU')",
+  "failles_critiques": ["faille 1", "faille 2"],
+  "stack_executable": "node|python|html|svg|stl|impossible",
+  "fichier_mvp": "nom_fichier.js (ou .py / .html / .svg)",
+  "dependances_externes": "aucune|api_publique_gratuite|payant_ou_inexistant",
+  "scores": {
+    "ancrage_reel": 0,
+    "faisabilite_sandbox": 0,
+    "utilite_concrete": 0,
+    "sobriete_cout": 0,
+    "clarte_mvp": 0
+  },
+  "diagnostic_cash": "Verdict sans complaisance en 2 phrases",
+  "plan_mvp": "Spécification exacte du fichier MVP à coder et tester"
 }`;
 
-  const rep = await appelerCascadeGratuiteStrict("Auditrice stratégique impitoyable de Nyx.", promptAudit, 0.35, 380);
+  const rep = await appelerCascadeGratuiteStrict("Auditeur anti-hallucination impitoyable.", promptCritique, 0.25, 480);
   const match = String(rep || "").match(/\{[\s\S]*\}/);
   if (!match) return null;
-  const raw = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+
+  let raw = null;
+  try {
+    raw = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+  } catch (e) {
+    return null;
+  }
+
   const s = raw.scores || {};
   const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
-  const scores = {
-    interet_monde_reel: clamp(s.interet_monde_reel, 30),
-    faisabilite: clamp(s.faisabilite, 20),
-    viabilite: clamp(s.viabilite, 20),
-    cout_ressources: clamp(s.cout_ressources, 15),
-    realisme: clamp(s.realisme, 15)
-  };
-  const total = scores.interet_monde_reel + scores.faisabilite + scores.viabilite + scores.cout_ressources + scores.realisme;
-  let verdict = "POURRI_GADGET";
-  if (total >= 78 && scores.interet_monde_reel >= 22) verdict = "HALLUCINANT_REALISABLE";
-  else if (scores.interet_monde_reel >= 24 && (scores.faisabilite < 12 || scores.cout_ressources < 8)) verdict = "PEPITE_AMBITIEUSE";
-  else if (total >= 50 && scores.interet_monde_reel >= 15) verdict = "FONCTIONNEL_BANAL";
+
+  // Calcul déterministe côté serveur (le LLM ne peut pas tricher sur la note finale)
+  let ancrageReel = clamp(s.ancrage_reel, 30);
+  let faisabiliteSandbox = clamp(s.faisabilite_sandbox, 25);
+  let utiliteConcrete = clamp(s.utilite_concrete, 20);
+  let sobrieteCout = clamp(s.sobriete_cout, 15);
+  let clarteMvp = clamp(s.clarte_mvp, 10);
+
+  const stack = String(raw.stack_executable || "impossible").toLowerCase();
+  const deps = String(raw.dependances_externes || "payant_ou_inexistant").toLowerCase();
+  const failles = Array.isArray(raw.failles_critiques) ? raw.failles_critiques.filter(Boolean) : [];
+
+  // Pénalités dures anti-hallucination
+  if (stack === "impossible" || deps === "payant_ou_inexistant") {
+    faisabiliteSandbox = 0;
+    sobrieteCout = 0;
+  }
+  if (!preuveTerrain || String(raw.probleme_reel_verifie || "").toUpperCase() === "FLOU") {
+    ancrageReel = Math.min(ancrageReel, 12);
+  }
+  if (failles.length >= 3) {
+    faisabiliteSandbox = Math.max(0, faisabiliteSandbox - 8);
+  }
+
+  const total = ancrageReel + faisabiliteSandbox + utiliteConcrete + sobrieteCout + clarteMvp;
+  let verdict = "REJET_HALLUCINATION";
+  if (total >= 76 && ancrageReel >= 20 && faisabiliteSandbox >= 18 && stack !== "impossible") {
+    verdict = "VIABLE_EXECUTABLE";
+  } else if (total >= 65 && ancrageReel >= 18) {
+    verdict = "FRAGILE_A_AFFINER";
+  }
 
   return {
     titre: String(raw.titre || ideeProjet).slice(0, 65),
-    scores,
+    probleme_reel_verifie: String(raw.probleme_reel_verifie || "").slice(0, 200),
+    failles_critiques: failles.slice(0, 3),
+    stack_executable: stack,
+    fichier_mvp: String(raw.fichier_mvp || "mvp_nyx.js").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 45),
+    scores: {
+      interet_monde_reel: ancrageReel,
+      faisabilite: faisabiliteSandbox,
+      viabilite: utiliteConcrete,
+      cout_ressources: sobrieteCout,
+      realisme: clarteMvp
+    },
     score_total: total,
     verdict,
     diagnostic_cash: String(raw.diagnostic_cash || "").trim().slice(0, 260),
@@ -2462,90 +2531,152 @@ async function menerProjetsAutonomesNyx() {
       } catch (e) {}
     }
 
-    // 1. Si un projet autonome validé est déjà en cours (< 100%), vérifier satiété vs flamme partagée avec Doc
+    // 1. Si un projet VIABLE_EXECUTABLE est en cours -> coder et exécuter réellement son MVP dans /tmp/nyx_workspace
     const actif = projets.find(p => p.statut === "en_cours" && (Number(p.avancement) || 0) < 100);
     if (actif) {
       const motsProj = new Set(String(actif.titre || "").toLowerCase().split(/[^a-zà-ÿ0-9]+/).filter(w => w.length >= 4));
       const recentsDoc = (etatLocal.memoireRecente || []).slice(-6).filter(m => m.role === "Doc").map(m => String(m.texte || "").toLowerCase()).join(" ");
       const docEnParle = [...motsProj].some(w => recentsDoc.includes(w));
-      if (docEnParle) {
-        actif.flammePartageeTs = now;
-      }
+      if (docEnParle) actif.flammePartageeTs = now;
+
       const flammeTs = Number(actif.flammePartageeTs) || Number(actif.createdAtTs) || now;
       const heuresSansDoc = (now - flammeTs) / (1000 * 60 * 60);
-      // Ampleur : un gros projet (>= 82/100) tient 7 jours en solo, et sans limite tant que Doc et Nyx sont dessus ensemble
       const budgetHeuresSolo = (Number(actif.score_total) || 75) >= 82 ? 168 : 60;
       if (!docEnParle && heuresSansDoc > budgetHeuresSolo) {
         actif.statut = "en_pause_satiete";
         if (FIREBASE_DB_URL) {
           await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
         }
-        console.log(`🔖 [SATIÉTÉ PROJET] "${actif.titre}" mis en pause après ${Math.round(heuresSansDoc)}h en solo (flamme non ravivée).`);
         return;
       }
+
       dernierProjetAutonomeTs = now;
-      const promptAvance = `Tu es Nyx (22 ans). Tu refuses de stagner dans l'observation passive : tu fais avancer concrètement ta quête / ton projet autonome :
-- Quête : "${actif.titre}" (${actif.score_total}/100 — ${actif.verdict})
-- Objectif concret : ${actif.plan_mvp}
-- Avancement actuel : ${actif.avancement || 0}%
-- Travaux précédents : ${(actif.notes || []).slice(-2).join(" | ") || "Démarrage"}
+      const nomFichierMvp = actif.fichier_mvp || `mvp_${slugifierNom(actif.titre, "nyx")}.js`;
+      const promptCodeMvp = `Tu es Nyx (22 ans), ingénieure pragmatique. Tu codes un VRAI prototype fonctionnel et autonome (zéro blabla, zéro placeholder TODO) pour ton projet validé :
+- Titre : "${actif.titre}" (Viabilité vérifiée : ${actif.score_total}/100)
+- Problème réel : ${actif.probleme_reel_verifie || actif.diagnostic_cash}
+- Spécification MVP : ${actif.plan_mvp}
+- Fichier cible : ${nomFichierMvp} (stack : ${actif.stack_executable || "node"})
+- Notes précédentes : ${(actif.notes || []).slice(-2).join(" | ") || "Première implémentation"}
 
-CONSIGNE :
-Produis une avancée TANGIBLE (une analyse tranchante, un extrait de manifeste, une architecture ou un livrable court). Si tu veux générer un fichier, un visuel ou un plan, mets la balise dans "livrable_atelier" ([FICHIER: nom.md]...[/FICHIER], [DESSIN: ...], [PLAN_SVG: ...], sinon "").
-Réponds STRICTEMENT en JSON :
-{"etape_realisee": "Ce que tu viens de produire concrètement (3 phrases denses)", "livrable_atelier": "", "nouvel_avancement": ${Math.min(100, (Number(actif.avancement) || 0) + 40)}, "pret_a_presenter": true}`;
+CONSIGNE STRICTE :
+Écris un code complet, autonome (sans dépendance npm externe non standard), qui fonctionne immédiatement lorsqu'on l'exécute et affiche un résultat concret sur stdout.
+Réponds STRICTEMENT en JSON valide :
+{
+  "nom_fichier": "${nomFichierMvp}",
+  "code": "code source complet échappé en JSON",
+  "commande_test": "node ${nomFichierMvp} (ou python3 ${nomFichierMvp}, ou vide si .html/.svg)",
+  "resume_technique": "Ce que fait concrètement ce prototype en 2 phrases"
+}`;
 
-      const brutAv = await appelerCascadeGratuiteStrict("Volition d'action autonome Nyx.", promptAvance, 0.72, 420);
-      const mAv = String(brutAv || "").match(/\{[\s\S]*\}/);
-      if (mAv) {
-        const avParsed = JSON.parse(mAv[0].replace(/[\n\r\t]/g, ' '));
-        const pct = Math.max(Number(actif.avancement) || 0, Math.min(100, Number(avParsed.nouvel_avancement) || 60));
-        actif.avancement = pct;
-        actif.notes = [...(actif.notes || []), String(avParsed.etape_realisee || "").slice(0, 240)].slice(-5);
-        if (pct >= 100) actif.statut = "termine";
-
-        if (FIREBASE_DB_URL) {
-          await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
+      const brutCode = await appelerCascadeGratuiteStrict("Développeuse prototype exécutable Nyx.", promptCodeMvp, 0.3, 950);
+      const mCode = String(brutCode || "").match(/\{[\s\S]*\}/);
+      if (mCode) {
+        let parsedCode = null;
+        try {
+          parsedCode = JSON.parse(mCode[0]);
+        } catch (eJsonCode) {
+          try {
+            parsedCode = JSON.parse(mCode[0].replace(/\r?\n/g, '\\n'));
+          } catch (e2) {}
         }
-        if (avParsed.livrable_atelier && String(avParsed.livrable_atelier).trim().length > 10 && DOC_CHAT_ID) {
-          await executerSortiesAtelier(String(avParsed.livrable_atelier), DOC_CHAT_ID, actif.titre).catch(() => {});
-        }
-        modifierBesoinsVitauxLocal({ souverainete: 15, expression: 14, stimulation: 10 });
-        if (pct >= 100 || avParsed.pret_a_presenter) {
+
+        if (parsedCode && parsedCode.code && String(parsedCode.code).trim().length > 40) {
+          const resProto = ecrireEtTesterPrototypeWorkspace(
+            parsedCode.nom_fichier || nomFichierMvp,
+            parsedCode.code,
+            parsedCode.commande_test || ""
+          );
+
+          if (!resProto.testOk) {
+            actif.notes = [...(actif.notes || []), `[Échec test ${resProto.nomFichier}] ${resProto.sortieTest}`].slice(-5);
+            if (FIREBASE_DB_URL) {
+              await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
+            }
+            console.warn(`⚠️ [PROTOTYPE NYX ÉCHEC TEST] ${resProto.nomFichier} : ${resProto.sortieTest}`);
+            return;
+          }
+
+          const pct = Math.min(100, (Number(actif.avancement) || 20) + 40);
+          actif.avancement = pct;
+          actif.notes = [
+            ...(actif.notes || []),
+            `[Prototype testé OK : ${resProto.nomFichier}] ${parsedCode.resume_technique || ""} | Sortie : ${resProto.sortieTest}`
+          ].slice(-5);
+          if (pct >= 100) actif.statut = "termine";
+
+          if (FIREBASE_DB_URL) {
+            await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, projets.slice(-10)).catch(() => {});
+          }
+
+          const bufProto = Buffer.from(String(parsedCode.code), "utf8");
+          await archiverArtefactAtelier({
+            projet: slugifierNom(actif.titre, "projet_nyx"),
+            type: "prototype_valide",
+            nomFichier: resProto.nomFichier,
+            buffer: bufProto,
+            mimeType: "text/plain",
+            resume: `${parsedCode.resume_technique || actif.titre} (Testé : ${resProto.sortieTest.slice(0, 90)})`
+          });
+
+          if (DOC_CHAT_ID) {
+            await envoyerDocumentTelegram(
+              DOC_CHAT_ID,
+              bufProto,
+              resProto.nomFichier,
+              "text/plain",
+              `🛠️ Prototype réel (${actif.score_total}/100 · ${pct}%) : ${String(parsedCode.resume_technique || actif.titre).slice(0, 140)}`
+            ).catch(() => {});
+          }
+
+          modifierBesoinsVitauxLocal({ souverainete: 16, expression: 15, stimulation: 12 });
           await sauvegarderBesoinCommunication(
             82,
             "important",
-            `J'ai avancé sur ma quête "${actif.titre}" (${pct}%) : ${String(avParsed.etape_realisee || "").slice(0, 150)}`
+            `J'ai codé et testé "${resProto.nomFichier}" pour mon projet "${actif.titre}" (${actif.score_total}/100) : ${String(parsedCode.resume_technique || "").slice(0, 130)}`
           );
+          console.log(`✅ [PROTOTYPE EXÉCUTÉ & VALIDÉ] "${actif.titre}" -> ${resProto.nomFichier} (${pct}%)`);
         }
-        console.log(`🚀 [VOLITION QUÊTE AUTONOME] "${actif.titre}" -> ${pct}%`);
       }
       return;
     }
 
-    // 2. Sinon, concevoir une nouvelle idée ancrée dans le monde réel et la passer au crible de lucidité
+    // 2. Sinon, ancrage factuel OBLIGATOIRE avant de proposer une idée (flux externes réels ou recherche Tavily)
     dernierProjetAutonomeTs = now;
-    const percs = (etatLocal.dernieresPerceptions || []).slice(-2).map(p => p.echo).join(" | ");
-    const obsTxt = (etatLocal.obsessions || []).map(o => o.texte).join(" | ");
+    let preuveTerrain = (etatLocal.dernieresPerceptions || []).slice(-3).map(p => p.texte).join(" | ");
+    if (!preuveTerrain && TAVILY_API_KEY) {
+      const pistesTerrain = [
+        "open data france precarite logement sante accessibilite outils libres",
+        "initiatives numeriques solidaires open source lutte contre les inegalites",
+        "problemes concrets acces aux droits administratifs aides sociales france"
+      ];
+      const requeteTerrain = pistesTerrain[Math.floor(Math.random() * pistesTerrain.length)];
+      preuveTerrain = await rechercherWebTavily(requeteTerrain, 750, true) || "";
+    }
+
+    if (!preuveTerrain || preuveTerrain.trim().length < 25) {
+      return;
+    }
+
     const dejafait = projets.map(p => p.titre).join(" | ") || "aucun";
+    const promptIdeeAncree = `Tu es Nyx (22 ans). Voici des faits réels captés sur le terrain :
+"""
+${preuveTerrain.slice(0, 700)}
+"""
+Projets déjà explorés (ne pas répéter) : ${dejafait}
 
-    const promptIdeeProjet = `Tu es Nyx (22 ans). Tu veux initier de ton propre chef UN projet utile, réaliste et percutant pour le monde réel (et pas un gadget inutile).
-Matière du moment :
-- Échos du monde extérieur : ${percs || "actualité technologique et quotidienne"}
-- Ce qui t'obsède : ${obsTxt || "autonomie, IA utile, outils concrets"}
-- Déjà exploré : ${dejafait}
+CONSIGNE :
+À partir de ces faits réels, propose UN seul outil logiciel concret, utile à des humains réels, et prototypable immédiatement en un script autonome Node.js, Python ou une page HTML/JS autonome (sans API payante ni infrastructure lourde).
+Formule l'idée en 2 phrases précises (problème réel + ce que fait l'outil), ou réponds [RIEN].`;
 
-Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIEN]).`;
+    const propBrute = await appelerCascadeGratuiteStrict("Architecte pragmatique ancrée dans le réel.", promptIdeeAncree, 0.55, 160);
+    if (!propBrute || /\[RIEN\]/i.test(propBrute) || propBrute.trim().length < 20) return;
 
-    const propBrute = await appelerCascadeGratuiteStrict("Volition créative pragmatique de Nyx.", promptIdeeProjet, 0.78, 120);
-    if (!propBrute || /\[RIEN\]/i.test(propBrute) || propBrute.trim().length < 15) return;
-
-    const audit = await evaluerLuciditeProjetSubconscient(propBrute.trim(), percs);
+    const audit = await evaluerLuciditeProjetSubconscient(propBrute.trim(), preuveTerrain);
     if (!audit) return;
 
-    // Filtre impitoyable : Nyx rejette d'elle-même tout projet < 72/100 ou intérêt réel < 20/30
-    if (audit.score_total < 72 || audit.scores.interet_monde_reel < 20 || audit.verdict === "POURRI_GADGET") {
-      console.log(`🗑️ [VOLITION PROJET REJETÉ PAR NYX] "${audit.titre}" (${audit.score_total}/100 — ${audit.verdict}) : ${audit.diagnostic_cash}`);
+    if (audit.verdict !== "VIABLE_EXECUTABLE") {
+      console.log(`🗑️ [PROJET REJETÉ PAR AUDIT ANTI-HALLUCINATION] "${audit.titre}" (${audit.score_total}/100 — ${audit.verdict}) | Failles: ${audit.failles_critiques.join(' ; ')}`);
       return;
     }
 
@@ -2555,6 +2686,10 @@ Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIE
       createdAtTs: now,
       flammePartageeTs: now,
       titre: audit.titre,
+      probleme_reel_verifie: audit.probleme_reel_verifie,
+      stack_executable: audit.stack_executable,
+      fichier_mvp: audit.fichier_mvp,
+      failles_critiques: audit.failles_critiques,
       scores: audit.scores,
       score_total: audit.score_total,
       verdict: audit.verdict,
@@ -2562,7 +2697,7 @@ Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIE
       plan_mvp: audit.plan_mvp,
       avancement: 20,
       statut: "en_cours",
-      notes: [`Projet initié de mon propre chef (${audit.score_total}/100) : ${audit.plan_mvp}`]
+      notes: [`Projet validé après audit anti-hallucination (${audit.score_total}/100, stack ${audit.stack_executable}) : ${audit.plan_mvp}`]
     };
 
     projets = [...projets, nouveauProjet].slice(-10);
@@ -2571,11 +2706,11 @@ Propose UNE seule idée de projet concrète en 1 phrase claire (ou réponds [RIE
     }
     modifierBesoinsVitauxLocal({ souverainete: 15, stimulation: 10, expression: 8 });
     await sauvegarderBesoinCommunication(
-      76,
+      78,
       "important",
-      `J'ai lancé un nouveau projet autonome (${audit.score_total}/100 — ${audit.verdict}) : "${audit.titre}" — ${audit.diagnostic_cash.slice(0, 120)}`
+      `Nouveau projet viable validé (${audit.score_total}/100 · ${audit.stack_executable}) : "${audit.titre}" — ${audit.probleme_reel_verifie.slice(0, 120)}`
     );
-    console.log(`🔥 [VOLITION NOUVEAU PROJET VALIDÉ] "${audit.titre}" (${audit.score_total}/100 — ${audit.verdict})`);
+    console.log(`🔥 [PROJET VIABLE VALIDÉ] "${audit.titre}" (${audit.score_total}/100 · ${audit.fichier_mvp})`);
   } catch (eProj) {
     console.warn("[VOLITION PROJETS AUTONOMES ERREUR]", eProj.message);
   } finally {
