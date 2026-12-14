@@ -1,6 +1,3 @@
-// ==========================================
-// 3. CONNECTEURS LLM, TENSION SHIELD V2 & CASCADES (nyx_llm.js)
-// ==========================================
 const axios = require('axios');
 const {
   VENICE_API_KEY,
@@ -264,26 +261,26 @@ let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
 async function getModelesOpenRouterCandidats(modelCible) {
   const now = Date.now();
   const envOr = String(process.env.OPENROUTER_MODEL || "").trim();
-  const estIdValide = (id) => Boolean(id) && !/gemma|gpt-oss|guard|safeguard|stealth\/tinsel|scaledown/i.test(id);
+  const filtreExclus = /embed|vision|whisper|tts|audio|music|lyria|image|video|guard|safeguard|gemma|gpt-oss|stealth\/tinsel|scaledown|reasoning/i;
+  const estIdValide = (id) => Boolean(id) && !filtreExclus.test(id);
 
   if (cacheModelesOpenRouter.liste.length === 0 || (now - cacheModelesOpenRouter.ts) >= 60 * 60 * 1000) {
     try {
-      const res = await axios.get("https://openrouter.ai/api/v1/models", { timeout: 8000 });
+      const res = await axios.get("https://openrouter.ai/api/v1/models", { timeout: 6000 });
       const raw = Array.isArray(res.data?.data) ? res.data.data : [];
       const gratuits = raw
         .filter(m => {
           const id = String(m.id || "");
-          const promptPrice = Number(m.pricing?.prompt ?? 1);
-          const compPrice = Number(m.pricing?.completion ?? 1);
-          return (id.endsWith(":free") || (promptPrice === 0 && compPrice === 0)) && !/embed|vision|whisper|tts|guard|gemma|gpt-oss/i.test(id);
+          return id.endsWith(":free") && !filtreExclus.test(id);
         })
         .map(m => String(m.id || "").trim());
 
       const scoreOr = (id) => {
         let s = 0;
         if (/dolphin|hermes|uncensored|venice|mythomax|nous/i.test(id)) s += 100;
-        else if (/llama-3\.3-70b|mistral/i.test(id)) s += 50;
+        else if (/llama-3\.3-70b|mistral/i.test(id)) s += 60;
         if (/70b|32b|24b|27b/i.test(id)) s += 20;
+        if (/nemotron|glm/i.test(id)) s -= 30;
         return s;
       };
       gratuits.sort((a, b) => scoreOr(b) - scoreOr(a));
@@ -292,7 +289,7 @@ async function getModelesOpenRouterCandidats(modelCible) {
       const fusion = [...new Set([...base, ...gratuits, "openrouter/free"].filter(Boolean))];
       if (fusion.length > 0) {
         cacheModelesOpenRouter = { ts: now, liste: fusion };
-        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) actif(s) : ${fusion.slice(0, 4).join(', ')}`);
+        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) texte : ${fusion.slice(0, 4).join(', ')}`);
       }
     } catch (e) {
       console.warn("[OPENROUTER MODELS LIST KO]", e.message);
@@ -310,7 +307,7 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
   if (!OPENROUTER_API_KEY) throw new Error("Clé OPENROUTER_API_KEY absente.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
-  for (const m of (historiqueMessages || []).slice(-20)) {
+  for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte && m.texte.trim().length > 0) {
       messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte.trim() });
     }
@@ -320,7 +317,7 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
   const candidats = await getModelesOpenRouterCandidats(modelCible);
   let derniereErr = null;
 
-  for (const modele of candidats.slice(0, 4)) {
+  for (const modele of candidats.slice(0, 2)) {
     try {
       const res = await axios.post("https://openrouter.ai/api/v1/chat/completions", {
         model: modele,
@@ -336,23 +333,23 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
           'HTTP-Referer': 'https://alita-gsoe.onrender.com',
           'X-Title': 'Nyx Core'
         },
-        timeout: 15000
+        timeout: 6500
       });
       const contenu = res.data?.choices?.[0]?.message?.content || "";
       if (contenu.trim()) return contenu;
     } catch (err) {
       derniereErr = err;
       const st = err.response?.status;
-      if (st === 404 || st === 403 || st === 400) {
+      if (st === 404 || st === 403 || st === 402 || st === 400) {
         openRouterCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000;
-      } else if (st === 429 || st === 503) {
-        openRouterCooldowns[modele] = Date.now() + 65 * 1000;
+      } else if (st === 429 || st === 503 || err.code === 'ECONNABORTED') {
+        openRouterCooldowns[modele] = Date.now() + 3 * 60 * 1000;
       }
       console.warn(`[OPENROUTER] Modèle ${modele} indisponible (${st || err.message}), essai suivant...`);
     }
   }
 
-  throw derniereErr || new Error("Tous les modèles OpenRouter ont échoué.");
+  throw derniereErr || new Error("Relais OpenRouter saturé.");
 }
 
 async function appelerMistral(systemInstruction, historiqueMessages, promptActuel, temperature = 0.25, maxTokens = 850) {
@@ -466,7 +463,9 @@ async function getModelesGroqActifs() {
   } catch (e) {
     console.warn("[GROQ MODELS LIST KO]", e.message);
   }
-  return [MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"].filter(Boolean);
+  return [MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    .filter(Boolean)
+    .filter(m => (groqModelesCooldowns[m] || 0) <= now);
 }
 
 async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500) {
@@ -479,9 +478,10 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
   messages.push({ role: "user", content: promptActuel });
 
   const modelesGroq = await getModelesGroqActifs();
+  if (modelesGroq.length === 0) throw new Error("Tous les modèles Groq sont en quarantaine.");
   let derniereErr = null;
 
-  for (const modele of modelesGroq.slice(0, 5)) {
+  for (const modele of modelesGroq.slice(0, 2)) {
     try {
       const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
         model: modele,
@@ -490,7 +490,7 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
         max_tokens: maxTokens
       }, {
         headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 22000
+        timeout: 7500
       });
       const txt = res.data?.choices?.[0]?.message?.content || "";
       if (txt.trim()) return txt;
