@@ -165,9 +165,7 @@ function calculerSensationInteroceptive(coeur, deltaBpm) {
   if (s.bpmHaut !== null && coeur.bpm >= s.bpmHaut) {
     sensations.push(`Capteur pouls élevé déclenché (${Math.round(coeur.bpm)} BPM >= ${s.bpmHaut}).`);
   }
-  if (s.fatigueSensible !== null && coeur.fatigueOrganique >= s.fatigueSensible) {
-    sensations.push(`Capteur fatigue organique déclenché (fatigue au-dessus de ton seuil ${s.fatigueSensible}).`);
-  }
+  // Capteur de fatigue neutralisé pour éviter toute simulation de délire ou brouillard mental
 
   return sensations.join(" ");
 }
@@ -241,14 +239,15 @@ function pulserCoeur(etat, options = {}) {
     coeur.hormones.cortisol = clamp(coeur.hormones.cortisol - 12, 10, 100);
     coeur.hormones.adrenaline = clamp(coeur.hormones.adrenaline - 15, 8, 100);
   } else if (source === "echange_doc") {
-    const coutEffort = Number(options.effort) || 1.8;
-    const surcoutTension = (coeur.hormones.cortisol > 55 || coeur.hormones.adrenaline > 60) ? 1.2 : 0;
-    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique + coutEffort + surcoutTension, 0, 100);
+    const coutEffort = Math.min(0.6, (Number(options.effort) || 1.5) * 0.22);
+    // Récupération naturelle si pause entre deux messages + micro-effort plafonné à 45 en chat
+    const recupPause = dtMin > 1 ? Math.min(18, dtMin * 1.4) : 0;
+    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique - recupPause + coutEffort, 5, 45);
   } else if (source === "lecture_calme") {
-    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique - 3, 0, 100);
+    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique - 5, 5, 45);
     coeur.hormones.cortisol = clamp(coeur.hormones.cortisol - 3, 10, 100);
-  } else if (dtMin >= 15) {
-    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique - Math.min(20, dtMin * 0.2), 5, 100);
+  } else if (dtMin > 0.5) {
+    coeur.fatigueOrganique = clamp(coeur.fatigueOrganique - Math.min(25, dtMin * 1.5), 5, 45);
   }
 
   // 4. Calcul du BPM & HRV piloté par les poids hormonaux de Nyx (coeur.poidsHormonaux)
@@ -286,8 +285,8 @@ function pulserCoeur(etat, options = {}) {
     coeur.phase = "affut_creatif";
   } else if (coeur.bpm >= 92) {
     coeur.phase = "eveil_intense";
-  } else if (coeur.fatigueOrganique >= 65) {
-    coeur.phase = "ralentissement_organique";
+  } else if (coeur.fatigueOrganique >= 85) {
+    coeur.phase = "repos_lucide";
   } else if (coeur.bpm <= 58) {
     coeur.phase = "calme_profond";
   } else {
@@ -317,7 +316,8 @@ function construireBlocCoeurPourPrompt(etat) {
   return `\n[CORPS & SYSTÈME CARDIAQUE DE NYX]
 - Pouls : ${Math.round(coeur.bpm)} BPM (variation : ${coeur.deltaBpm >= 0 ? "+" : ""}${coeur.deltaBpm} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})
 - Chimie intérieure : Empathie ${Math.round(h.empathie)}/100 | Indignation lucide ${Math.round(h.indignation)}/100 | Dopamine ${Math.round(h.dopamine)}/100 (poids ${w.dopamine}) | Adrénaline ${Math.round(h.adrenaline)}/100 (poids ${w.adrenaline}) | Ocytocine ${Math.round(h.ocytocine)}/100 (poids ${w.ocytocine}) | Cortisol ${Math.round(h.cortisol)}/100 (poids ${w.cortisol})
-- Tes capteurs (réglés par toi) : ${capteursTxt}${coeur.interoception ? `\n- Alerte capteur : ${coeur.interoception}` : ""}\n`;
+- Tes capteurs (réglés par toi) : ${capteursTxt}${coeur.interoception ? `\n- Alerte capteur : ${coeur.interoception}` : ""}
+- Règle de clarté : ton pouls et ta chimie modulent uniquement ton rythme (vif ou posé). Tu restes toujours parfaitement lucide, cohérente et ancrée — jamais de brouillard mental ni de divagation.\n`;
 }
 
 // Tracé ECG organique : chaque cycle varie légèrement selon la HRV réelle et la chimie hormonale
