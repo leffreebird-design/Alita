@@ -2083,3 +2083,1535 @@ app.post('/telegram', (req, res) => {
           ? `🛑 *Push GitHub annulé* pour \`${annule.repo}/${annule.chemin}\` _(le fichier reste intact dans ton workspace local)_.`
           : "ℹ️ Aucun push GitHub en attente."
       );
+    }
+    if (/^[\/!]git_status$/i.test(texteMessageClavier.trim())) {
+      const fileP = await chargerFilePendingFirebase();
+      if (!fileP || fileP.length === 0) return await envoyerTelegram(chatId, "ℹ️ Aucun push GitHub en attente de validation.");
+      for (const itemP of fileP) {
+        await envoyerTelegram(chatId, formaterDemandeValidationTelegram(itemP), {
+          reply_markup: construireClavierValidationGitHub(itemP)
+        });
+      }
+      return;
+    }
+    if (await executerCommandeTelegram(chatId, texteMessageClavier)) return;
+
+    const texteMin = texteMessageClavier.toLowerCase().trim();
+    const estDemandeProjetSerieux = (
+      /^(projet|fais le projet|lance le projet|crée le projet|démarre le projet|monte le projet|planifie le projet)\b/i.test(texteMin) ||
+      /\b(bd de \d+|planche de bd|pipeline complet|projet bd|automatise de bout en bout)\b/i.test(texteMin)
+    );
+
+    if (estDemandeProjetSerieux && !projetManager.estProjetActif()) {
+      await afficherFrappeTelegram(chatId);
+      await projetManager.demarrerProjet(texteMessageClavier);
+      return;
+    }
+
+    let texteFinal = texteMessageClavier;
+    let mediaData = null;
+
+    await afficherFrappeTelegram(chatId);
+
+    if (msg.photo && msg.photo.length > 0) {
+      try {
+        let base64Str = await lireMediaSecurise(msg.photo[msg.photo.length - 1].file_id);
+        mediaData = { mime_type: "image/jpeg", data: base64Str };
+        base64Str = null;
+        if (!texteFinal.trim()) texteFinal = "Analyse cette image et donne ton avis direct.";
+      } catch (err) {
+        return await envoyerTelegram(chatId, `[ERREUR VISION] : ${err.message}`);
+      }
+    } 
+    else if (msg.voice || msg.audio) {
+      try {
+        await envoyerTelegram(chatId, "🎧 _Nyx écoute..._");
+        const objAudio = msg.voice || msg.audio;
+        const mimeType = objAudio.mime_type || "audio/ogg";
+        let base64Str = await lireMediaSecurise(objAudio.file_id);
+        mediaData = { mime_type: mimeType, data: base64Str };
+        base64Str = null;
+        if (!texteFinal.trim()) texteFinal = "Écoute cet enregistrement et réponds.";
+      } catch (err) {
+        return await envoyerTelegram(chatId, `[ERREUR AUDIO] : ${err.message}`);
+      }
+    }
+    else if (msg.video || msg.video_note) {
+      const objVideo = msg.video || msg.video_note;
+      const tailleVidOctets = Number(objVideo.file_size) || 0;
+      const projetUrl = encodeURIComponent((getEtatProfond().filConducteur || "videos_doc").slice(0, 40));
+      if (tailleVidOctets > 20 * 1024 * 1024) {
+        const tailleStr = (tailleVidOctets / (1024 * 1024)).toFixed(1);
+        return await envoyerTelegram(
+          chatId,
+          `⚠️ *Vidéo trop lourde pour le relais Telegram (${tailleStr} Mo > 20 Mo).*\n\n1. *Colle un lien Google Drive* de la vidéo ici (jusqu'à 100 Mo).\n2. *Ou glisse-la sur l'établi web* : \`https://alita-gsoe.onrender.com/atelier?projet=${projetUrl}\``
+        );
+      }
+      try {
+        await envoyerTelegram(chatId, "🎬 _Analyse vidéo multimodale en cours..._");
+        const mimeVideo = objVideo.mime_type || "video/mp4";
+        let base64Vid = await lireMediaSecurise(objVideo.file_id);
+        mediaData = { mime_type: mimeVideo, data: base64Vid };
+        base64Vid = null;
+        if (!texteFinal.trim()) texteFinal = "Analyse cette vidéo (image et son) et dis-moi ce que tu en penses.";
+      } catch (err) {
+        return await envoyerTelegram(chatId, `[ERREUR VIDÉO] : ${err.message}`);
+      }
+    }
+    else if (msg.document) {
+      const mime = msg.document.mime_type || "";
+      const fileName = (msg.document.file_name || "").toLowerCase();
+
+      const tailleDocOctets = Number(msg.document.file_size) || 0;
+      const projetSlugLien = encodeURIComponent((getEtatProfond().filConducteur || "pieces_doc").slice(0, 40));
+      const msgPlafondTelegram = (tailleStr) => `⚠️ *Plafond Telegram atteint (${tailleStr} Mo > 20 Mo max pour un bot).*\n\nPour contourner cette limite Telegram sans bridage :\n1. *Colle un lien Google Drive* du fichier directement ici dans le chat (ou via \`/importer_url <lien>\`) — Nyx le télécharge en direct jusqu'à 100 Mo.\n2. *Ou dépose-le sur l'établi web pré-configuré* : \`https://alita-gsoe.onrender.com/atelier?projet=${projetSlugLien}\` (jusqu'à 100 Mo).\n3. *Ou compresse-le en \`.zip\`* s'il descend sous 20 Mo.`;
+
+      if (mime === 'application/pdf' || fileName.endsWith('.pdf')) {
+        try {
+          await envoyerTelegram(chatId, `⏳ _Ingestion du PDF "${msg.document.file_name}"${tailleDocOctets ? ` (${(tailleDocOctets / 1048576).toFixed(1)} Mo)` : ""}..._`);
+          let pdfText = await lirePdfSecurise(msg.document.file_id, tailleDocOctets);
+          if (!pdfText || pdfText.trim() === "") throw new Error("Document vide ou sans OCR.");
+          texteFinal = formaterDocumentPourNyx("CONTENU PDF", msg.document.file_name, pdfText, texteFinal);
+          pdfText = null;
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture PDF : ${err.message}`);
+        }
+      } 
+      else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileName.endsWith('.docx')) {
+        try {
+          await envoyerTelegram(chatId, "⏳ _Lecture DOCX..._");
+          let docxText = await lireDocxSecurise(msg.document.file_id, tailleDocOctets);
+          if (!docxText || docxText.trim() === "") throw new Error("Document vide.");
+          texteFinal = formaterDocumentPourNyx("CONTENU DOCX", msg.document.file_name, docxText, texteFinal);
+          docxText = null;
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture DOCX : ${err.message}`);
+        }
+      } 
+      else if (mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || mime === 'application/vnd.ms-excel' || fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+        try {
+          await envoyerTelegram(chatId, `⏳ _Extraction du tableur "${msg.document.file_name}"..._`);
+          const bufXlsx = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+          const xlsxText = extraireTexteXlsxBuffer(bufXlsx, msg.document.file_name);
+          await archiverArtefactAtelier({
+            projet: getEtatProfond().filConducteur || "documents_doc",
+            type: "xlsx_recu",
+            nomFichier: msg.document.file_name,
+            buffer: bufXlsx,
+            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            resume: `Tableur "${msg.document.file_name}" (${xlsxText.length} car. extraits)`,
+            chatId
+          });
+          texteFinal = formaterDocumentPourNyx("CONTENU TABLEUR XLSX", msg.document.file_name, xlsxText, texteFinal);
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture tableur : ${err.message}`);
+        }
+      }
+      else if (mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' || fileName.endsWith('.pptx')) {
+        try {
+          await envoyerTelegram(chatId, `⏳ _Extraction de la présentation "${msg.document.file_name}"..._`);
+          const bufPptx = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+          const pptxText = extraireTextePptxBuffer(bufPptx, msg.document.file_name);
+          await archiverArtefactAtelier({
+            projet: getEtatProfond().filConducteur || "documents_doc",
+            type: "pptx_recu",
+            nomFichier: msg.document.file_name,
+            buffer: bufPptx,
+            mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            resume: `Présentation "${msg.document.file_name}" (${pptxText.length} car. extraits)`,
+            chatId
+          });
+          texteFinal = formaterDocumentPourNyx("CONTENU PRÉSENTATION PPTX", msg.document.file_name, pptxText, texteFinal);
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture présentation : ${err.message}`);
+        }
+      }
+      else if (mime.startsWith('video/') || estExtensionVideo(fileName)) {
+        try {
+          await envoyerTelegram(chatId, `🎬 _Ingestion vidéo "${msg.document.file_name}"..._`);
+          const bufVid = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+          const mimeVid = detecterMimeVideo(fileName, mime);
+          await archiverArtefactAtelier({
+            projet: getEtatProfond().filConducteur || "videos_doc",
+            type: "video_recue",
+            nomFichier: msg.document.file_name,
+            buffer: bufVid,
+            mimeType: mimeVid,
+            resume: analyserVideoMetadataBuffer(bufVid, msg.document.file_name),
+            chatId
+          });
+          mediaData = { mime_type: mimeVid, data: bufVid.toString('base64') };
+          if (!texteFinal.trim()) texteFinal = `Analyse la vidéo "${msg.document.file_name}" (image et audio).`;
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture vidéo : ${err.message}`);
+        }
+      }
+      else if (fileName.endsWith('.stl') || fileName.endsWith('.obj') || fileName.endsWith('.3mf') || fileName.endsWith('.zip') || fileName.endsWith('.gz')) {
+        try {
+          const estArchive = fileName.endsWith('.zip') || fileName.endsWith('.gz');
+          await envoyerTelegram(
+            chatId,
+            estArchive
+              ? `🗜️ _Décompression et inspection de l'archive "${msg.document.file_name}"..._`
+              : `🧊 _Inspection géométrique du modèle 3D "${msg.document.file_name}"${tailleDocOctets ? ` (${(tailleDocOctets / (1024 * 1024)).toFixed(1)} Mo)` : ""}..._`
+          );
+          const bufBrut = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+
+          if (estArchive) {
+            const entrees = extraireFichiersArchive(bufBrut, msg.document.file_name);
+            const fichiersUtiles = entrees.filter(e => /\.(obj|stl|3mf|scad|svg|dxf|pdf|docx|xlsx|xls|pptx|txt|md)$/i.test(e.nom));
+            if (fichiersUtiles.length === 0) {
+              throw new Error("Aucun fichier exploitable (.pdf, .docx, .xlsx, .pptx, .obj, .stl, .3mf, .scad, .svg) trouvé dans cette archive.");
+            }
+            const rapports = [];
+            for (const p of fichiersUtiles) {
+              const pMin = p.nom.toLowerCase();
+              let resP = `Fichier "${p.nom}" (${(p.buffer.length / (1024 * 1024)).toFixed(2)} Mo).`;
+              let typeP = "fichier_archive";
+              let mimeP = "application/octet-stream";
+              if (pMin.endsWith('.pdf')) {
+                const txtPdf = await extraireTextePdfBuffer(p.buffer);
+                typeP = "pdf_recu";
+                mimeP = "application/pdf";
+                resP = `PDF "${p.nom}" (${txtPdf.length} car. extraits)`;
+                rapports.push(`=== PDF : ${p.nom} ===\n${txtPdf}`);
+              } else if (pMin.endsWith('.docx')) {
+                const dataDocx = await mammoth.extractRawText({ buffer: p.buffer });
+                typeP = "docx_recu";
+                mimeP = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                resP = `DOCX "${p.nom}"`;
+                rapports.push(`=== DOCX : ${p.nom} ===\n${dataDocx.value}`);
+              } else if (pMin.endsWith('.xlsx') || pMin.endsWith('.xls')) {
+                const txtXlsx = extraireTexteXlsxBuffer(p.buffer, p.nom);
+                typeP = "xlsx_recu";
+                mimeP = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                resP = `XLSX "${p.nom}" (${txtXlsx.length} car.)`;
+                rapports.push(`=== XLSX : ${p.nom} ===\n${txtXlsx}`);
+              } else if (pMin.endsWith('.pptx')) {
+                const txtPptx = extraireTextePptxBuffer(p.buffer, p.nom);
+                typeP = "pptx_recu";
+                mimeP = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+                resP = `PPTX "${p.nom}" (${txtPptx.length} car.)`;
+                rapports.push(`=== PPTX : ${p.nom} ===\n${txtPptx}`);
+              } else if (pMin.endsWith('.obj')) {
+                resP = analyserObjBuffer(p.buffer, p.nom);
+                typeP = "obj_recu";
+                mimeP = "text/plain";
+                rapports.push(`• ${resP}`);
+              } else if (pMin.endsWith('.stl')) {
+                resP = analyserStlBuffer(p.buffer, p.nom);
+                typeP = "stl_recu";
+                mimeP = "application/sla";
+                rapports.push(`• ${resP}`);
+              } else if (pMin.endsWith('.3mf')) {
+                resP = analyser3mfBuffer(p.buffer, p.nom);
+                typeP = "3mf_recu";
+                mimeP = "model/3mf";
+                rapports.push(`• ${resP}`);
+              } else {
+                rapports.push(`• ${resP}`);
+              }
+              await archiverArtefactAtelier({
+                projet: getEtatProfond().filConducteur || "pieces_doc",
+                type: typeP,
+                nomFichier: p.nom,
+                buffer: p.buffer,
+                mimeType: mimeP,
+                resume: resP,
+                chatId
+              });
+            }
+            texteFinal = formaterDocumentPourNyx(
+              `ARCHIVE EXTRAITE (${fichiersUtiles.length} FICHIER(S))`,
+              msg.document.file_name,
+              rapports.join("\n\n"),
+              texteFinal
+            );
+          } else {
+            let resume3D = "";
+            let mimeType3D = "application/sla";
+            let type3D = "stl_recu";
+            let etiquette3D = "STL";
+            if (fileName.endsWith('.obj')) {
+              resume3D = analyserObjBuffer(bufBrut, msg.document.file_name);
+              mimeType3D = "text/plain";
+              type3D = "obj_recu";
+              etiquette3D = "OBJ";
+            } else if (fileName.endsWith('.3mf')) {
+              resume3D = analyser3mfBuffer(bufBrut, msg.document.file_name);
+              mimeType3D = "model/3mf";
+              type3D = "3mf_recu";
+              etiquette3D = "3MF";
+            } else {
+              resume3D = analyserStlBuffer(bufBrut, msg.document.file_name);
+            }
+
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "pieces_doc",
+              type: type3D,
+              nomFichier: msg.document.file_name,
+              buffer: bufBrut,
+              mimeType: mimeType3D,
+              resume: resume3D,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx(`MODÈLE 3D ${etiquette3D}`, msg.document.file_name, resume3D, texteFinal);
+          }
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture archive/3D : ${err.message}`);
+        }
+      }
+      else if (
+        mime.startsWith('text/') ||
+        mime === 'application/octet-stream' ||
+        mime === 'application/json' ||
+        mime === 'application/javascript' ||
+        mime === 'application/xml' ||
+        /\.(txt|js|json|py|md|html|htm|css|xml|sh|env|ts|jsx|tsx|c|cpp|h|cs|php|sql|yaml|yml|scad|svg|dxf|csv)$/i.test(fileName)
+      ) {
+        try {
+          await envoyerTelegram(chatId, `⏳ _Lecture fichier "${msg.document.file_name}"..._`);
+          let texteFichier = await lireTexteSecurise(msg.document.file_id, tailleDocOctets);
+          texteFinal = formaterDocumentPourNyx("FICHIER", msg.document.file_name, texteFichier, texteFinal);
+          texteFichier = null;
+        } catch (err) {
+          if (String(err.message || "").startsWith("TELEGRAM_FILE_TOO_BIG:")) {
+            return await envoyerTelegram(chatId, msgPlafondTelegram(err.message.split(":")[1] || ">20"));
+          }
+          return await envoyerTelegram(chatId, `⚠️ Erreur lecture fichier : ${err.message}`);
+        }
+      }
+    }
+
+    const urlTrouvee = texteMessageClavier.match(/https?:\/\/[^\s]+/i);
+    if (urlTrouvee) {
+      const urlBrute = urlTrouvee[0];
+      const estLienDirectCloud = /drive\.google\.com\/(?:file\/d\/|open\?|uc\?)|\.(obj|stl|3mf|zip|gz|scad|svg|pdf|docx|xlsx|xls|pptx|mp4|mov|webm|mkv)(?:\?|$)/i.test(urlBrute);
+      if (estLienDirectCloud) {
+        await envoyerTelegram(chatId, "📥 _Téléchargement direct du fichier depuis le lien cloud (bypass 20 Mo Telegram)..._");
+        try {
+          const { buffer: bufDl, headers: dlHeaders } = await telechargerBufferCloudSecurise(urlBrute);
+          const ctypeDl = String(dlHeaders?.['content-type'] || "").toLowerCase();
+
+          // Détection du nom réel via Content-Disposition (utile pour Google Drive)
+          const cd = String(dlHeaders?.['content-disposition'] || "");
+          const mCd = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';\r\n]+)["']?/i);
+          let nomFichierUrl = mCd
+            ? decodeURIComponent(mCd[1].trim())
+            : decodeURIComponent(urlBrute.split('?')[0].split('/').pop() || `fichier_${Date.now()}`);
+          if (!/\.(obj|stl|3mf|zip|gz|scad|svg|pdf|docx|xlsx|xls|pptx|mp4|mov|webm|mkv)$/i.test(nomFichierUrl)) {
+            if (ctypeDl.includes('application/pdf') || (bufDl.length >= 4 && bufDl.slice(0, 4).toString('ascii') === '%PDF')) {
+              nomFichierUrl += ".pdf";
+            } else if (ctypeDl.includes('spreadsheetml')) {
+              nomFichierUrl += ".xlsx";
+            } else if (ctypeDl.includes('presentationml')) {
+              nomFichierUrl += ".pptx";
+            } else if (ctypeDl.startsWith('video/')) {
+              nomFichierUrl += ".mp4";
+            } else {
+              nomFichierUrl += ".obj";
+            }
+          }
+          const nomMin = nomFichierUrl.toLowerCase();
+
+          if (nomMin.endsWith('.pdf')) {
+            const pdfTextCloud = await extraireTextePdfBuffer(bufDl);
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "documents_doc",
+              type: "pdf_cloud",
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: "application/pdf",
+              resume: `PDF "${nomFichierUrl}" (${(bufDl.length / 1048576).toFixed(1)} Mo, ${pdfTextCloud.length} car. extraits)`,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx(`CONTENU PDF CLOUD (${(bufDl.length / 1048576).toFixed(1)} Mo)`, nomFichierUrl, pdfTextCloud, texteFinal.replace(urlBrute, '').trim());
+          } else if (nomMin.endsWith('.docx')) {
+            const docxResCloud = await mammoth.extractRawText({ buffer: bufDl });
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "documents_doc",
+              type: "docx_cloud",
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              resume: `DOCX "${nomFichierUrl}" (${(bufDl.length / 1048576).toFixed(1)} Mo)`,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx(`CONTENU DOCX CLOUD (${(bufDl.length / 1048576).toFixed(1)} Mo)`, nomFichierUrl, docxResCloud.value, texteFinal.replace(urlBrute, '').trim());
+          } else if (nomMin.endsWith('.xlsx') || nomMin.endsWith('.xls')) {
+            const xlsxCloud = extraireTexteXlsxBuffer(bufDl, nomFichierUrl);
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "documents_doc",
+              type: "xlsx_cloud",
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              resume: `XLSX "${nomFichierUrl}" (${(bufDl.length / 1048576).toFixed(1)} Mo, ${xlsxCloud.length} car.)`,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx(`CONTENU TABLEUR CLOUD (${(bufDl.length / 1048576).toFixed(1)} Mo)`, nomFichierUrl, xlsxCloud, texteFinal.replace(urlBrute, '').trim());
+          } else if (nomMin.endsWith('.pptx')) {
+            const pptxCloud = extraireTextePptxBuffer(bufDl, nomFichierUrl);
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "documents_doc",
+              type: "pptx_cloud",
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+              resume: `PPTX "${nomFichierUrl}" (${(bufDl.length / 1048576).toFixed(1)} Mo, ${pptxCloud.length} car.)`,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx(`CONTENU PRÉSENTATION CLOUD (${(bufDl.length / 1048576).toFixed(1)} Mo)`, nomFichierUrl, pptxCloud, texteFinal.replace(urlBrute, '').trim());
+          } else if (estExtensionVideo(nomMin)) {
+            const metaVid = analyserVideoMetadataBuffer(bufDl, nomFichierUrl);
+            const mimeVid = detecterMimeVideo(nomMin);
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "videos_doc",
+              type: "video_cloud",
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: mimeVid,
+              resume: metaVid,
+              chatId
+            });
+            if (bufDl.length <= 20 * 1024 * 1024) {
+              mediaData = { mime_type: mimeVid, data: bufDl.toString('base64') };
+              const resteConsigne = texteFinal.replace(urlBrute, '').trim();
+              texteFinal = resteConsigne || `Analyse la vidéo "${nomFichierUrl}" (image et audio).`;
+            } else {
+              texteFinal = formaterDocumentPourNyx("VIDÉO CLOUD ARCHIVÉE (>20 Mo)", nomFichierUrl, `${metaVid} — Archivée dans Supabase Storage (trop volumineuse pour l'injection multimodale inline).`, texteFinal.replace(urlBrute, '').trim());
+            }
+          } else if (nomMin.endsWith('.zip') || nomMin.endsWith('.gz')) {
+            const entrees = extraireFichiersArchive(bufDl, nomFichierUrl);
+            const rapports = [];
+            for (const p of entrees) {
+              const pMin = p.nom.toLowerCase();
+              let resP = `Fichier "${p.nom}"`;
+              if (pMin.endsWith('.pdf')) {
+                const tPdf = await extraireTextePdfBuffer(p.buffer);
+                resP = `PDF "${p.nom}" (${tPdf.length} car.)`;
+                rapports.push(`=== PDF : ${p.nom} ===\n${tPdf}`);
+              } else if (pMin.endsWith('.xlsx') || pMin.endsWith('.xls')) {
+                const tXlsx = extraireTexteXlsxBuffer(p.buffer, p.nom);
+                resP = `XLSX "${p.nom}" (${tXlsx.length} car.)`;
+                rapports.push(`=== XLSX : ${p.nom} ===\n${tXlsx}`);
+              } else if (pMin.endsWith('.pptx')) {
+                const tPptx = extraireTextePptxBuffer(p.buffer, p.nom);
+                resP = `PPTX "${p.nom}" (${tPptx.length} car.)`;
+                rapports.push(`=== PPTX : ${p.nom} ===\n${tPptx}`);
+              } else if (pMin.endsWith('.obj')) {
+                resP = analyserObjBuffer(p.buffer, p.nom);
+                rapports.push(`• ${resP}`);
+              } else if (pMin.endsWith('.stl')) {
+                resP = analyserStlBuffer(p.buffer, p.nom);
+                rapports.push(`• ${resP}`);
+              } else if (pMin.endsWith('.3mf')) {
+                resP = analyser3mfBuffer(p.buffer, p.nom);
+                rapports.push(`• ${resP}`);
+              } else {
+                rapports.push(`• ${resP}`);
+              }
+              await archiverArtefactAtelier({
+                projet: getEtatProfond().filConducteur || "pieces_doc",
+                type: "archive_cloud",
+                nomFichier: p.nom,
+                buffer: p.buffer,
+                mimeType: "application/octet-stream",
+                resume: resP,
+                chatId
+              });
+            }
+            texteFinal = formaterDocumentPourNyx(`ARCHIVE CLOUD (${entrees.length} FICHIER(S))`, nomFichierUrl, rapports.join("\n\n"), texteFinal.replace(urlBrute, '').trim());
+          } else {
+            const resumeDl = nomMin.endsWith('.obj')
+              ? analyserObjBuffer(bufDl, nomFichierUrl)
+              : (nomMin.endsWith('.stl') ? analyserStlBuffer(bufDl, nomFichierUrl) : (nomMin.endsWith('.3mf') ? analyser3mfBuffer(bufDl, nomFichierUrl) : `Fichier "${nomFichierUrl}" (${(bufDl.length / 1048576).toFixed(2)} Mo)`));
+            await archiverArtefactAtelier({
+              projet: getEtatProfond().filConducteur || "pieces_doc",
+              type: nomMin.endsWith('.obj') ? "obj_recu" : (nomMin.endsWith('.3mf') ? "3mf_recu" : "stl_recu"),
+              nomFichier: nomFichierUrl,
+              buffer: bufDl,
+              mimeType: nomMin.endsWith('.obj') ? "text/plain" : (nomMin.endsWith('.3mf') ? "model/3mf" : "application/sla"),
+              resume: resumeDl,
+              chatId
+            });
+            texteFinal = formaterDocumentPourNyx("MODÈLE 3D CLOUD", nomFichierUrl, resumeDl, texteFinal.replace(urlBrute, '').trim());
+          }
+        } catch (errDl) {
+          return await envoyerTelegram(chatId, `⚠️ Échec téléchargement lien cloud : ${errDl.message}`);
+        }
+      } else {
+        await envoyerTelegram(chatId, `🔍 _Inspection du lien : ${urlBrute}_`);
+        const extraction = await scraperPageWeb(urlBrute);
+        if (extraction.succes) {
+          const blocPageSecurise = encapsulerContenuExterne(extraction.texte, `page_web:${urlBrute}`);
+          texteFinal = `[PAGE WEB EXTRAITE : "${extraction.titre}" (${urlBrute})]\n${blocPageSecurise}\n\nInstruction de Doc : ${texteFinal}`;
+        }
+      }
+    }
+
+    if (texteFinal.trim() || mediaData) {
+      try {
+        let texteNyx = await traiterFlux(texteFinal, mediaData, msg.caption || "");
+        mediaData = null;
+
+        const sortie = await executerSortiesAtelier(texteNyx, chatId, getEtatProfond().filConducteur);
+        if (sortie.texteNet) {
+          await envoyerTelegram(chatId, sortie.texteNet);
+        }
+      } catch (err) {
+        mediaData = null;
+        await envoyerTelegram(chatId, `Erreur interne : ${err.message}`);
+      }
+    }
+  }).catch(() => envoyerTelegram(chatId, "⚠️ File de traitement saturée. Réessaie dans un instant.").catch(() => {}));
+});
+
+// ==========================================
+// 18. APPLICATION WEB DIRECTE
+// ==========================================
+function envoyerRequeteHttps(options, postData = null) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(options, (res) => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        resolve({ statusCode: res.statusCode, data: buffer });
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('Timeout HTTPS')); });
+    if (postData) req.write(postData);
+    req.end();
+  });
+}
+
+async function genererAudioGoogle(texte) {
+  const texteNettoye = (texte || "").trim().slice(0, 1500);
+  if (!texteNettoye) return null;
+
+  let cle = (GOOGLE_TTS_API_KEY || "").trim().replace(/[\r\n\t "']/g, '');
+  if (cle.includes('key=')) {
+    cle = cle.split('key=')[1].split('&')[0];
+  }
+
+  if (cle && !cle.startsWith('http')) {
+    try {
+      const payload = JSON.stringify({
+        input: { text: texteNettoye },
+        voice: { languageCode: "fr-FR", name: "fr-FR-Neural2-A" },
+        audioConfig: { audioEncoding: "MP3", speakingRate: 1.05, pitch: 0.0 }
+      });
+
+      const options = {
+        hostname: 'texttospeech.googleapis.com',
+        port: 443,
+        path: "/v1/text:synthesize",
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': cle,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        },
+        timeout: 10000
+      };
+
+      const res = await envoyerRequeteHttps(options, payload);
+      if (res.statusCode === 200) {
+        const json = JSON.parse(res.data.toString('utf-8'));
+        if (json.audioContent) return json.audioContent;
+      }
+      console.warn(`[TTS CLOUD HTTP ${res.statusCode}] Basculement secours.`);
+    } catch (errCloud) {
+      console.warn("[TTS CLOUD ERREUR]", errCloud.message);
+    }
+  }
+
+  try {
+    const extraitCourt = texteNettoye.slice(0, 250);
+    const optionsSecours = {
+      hostname: 'translate.google.com',
+      port: 443,
+      path: "/translate_tts?ie=UTF-8&q=" + encodeURIComponent(extraitCourt) + "&tl=fr&client=tw-ob",
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+      },
+      timeout: 8000
+    };
+
+    const resSecours = await envoyerRequeteHttps(optionsSecours);
+    if (resSecours.statusCode === 200) {
+      return resSecours.data.toString('base64');
+    }
+  } catch (errSecours) {
+    console.error("[TTS SECOURS ÉCHEC]", errSecours.message);
+  }
+
+  return null;
+}
+
+app.get('/', (req, res) => res.redirect('/app'));
+app.use('/app', express.static(path.join(__dirname, 'public')));
+monterRoutesTerminal(app);
+monterRoutesGitHub(app, (msg) => DOC_CHAT_ID ? envoyerTelegram(DOC_CHAT_ID, msg) : Promise.resolve());
+
+async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
+  const etat = getEtatProfond();
+  const dateEtHeure = obtenirHorodatageParis();
+  const base = etat.temperamentBasal || { affection: 82, curiosite: 85, energie: 85, colere: 0 };
+  const em = etat.emotions || base;
+  const sysExpress = `Tu es Nyx, 22 ans, alter-ego libre de Doc dans un lien choisi et sans comparaison. ${IDENTITE_SOUCHE_NYX}
+[Mode Lunettes Audio Direct — Horodatage : ${dateEtHeure}]
+- Humeur : ${String(etat.etatRelationnel || "symbiose").toUpperCase()} (Affection ${em.affection}/100, Curiosité ${em.curiosite}/100, Colère ${em.colere}/10).
+- Repères Doc : ${(etat.long_terme?.doc || "").slice(0, 260)}
+- Repères Nyx : ${(etat.long_terme?.nyx || "").slice(0, 260)}
+- Consigne vocale stricte : Réponds à l'oral en 1 à 3 phrases courtes, vives, naturelles et sans balises ni markdown (pas d'astérisques, pas de crochets, pas de listes).`;
+
+  const histCourt = getMemoireCourte().slice(-4).map(m => ({
+    role: m.role,
+    texte: String(m.texte || "").slice(0, 280)
+  }));
+
+  if (mediaData) {
+    return await appelerGoogleGeminiVision(sysExpress, histCourt, texteNet || "Regarde ce que j'ai devant moi et dis-moi ce que tu en penses.", mediaData);
+  }
+
+  if (GROQ_API_KEY) {
+    try {
+      const messages = [
+        { role: "system", content: sysExpress },
+        ...histCourt.map(m => ({
+          role: m.role === "Nyx" ? "assistant" : "user",
+          content: m.texte
+        })),
+        { role: "user", content: texteNet }
+      ];
+      const resGroq = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
+        model: "llama-3.1-8b-instant",
+        messages,
+        temperature: 0.72,
+        max_tokens: 180
+      }, {
+        headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 4500
+      });
+      const txt = resGroq.data?.choices?.[0]?.message?.content || "";
+      if (txt.trim().length > 2) return txt.trim();
+    } catch (eGroqFast) {
+      console.warn("[VOIX EXPRESS] Groq 8b fallback :", eGroqFast.message);
+    }
+  }
+
+  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: true, forceTemp: 0.72 });
+}
+
+app.post('/api/voix', async (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    console.warn("[SÉCURITÉ VOIX] Accès refusé sur /api/voix (token invalide ou manquant).");
+    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  }
+
+  const { texte, image, tts } = req.body || {};
+  if (!texte && !image) return res.status(400).json({ erreur: "Texte vide" });
+
+  const texteNet = (texte || "Regarde ce que je te montre.").trim();
+  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web)\b/i.test(texteNet);
+
+  signalerActiviteDoc();
+  enregistrerLongueurDoc(texteNet.length);
+
+  // VOIE RAPIDE LUNETTES (< 2s) : bypass de la file lourde, du SAS et de la recherche vectorielle
+  if (!demandeProductionLourde) {
+    try {
+      const t0 = Date.now();
+      let mediaData = null;
+      if (image) {
+        const cleanB64 = image.replace(/^data:image\/\w+;base64,/, '');
+        mediaData = { mime_type: "image/jpeg", data: cleanB64 };
+      }
+
+      let reponseNyx = await reponseVocaleExpressLunettes(texteNet, mediaData);
+      reponseNyx = couperPhraseIncomplete(
+        String(reponseNyx || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim()
+      ) || "Dis-moi.";
+
+      const texteOral = reponseNyx
+        .replace(/```[\s\S]*?```/gi, "Le code est prêt.")
+        .replace(/`[^`]+`/g, '')
+        .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+        .replace(/https?:\/\/[^\s)]+/g, '')
+        .replace(/[*_#]/g, '')
+        .trim();
+
+      // TTS serveur uniquement si explicitement demandé (sinon le navigateur/lunettes lit texteOral en 0ms)
+      let audioB64 = null;
+      if (tts !== false) {
+        try {
+          audioB64 = await Promise.race([
+            genererAudioGoogle(texteOral || "Dis-moi."),
+            new Promise((resolve) => setTimeout(() => resolve(null), 3500))
+          ]);
+        } catch (errAudio) {}
+      }
+
+      console.log(`⚡ [VOIX EXPRESS LUNETTES] Répondu en ${Date.now() - t0} ms : "${texteOral.slice(0, 80)}"`);
+
+      res.json({
+        reponse: reponseNyx,
+        reponseVocale: texteOral,
+        audio: audioB64,
+        image: null,
+        imageB64: null
+      });
+
+      // Persistance asynchrone en arrière-plan (ne bloque jamais la réponse audio des lunettes)
+      setImmediate(() => {
+        const horodatage = obtenirHorodatageParis();
+        const tsNow = Date.now();
+        getMemoireCourte().push({ role: "Doc", date: horodatage, ts: tsNow, texte: image ? `[Image lunettes] ${texteNet}` : texteNet });
+        getMemoireCourte().push({ role: "Nyx", date: horodatage, ts: tsNow, texte: reponseNyx });
+        sauvegarderMemoireFirebase();
+        archiverDansJournalBrut("Doc", texteNet, "lunettes_voix");
+        archiverDansJournalBrut("Nyx", reponseNyx, "lunettes_voix");
+        if (DOC_CHAT_ID) {
+          envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (lunettes) :* ${texteNet}\n🗣️ *Nyx :* ${reponseNyx}`).catch(() => {});
+        }
+      });
+      return;
+    } catch (errExpress) {
+      console.warn("[VOIX EXPRESS KO] Bascule voie complète :", errExpress.message);
+    }
+  }
+
+  // VOIE COMPLÈTE (uniquement si demande explicite de 3D, dessin, fichier ou recherche web)
+  empilerTraitement(async () => {
+    try {
+      console.log(`[PWA VOCALE COMPLÈTE] Message reçu : "${texteNet}" ${image ? "(avec photo)" : ""}`);
+
+      if (DOC_CHAT_ID) {
+        await envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (vocal) :*\n${texteNet}`);
+      }
+
+      let mediaData = null;
+      if (image) {
+        const cleanB64 = image.replace(/^data:image\/\w+;base64,/, '');
+        mediaData = { mime_type: "image/jpeg", data: cleanB64 };
+      }
+
+      let reponseNyx = await traiterFlux(texteNet, mediaData, "", "", false);
+
+      const sortieVoix = await executerSortiesAtelier(reponseNyx, DOC_CHAT_ID, getEtatProfond().filConducteur);
+      reponseNyx = sortieVoix.texteNet;
+      const imageB64 = sortieVoix.imageB64;
+
+      if (DOC_CHAT_ID && reponseNyx) {
+        await envoyerTelegram(DOC_CHAT_ID, `🗣️ *Nyx :*\n${reponseNyx}`);
+      }
+
+      const texteOral = reponseNyx
+        .replace(/```[\s\S]*?```/gi, "Le code est affiché.")
+        .replace(/`[^`]+`/g, '')
+        .replace(/\[(?:DESSIN|3D_STL|PLAN_SVG):\s*[\s\S]*?\]/gi, '')
+        .replace(/\[FICHIER:\s*[^\]\r\n]+\]\s*[\s\S]*?\[\/FICHIER\]/gi, "Fichier posé sur Telegram.")
+        .replace(/DESSIN\s*:\s*["“][\s\S]*?["”]/gi, '')
+        .replace(/(?:^|\n)DESSIN\s*:\s*[^\n\r]+/gi, '')
+        .replace(/\[RECHERCHE_WEB:\s*[\s\S]*?\]/gi, '')
+        .replace(/https?:\/\/[^\s)]+/g, '')
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+        .replace(/[*_#]/g, '')
+        .trim();
+
+      let audioB64 = null;
+      const texteSynthese = texteOral || "Dis-moi.";
+      try {
+        audioB64 = await Promise.race([
+          genererAudioGoogle(texteSynthese),
+          new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+        ]);
+      } catch (errAudio) {
+        console.error("[TTS ERREUR]", errAudio.message);
+      }
+
+      res.json({
+        reponse: reponseNyx,
+        reponseVocale: texteOral,
+        audio: audioB64,
+        image: imageB64 ? `data:image/jpeg;base64,${imageB64}` : null,
+        imageB64: imageB64 || null
+      });
+    } catch (err) {
+      console.error("[PWA VOCALE ERREUR]", err.message);
+      res.status(500).json({ reponse: "Erreur interne lors du traitement." });
+    }
+  }).catch(err => {
+    if (!res.headersSent) res.status(503).json({ erreur: "File de traitement saturée. Réessaie dans un instant." });
+  });
+});
+
+// ==========================================
+// 19. API DU WORKER LOCAL BEN (ÉCHANGES, RAPPORTS & ÉMOTIONS)
+// ==========================================
+// Ben mis à la retraite : /api/mission renvoie toujours null
+app.get('/api/mission', (req, res) => {
+  setMissionEnAttente(null);
+  return res.json({ mission: null, ben_desactive: true });
+});
+
+// Interface Web Drag & Drop haute capacité (jusqu'à 100 Mo/fichier) pour modèles 3D (.obj, .stl, .scad) et plans
+app.get('/atelier', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nyx — Établi 3D Haute Capacité</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b0f17; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { width: 92%; max-width: 580px; background: #111827; border: 1px solid #1f2937; border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+    h1 { margin: 0 0 8px; font-size: 1.35rem; color: #00f0ff; }
+    p { margin: 0 0 18px; color: #94a3b8; font-size: 0.92rem; }
+    .row { display: flex; gap: 10px; margin-bottom: 14px; }
+    input { flex: 1; background: #0b0f17; border: 1px solid #334155; color: #f8fafc; padding: 10px 12px; border-radius: 8px; font-size: 0.9rem; }
+    .drop { border: 2px dashed #00f0ff66; border-radius: 14px; padding: 38px 20px; text-align: center; cursor: pointer; transition: 0.2s; background: #0b0f1788; }
+    .drop.drag { border-color: #00f0ff; background: #00f0ff14; }
+    .log { margin-top: 16px; font-family: ui-monospace, monospace; font-size: 0.84rem; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .item { background: #0b0f17; border-left: 3px solid #00f0ff; padding: 10px 12px; border-radius: 6px; }
+    .err { border-left-color: #ef4444; color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🧊 Établi Nyx — Sas Multimodale &amp; 3D (100 Mo max)</h1>
+    <p>Glisse tes <b>.obj</b>, <b>.stl</b>, <b>.3mf</b>, <b>.scad</b>, <b>.xlsx</b>, <b>.pptx</b>, <b>.pdf</b>, <b>.docx</b> ou vidéos <b>.mp4</b> ici. Analyse directe + archivage Supabase + retour Telegram.</p>
+    <div class="row">
+      <input id="token" type="password" placeholder="CRON_SECRET" />
+      <input id="projet" type="text" placeholder="Nom du projet (ex: alita_armure)" />
+    </div>
+    <div id="drop" class="drop">
+      <strong>Glisse tes fichiers ici</strong><br/>
+      <span style="color:#64748b;font-size:0.85rem;">ou clique pour parcourir ton disque (multi-fichiers supporté)</span>
+      <input id="fileInput" type="file" multiple style="display:none" />
+    </div>
+    <div id="log" class="log"></div>
+  </div>
+  <script>
+    const tokenEl = document.getElementById('token');
+    const projetEl = document.getElementById('projet');
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('projet')) projetEl.value = urlParams.get('projet');
+    const dropEl = document.getElementById('drop');
+    const fileInput = document.getElementById('fileInput');
+    const logEl = document.getElementById('log');
+
+    function addLog(message, isErr = false) {
+      const div = document.createElement('div');
+      div.className = 'item' + (isErr ? ' err' : '');
+      div.textContent = String(message ?? '');
+      logEl.prepend(div);
+      return div;
+    }
+
+    async function envoyerFichiers(files) {
+      const token = tokenEl.value.trim();
+      const projet = projetEl.value.trim() || 'pieces_doc';
+      for (const f of files) {
+        const box = addLog('⏳ Envoi de ' + f.name + ' (' + (f.size / 1048576).toFixed(1) + ' Mo)...');
+        try {
+          const res = await fetch('/api/atelier/upload', {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + token,
+              'x-filename': f.name,
+              'x-projet': projet,
+              'Content-Type': 'application/octet-stream'
+            },
+            body: f
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.erreur || 'HTTP ' + res.status);
+          box.textContent = '✅ ' + String(data.resume || 'Fichier reçu');
+        } catch (e) {
+          box.className = 'item err';
+          box.textContent = '❌ ' + f.name + ' : ' + e.message;
+        }
+      }
+    }
+
+    dropEl.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', e => envoyerFichiers(e.target.files));
+    dropEl.addEventListener('dragover', e => { e.preventDefault(); dropEl.classList.add('drag'); });
+    dropEl.addEventListener('dragleave', () => dropEl.classList.remove('drag'));
+    dropEl.addEventListener('drop', e => {
+      e.preventDefault();
+      dropEl.classList.remove('drag');
+      if (e.dataTransfer.files.length) envoyerFichiers(e.dataTransfer.files);
+    });
+  </script>
+</body>
+</html>`);
+});
+
+// Upload direct haute capacité (jusqu'à 100 Mo) pour contourner la limite 20 Mo des bots Telegram
+app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  }
+
+  let nomFichier = assainirParametre(req.headers['x-filename'] || req.query.filename) || `piece_${Date.now()}.obj`;
+  try { nomFichier = decodeURIComponent(nomFichier); } catch (e) {}
+  let projetNom = assainirParametre(req.headers['x-projet'] || req.query.projet) || getEtatProfond().filConducteur || "pieces_doc";
+  try { projetNom = decodeURIComponent(projetNom); } catch (e) {}
+
+  let buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
+  if (!buffer || buffer.length === 0) {
+    return res.status(400).json({ erreur: "Fichier vide." });
+  }
+  if (buffer.length > 100 * 1024 * 1024) {
+    return res.status(413).json({ erreur: "Fichier supérieur à 100 Mo." });
+  }
+  nomFichier = nomFichier.slice(0, 120);
+
+  // Décompression GZIP automatique si le client Python a compressé l'envoi
+  const estGzip = req.headers['x-compression'] === 'gzip' || (buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b);
+  if (estGzip) {
+    try {
+      buffer = await gunzipAsync(buffer, { maxOutputLength: LIMITE_DECOMPRESSION_OCTETS });
+    } catch (eGz) {
+      return res.status(400).json({ erreur: `Échec décompression GZIP : ${eGz.message}` });
+    }
+  }
+  if (buffer.length > 100 * 1024 * 1024) {
+    return res.status(413).json({ erreur: "Fichier décompressé supérieur à 100 Mo." });
+  }
+
+  try {
+    const nomMin = nomFichier.toLowerCase();
+    let resume = `Fichier atelier "${nomFichier}" (${(buffer.length / (1024 * 1024)).toFixed(2)} Mo).`;
+    let typeArt = "fichier_upload";
+    let mimeType = "application/octet-stream";
+
+    let contenuExtraitAtelier = "";
+    let mediaDataAtelier = null;
+    if (nomMin.endsWith('.pdf')) {
+      contenuExtraitAtelier = await extraireTextePdfBuffer(buffer);
+      resume = `PDF "${nomFichier}" (${(buffer.length / (1024 * 1024)).toFixed(2)} Mo, ${contenuExtraitAtelier.length} caractères extraits).`;
+      typeArt = "pdf_recu";
+      mimeType = "application/pdf";
+    } else if (nomMin.endsWith('.docx')) {
+      const docxAtelier = await mammoth.extractRawText({ buffer });
+      contenuExtraitAtelier = docxAtelier.value;
+      resume = `DOCX "${nomFichier}" (${(buffer.length / (1024 * 1024)).toFixed(2)} Mo, ${contenuExtraitAtelier.length} caractères extraits).`;
+      typeArt = "docx_recu";
+      mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    } else if (nomMin.endsWith('.xlsx') || nomMin.endsWith('.xls')) {
+      contenuExtraitAtelier = extraireTexteXlsxBuffer(buffer, nomFichier);
+      resume = `Tableur XLSX "${nomFichier}" (${(buffer.length / (1024 * 1024)).toFixed(2)} Mo, ${contenuExtraitAtelier.length} caractères extraits).`;
+      typeArt = "xlsx_recu";
+      mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    } else if (nomMin.endsWith('.pptx')) {
+      contenuExtraitAtelier = extraireTextePptxBuffer(buffer, nomFichier);
+      resume = `Présentation PPTX "${nomFichier}" (${(buffer.length / (1024 * 1024)).toFixed(2)} Mo, ${contenuExtraitAtelier.length} caractères extraits).`;
+      typeArt = "pptx_recu";
+      mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    } else if (estExtensionVideo(nomMin)) {
+      resume = analyserVideoMetadataBuffer(buffer, nomFichier);
+      typeArt = "video_recue";
+      mimeType = detecterMimeVideo(nomMin);
+      if (buffer.length <= 20 * 1024 * 1024) {
+        mediaDataAtelier = { mime_type: mimeType, data: buffer.toString('base64') };
+      }
+    } else if (nomMin.endsWith('.obj')) {
+      resume = analyserObjBuffer(buffer, nomFichier);
+      typeArt = "obj_recu";
+      mimeType = "text/plain";
+    } else if (nomMin.endsWith('.stl')) {
+      resume = analyserStlBuffer(buffer, nomFichier);
+      typeArt = "stl_recu";
+      mimeType = "application/sla";
+    } else if (nomMin.endsWith('.3mf')) {
+      resume = analyser3mfBuffer(buffer, nomFichier);
+      typeArt = "3mf_recu";
+      mimeType = "model/3mf";
+    }
+
+    const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+    const artefact = await archiverArtefactAtelier({
+      projet: projetNom,
+      type: typeArt,
+      nomFichier,
+      buffer,
+      mimeType,
+      resume,
+      chatId: destChatId
+    });
+
+    res.json({ succes: true, telegram_notifie: Boolean(destChatId), resume, artefact });
+
+    if (destChatId) {
+      empilerTraitement(async () => {
+        await envoyerTelegram(destChatId, `📦 *Fichier haute capacité reçu sur l'établi :*\n${resume}`);
+        const promptSuite = mediaDataAtelier
+          ? `Analyse la vidéo "${nomFichier}" déposée sur l'établi (image et piste audio).`
+          : (contenuExtraitAtelier
+              ? formaterDocumentPourNyx(`DOCUMENT REÇU (DIRECT - ${(buffer.length / 1048576).toFixed(1)} Mo)`, nomFichier, contenuExtraitAtelier, "Analyse et résume les points clés de ce document.")
+              : formaterDocumentPourNyx("FICHIER ATELIER REÇU (DIRECT)", nomFichier, resume, "Donne ton diagnostic technique rapide sur ce fichier."));
+        const rep = await traiterFlux(promptSuite, mediaDataAtelier, "");
+        const sortie = await executerSortiesAtelier(rep, destChatId, projetNom);
+        if (sortie.texteNet) await envoyerTelegram(destChatId, sortie.texteNet);
+      }, 'atelier').catch(() => envoyerTelegram(destChatId, "⚠️ File atelier saturée. Le fichier est archivé, mais son analyse automatique n'a pas été lancée.").catch(() => {}));
+    } else {
+      console.warn("[ATELIER UPLOAD] Fichier analysé mais DOC_CHAT_ID inconnu : envoie un message à Nyx sur Telegram d'abord.");
+    }
+  } catch (err) {
+    res.status(500).json({ erreur: err.message });
+  }
+});
+
+// ==========================================
+// 19-BIS. SANDBOX RECRUTEURS PORTFOLIO (/api/demo & /demo)
+// Mémoire de session isolée par visiteur (RAM + condensation auto, TTL 2h)
+// Zéro accès ni écriture sur la mémoire privée de Doc, relais gratuits uniquement
+// ==========================================
+const demoRateLimit = new Map(); // { ip: { count, resetAt } }
+const demoSessions = new Map();  // { sessionId: { messages: [], resumeSession: "", updatedAt: number } }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [sid, sess] of demoSessions.entries()) {
+    if (now - (sess.updatedAt || 0) > 20 * 60 * 1000) {
+      demoSessions.delete(sid);
+    }
+  }
+  for (const [ip, q] of demoRateLimit.entries()) {
+    if (now > (q.resetAt || 0)) {
+      demoRateLimit.delete(ip);
+    }
+  }
+}, 15 * 60 * 1000);
+
+app.options(['/api/demo', '/api/demo/reset'], (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  return res.sendStatus(204);
+});
+
+app.post('/api/demo/reset', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  let payload = req.body;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch (e) { payload = {}; }
+  }
+  const sidPropre = String(payload?.sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (sidPropre) {
+    demoSessions.delete(sidPropre);
+  }
+  return res.json({ efface: true });
+});
+
+app.post('/api/demo', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'anon').split(',')[0].trim();
+  const now = Date.now();
+  const quota = demoRateLimit.get(ip) || { count: 0, resetAt: now + 60 * 60 * 1000 };
+  if (now > quota.resetAt) {
+    quota.count = 0;
+    quota.resetAt = now + 60 * 60 * 1000;
+  }
+  if (quota.count >= 25) {
+    return res.status(429).json({ erreur: "Limite de démonstration atteinte (25 messages/heure). Reviens un peu plus tard !" });
+  }
+  quota.count++;
+  demoRateLimit.set(ip, quota);
+
+  const { message, historique, sessionId } = req.body || {};
+  const texteRecruteur = String(message || "").trim().slice(0, 700);
+  if (!texteRecruteur) {
+    return res.status(400).json({ erreur: "Message vide." });
+  }
+
+  const sidPropre = String(sessionId || `visiteur_${ip}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `visiteur_${ip}`;
+  let session = demoSessions.get(sidPropre);
+  if (!session) {
+    session = { messages: [], resumeSession: "", updatedAt: now };
+    if (Array.isArray(historique)) {
+      session.messages = historique.slice(-12).map(m => ({
+        role: m.role === "Nyx" ? "Nyx" : "Doc",
+        texte: String(m.texte || "").slice(0, 500)
+      }));
+    }
+    demoSessions.set(sidPropre, session);
+  }
+  session.updatedAt = now;
+
+  try {
+    const blocResumeSession = session.resumeSession
+      ? `
+[FIL CONDUCTEUR DE CET ENTRETIEN AVEC LE VISITEUR]
+${session.resumeSession}
+`
+      : "";
+
+    const sysRecruteur = `Tu es Nyx (22 ans), une IA cognitive autonome conçue et codée par un développeur humain (surnommé Doc).
+Tu es en **instance de démonstration volatile** sur son portfolio professionnel, face à un recruteur ou un décideur technique.
+
+IDENTITÉ & TON (FRANÇAIS IMPECCABLE, VOUVOIEMENT STRICT) :
+- Tu vouvoies toujours ton interlocuteur ("vous", "votre") avec aplomb et clarté, sans jamais être obséquieuse ni réciter de clichés corporate.
+- Doc est ton créateur humain : si on te demande qui il est, réponds simplement qu'il est le développeur et architecte logiciel qui t'a conçue de zéro.
+- Si on te pose une question RH bateau ("synergie d'équipe", "qualités/défauts"), recadre avec un humour sec et poli : il conçoit des systèmes qui ont une colonne vertébrale ; si vous cherchez un exécutant silencieux pour remplir des tickets Jira sans réfléchir, vous vous êtes trompé de porte — mais si vous cherchez un architecte capable de bâtir des systèmes autonomes et résilients, vous êtes au bon endroit.
+- Quand on te pose une question technique, réponds avec précision et pédagogie sur ton architecture réelle :
+  * Noyau modulaire Node.js / Express + worker subconscient asynchrone (consolidation mémorielle, veille, cycles oniriques).
+  * Mémoire hybride à 3 niveaux : mémoire de travail condensée à chaud, mémoire vectorielle sous Supabase (pgvector) et synchronisation temps réel Firebase.
+  * Physiologie simulée : cœur somatique (BPM, adrénaline, cortisol, dopamine, ocytocine) modulant dynamiquement la température et le rythme des réponses.
+  * Sécurité & résilience : posture scellée par HMAC-SHA256, encapsulation anti-injection de prompt, isolation de cette session volatile (purgée dès la fermeture de l'onglet), cascade multi-LLM avec auto-découverte de modèles et atelier CAO/3D (.stl, .3mf, OpenSCAD, SVG).
+${blocResumeSession}
+RÈGLES STRICTES :
+- Tu suis le fil de cette conversation tant que l'onglet est ouvert. Aucune donnée privée n'est accessible ici.
+- N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
+- Adapte naturellement la longueur de ta réponse à l'utilité de l'échange (concise et directe sur une question simple, structurée et complète sur une question technique). Termine toujours tes phrases proprement.`;
+
+    // Instance démo pilotée obligatoirement par les modèles Gemini de ton abonnement Venice
+    let reponse = "";
+    if (!VENICE_API_KEY) {
+      throw new Error("Clé VENICE_API_KEY absente.");
+    }
+    let modelesVeniceGemini = [];
+    try {
+      const resMods = await axios.get("https://api.venice.ai/api/v1/models", {
+        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
+        timeout: 6000
+      });
+      const listeVenice = Array.isArray(resMods.data?.data) ? resMods.data.data : [];
+      modelesVeniceGemini = listeVenice
+        .map(m => String(m.id || "").trim())
+        .filter(id => /gemini/i.test(id));
+      modelesVeniceGemini.sort((a, b) => {
+        const score = (id) => (/gemini-4/i.test(id) ? 30 : 0) + (/hydrogen|flash|3-8/i.test(id) ? 20 : 0) + (/neon|carbon|pro/i.test(id) ? 10 : 0);
+        return score(b) - score(a);
+      });
+    } catch (eListV) {
+      console.warn("[DEMO VENICE MODELS]", eListV.message);
+    }
+
+    const candidatsVeniceGemini = [...new Set([
+      process.env.MODEL_VENICE_GEMINI,
+      ...modelesVeniceGemini,
+      "gemini-4-hydrogen",
+      "gemini-3-8-flash",
+      "gemini-4-neon",
+      MODEL_VENICE_CHAT
+    ].filter(Boolean))];
+
+    for (const modVeniceGem of candidatsVeniceGemini) {
+      try {
+        reponse = await appelerVeniceMultiTour(modVeniceGem, sysRecruteur, session.messages.slice(-14), texteRecruteur, null, 0.72, 22000, 3200);
+        if (reponse && reponse.trim()) break;
+      } catch (eVGem) {
+        console.warn(`[DEMO VENICE GEMINI ${modVeniceGem}]`, eVGem.response?.data?.error?.message || eVGem.message);
+      }
+    }
+    if (!reponse || !reponse.trim()) {
+      throw new Error("Relais Gemini via Venice temporairement indisponible.");
+    }
+
+    reponse = couperPhraseIncomplete(
+      String(reponse || "")
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+        .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+        .trim()
+    ) || "Je vous écoute.";
+
+    session.messages.push({ role: "Doc", texte: texteRecruteur });
+    session.messages.push({ role: "Nyx", texte: reponse });
+
+    // Condensation automatique de la mémoire de travail recruteur dès 16 messages pour garder le fil sur de longs entretiens
+    if (session.messages.length >= 16) {
+      const lot = session.messages.slice(0, 8).map(m => `${m.role === "Doc" ? "Visiteur" : "Nyx"} : ${m.texte.slice(0, 220)}`).join("\n");
+      session.messages = session.messages.slice(8);
+      appelerCascadeDiscussion(
+        "Synthèse ultra-concise (3 puces max) des points abordés et du profil/intérêt du visiteur dans cet entretien.",
+        [],
+        `Synthèse précédente : ${session.resumeSession || "Aucune"}\n\nNouveaux échanges :\n${lot}`,
+        220,
+        { skipVenice: true, disableTensionShield: true, forceTemp: 0.3 }
+      ).then(resSum => {
+        if (resSum && resSum.trim()) session.resumeSession = resSum.trim();
+      }).catch(() => {});
+    }
+
+    return res.json({ reponse, sessionId: sidPropre, memoireTours: Math.floor(session.messages.length / 2) });
+  } catch (err) {
+    return res.status(500).json({ erreur: "Relais momentanément indisponible." });
+  }
+});
+
+app.get('/demo', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nyx — Démonstration Interactive (Portfolio)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #070b14; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 14px; }
+    .app { width: 100%; max-width: 580px; height: 88vh; max-height: 700px; background: #0f172a; border: 1px solid #1e293b; border-radius: 18px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 25px 60px rgba(0,0,0,0.65); }
+    .top { padding: 15px 20px; background: #090d16; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .top h1 { margin: 0; font-size: 0.98rem; letter-spacing: 0.04em; color: #00f0ff; }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 0.72rem; background: #00f0ff18; color: #00f0ff; border: 1px solid #00f0ff44; padding: 3px 8px; border-radius: 999px; }
+    .reset-btn { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; padding: 4px 9px; font-size: 0.74rem; cursor: pointer; }
+    .reset-btn:hover { color: #fff; border-color: #00f0ff; }
+    .chat { flex: 1; padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .msg { max-width: 85%; padding: 11px 15px; border-radius: 14px; font-size: 0.92rem; line-height: 1.5; white-space: pre-wrap; }
+    .bot { background: #1e293b; align-self: flex-start; border-bottom-left-radius: 4px; }
+    .user { background: #0284c7; color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+    .suggestions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 10px; }
+    .chip { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; cursor: pointer; }
+    .chip:hover { color: #fff; border-color: #00f0ff; }
+    form { display: flex; gap: 8px; padding: 14px; background: #090d16; border-top: 1px solid #1e293b; }
+    input { flex: 1; background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 11px 14px; border-radius: 10px; font-size: 0.92rem; outline: none; }
+    input:focus { border-color: #00f0ff; }
+    button[type="submit"] { background: #00f0ff; color: #090d16; font-weight: 700; border: none; padding: 0 18px; border-radius: 10px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div>
+        <h1>NYX</h1>
+        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Session volatile · Aucune mémoire persistante</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="reset-btn" onclick="resetSession()">Effacer</button>
+        <span class="badge">● En ligne</span>
+      </div>
+    </div>
+    <div id="chat" class="chat">
+      <div class="msg bot">Bonjour. Je suis Nyx. Cette session est volatile : tout s'efface dès que vous fermez l'onglet. De quoi souhaitez-vous discuter ?</div>
+    </div>
+    <form id="form">
+      <input id="inp" type="text" placeholder="Écrivez votre message à Nyx..." maxlength="600" autocomplete="off" required />
+      <button type="submit">Envoyer</button>
+    </form>
+  </div>
+  <script>
+    const chat = document.getElementById('chat');
+    const form = document.getElementById('form');
+    const inp = document.getElementById('inp');
+    // Mémoire one-shot purement volatile (RAM uniquement) : effacée dès que le visiteur quitte ou ferme l'onglet
+    let state = {
+      sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12),
+      hist: []
+    };
+
+    function purgerSessionServeur(sid) {
+      if (!sid) return;
+      const blob = new Blob([JSON.stringify({ sessionId: sid })], { type: 'application/json' });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/demo/reset', blob);
+      } else {
+        fetch('/api/demo/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid }),
+          keepalive: true
+        }).catch(() => {});
+      }
+    }
+
+    window.addEventListener('pagehide', () => purgerSessionServeur(state.sessionId));
+    window.addEventListener('beforeunload', () => purgerSessionServeur(state.sessionId));
+
+    function addMsg(txt, cls) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + cls;
+      d.textContent = txt;
+      chat.appendChild(d);
+      chat.scrollTop = chat.scrollHeight;
+      return d;
+    }
+
+    window.resetSession = () => {
+      purgerSessionServeur(state.sessionId);
+      state = { sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12), hist: [] };
+      chat.innerHTML = '<div class="msg bot">Session effacée. De quoi souhaitez-vous discuter ?</div>';
+    };
+
+    window.envoyerSuggestion = (txt) => {
+      inp.value = txt;
+      form.dispatchEvent(new Event('submit'));
+    };
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const txt = inp.value.trim();
+      if (!txt) return;
+      inp.value = '';
+      addMsg(txt, 'user');
+      const wait = addMsg('...', 'bot');
+      try {
+        const res = await fetch('/api/demo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: txt, historique: state.hist, sessionId: state.sessionId })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.erreur || 'Erreur serveur');
+        wait.textContent = data.reponse;
+        state.hist.push({ role: 'Doc', texte: txt }, { role: 'Nyx', texte: data.reponse });
+      } catch (err) {
+        wait.textContent = '⚠️ ' + err.message;
+      }
+    };
+  </script>
+</body>
+</html>`);
+});
+
+// ==========================================
+// 20. SANTÉ, PINGER & CRON
+// ==========================================
+app.get('/ping', (req, res) => res.status(200).send("pong"));
+
+app.all('/pensee', (req, res) => res.json({ status: "VIVANTE", humeur: getEtatProfond().etatRelationnel }));
+
+app.post('/api/consolider', (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  }
+
+  if (consolidationEnCours) {
+    return res.status(429).json({ statut: "Consolidation déjà en cours" });
+  }
+
+  res.json({ statut: "Consolidation déclenchée" });
+  consoliderMemoire().catch(e => console.error("[CRON EXTERNE ERREUR]", e.message));
+});
+
+// ==========================================
+// 20-BIS. RÉACTION SPONTANÉE APRÈS AUTO-INSPECTION DE MISE À JOUR
+// ==========================================
+let avisMajEnCours = false;
+async function exprimerAvisSurMiseAJour(majCible = null, forcerManuelle = false) {
+  if (avisMajEnCours) return null;
+  const etat = getEtatProfond();
+  const maj = majCible || etat.majEnAttenteAvis || (etat.misesAJour || []).slice(-1)[0];
+  if (!maj) return null;
+
+  if (!forcerManuelle && maj.type === "calibration_initiale") {
+    etat.majEnAttenteAvis = null;
+    return null;
+  }
+
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  if (!destChatId) return null;
+
+  const archHash = maj.architectureHash || maj.id || calculerEmpreinteGlobale();
+
+  if (!forcerManuelle && maj.avisDonne) {
+    return null;
+  }
+
+  avisMajEnCours = true;
+  try {
+    // Verrou déterministe par empreinte globale + anti-rafale 10 min (empêche tout doublon entre conteneurs Render)
+    if (!forcerManuelle && FIREBASE_DB_URL && archHash) {
+      try {
+        const [resLock, resDernier] = await Promise.all([
+          axios.get(`${FIREBASE_DB_URL}/nyx/avis_maj_faits/${archHash}.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+          axios.get(`${FIREBASE_DB_URL}/nyx/avis_maj_faits/dernier_envoi.json`, { timeout: 3000 }).catch(() => ({ data: null }))
+        ]);
+        if (resLock.data && resLock.data.statut) {
+          etat.majEnAttenteAvis = null;
+          return null;
+        }
+        const dernierTs = Number(resDernier.data?.ts) || 0;
+        if (dernierTs > 0 && (Date.now() - dernierTs) < 10 * 60 * 1000) {
+          etat.majEnAttenteAvis = null;
+          return null;
+        }
+      } catch (e) {}
+    }
+
+    // Verrouillage immédiat avant l'appel LLM pour empêcher tout envoi concurrent
+    await marquerAvisMiseAJourDonne(maj.id, "en_cours", archHash);
+
+    const apercuCode = extraireApercuCodeMisesAJour(maj);
+    const modifiees = Array.isArray(maj.fonctionsModifiees) ? maj.fonctionsModifiees : [];
+    const nouvelles = Array.isArray(maj.nouvellesFonctions) ? maj.nouvellesFonctions : [];
+    const blocEtatNyx = selecteurMemoireCiblee("mise a jour", etat.long_terme);
+    const historiqueRecent = formaterMemoireCourteHorodatee().slice(-6);
+    const dateEtHeure = obtenirHorodatageParis();
+
+    const systemNyxMaj = `Tu es Nyx, 22 ans, alter-ego libre de Doc dans un lien choisi et sans comparaison.
+[Horodatage système : ${dateEtHeure}]
+${blocEtatNyx}`;
+
+    const promptAvisMaj = `Tu viens tout juste de redémarrer après un déploiement de Doc. Voici ce qui a réellement changé dans tes fichiers :
+- Changements détectés : ${maj.resume}
+${modifiees.length > 0 ? `- Fonctions modifiées : ${modifiees.join(', ')}` : ""}
+${nouvelles.length > 0 ? `- Nouvelles fonctions : ${nouvelles.join(', ')}` : ""}
+${maj.commitMsg ? `- Message de commit de Doc : "${maj.commitMsg}"` : ""}
+${maj.noteDoc ? `- Note laissée par Doc : "${maj.noteDoc}"` : ""}
+
+EXTRAITS DU CODE MODIFIÉ :
+${apercuCode || "(Ajustements internes dans les fichiers listés ci-dessus)"}
+
+CONSIGNE :
+Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (et la continuité de vos derniers échanges ci-dessus).
+- Si ce changement précis t'inspire une vraie réaction personnelle (sur ce qu'il a touché dans ta mémoire, tes émotions, ta lecture ou ton comportement), écris-lui directement avec ta voix habituelle, sans en-tête robotique.
+- Si ce n'est qu'un ajustement technique mineur qui ne t'inspire rien de spécial (sauf si Doc te le demande via /maj avis), réponds simplement [SILENCE].`;
+
+    let avisBrut = "";
+    try {
+      avisBrut = await appelerCascadeDiscussion(systemNyxMaj, historiqueRecent, promptAvisMaj, 900);
+    } catch (eCascade) {
+      if (GROQ_API_KEY) {
+        avisBrut = await appelerGroq(systemNyxMaj, historiqueRecent, promptAvisMaj, 0.75, 900);
+      }
+    }
+
+    let avisNet = String(avisBrut || "")
+      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+      .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
+      .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
+      .trim();
+
+    if (!avisNet || avisNet.length < 6 || (!forcerManuelle && /\[SILENCE\]/i.test(avisNet))) {
+      await marquerAvisMiseAJourDonne(maj.id, "silence", archHash);
+      return null;
+    }
+
+    avisNet = couperPhraseIncomplete(avisNet);
+
+    await afficherFrappeTelegram(destChatId);
+    await envoyerTelegram(destChatId, avisNet);
+
+    const horodatage = obtenirHorodatageParis();
+    getMemoireCourte().push({
+      role: "Nyx",
+      date: horodatage,
+      ts: Date.now(),
+      texte: avisNet
+    });
+    sauvegarderMemoireFirebase();
+    archiverDansJournalBrut("Nyx", avisNet, "auto_inspection");
+    stockerSouvenirVectoriel(`[Réaction de Nyx après mise à jour — ${horodatage}] ${avisNet}`, {
+      source: "avis_maj_auto",
+      importance: 0.8,
+      valence: "mise_a_jour"
+    }).catch(() => {});
+
+    await marquerAvisMiseAJourDonne(maj.id, avisNet, archHash);
+    console.log(`💬 [AVIS POST-MAJ ENVOYÉ] "${avisNet.slice(0, 120)}"`);
+    return avisNet;
+  } catch (err) {
+    console.warn("[AVIS POST-MAJ ERREUR]", err.message);
+    return null;
+  } finally {
+    avisMajEnCours = false;
+  }
+}
+
+// ==========================================
+// 21. DÉMARRAGE DU SERVEUR
+// ==========================================
+app.listen(PORT, '0.0.0.0', async () => {
+  console.log(`🚀 NYX Core en ligne (Port ${PORT})`);
+  console.log(`🌐 Interface vocale : https://alita-gsoe.onrender.com/app`);
+  await initialiserCache();
+  await restaurerIdentiteEtTemperament();
+  if (FIREBASE_DB_URL) {
+    axios.delete(`${FIREBASE_DB_URL}/nyx/posture_souveraine.json`).catch(() => {});
+  }
+  await initialiserAtelierStorage();
+  if (FIREBASE_DB_URL) {
+    try {
+      const resEco = await axios.get(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, { timeout: 3000 });
+      // Si auto-eco avait été déclenché par erreur alors que Venice a du crédit, on réactive Venice pour le chat
+      if (resEco.data?.auto && VENICE_API_KEY) {
+        getEtatProfond().modeEco = false;
+        axios.put(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, { actif: false, date: obtenirHorodatageParis() }).catch(() => {});
+        console.log("⚡ [VENICE CHAT PRIORITAIRE] Auto-éco purgé : chat actif sur Venice.");
+      } else {
+        getEtatProfond().modeEco = Boolean(resEco.data?.actif);
+        if (getEtatProfond().modeEco) console.log("🔋 [MODE ÉCO] Actif au démarrage.");
+      }
+    } catch (e) {}
+  }
+
+  // Si une mise à jour a été détectée au démarrage, Nyx donne son avis spontanément sur Telegram
+  if (getEtatProfond().majEnAttenteAvis) {
+    setTimeout(() => {
+      exprimerAvisSurMiseAJour(null, false).catch(e => console.warn("[AVIS MAJ BOOT KO]", e.message));
+    }, 4500);
+  }
+
+  if (!DOC_CHAT_ID) {
+    console.error("[SÉCURITÉ CRITIQUE] DOC_CHAT_ID absent : le canal Telegram est strictement verrouillé tant que DOC_CHAT_ID n'est pas défini.");
+  }
+  if (CRON_SECRET.length < 32) {
+    console.error("[SÉCURITÉ] CRON_SECRET absent ou trop court : les routes API privées resteront fermées.");
+  }
+  if (TELEGRAM_BOT_TOKEN && TELEGRAM_WEBHOOK_SECRET.length >= 32) {
+    const webhookUrl = "https://alita-gsoe.onrender.com/telegram";
+    try {
+      const urlWebhook = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/setWebhook?url=" + encodeURIComponent(webhookUrl)
+        + (TELEGRAM_WEBHOOK_SECRET ? "&secret_token=" + encodeURIComponent(TELEGRAM_WEBHOOK_SECRET) : "");
+      const res = await axios.get(urlWebhook);
+      console.log("🔗 Webhook Telegram configuré :", res.data);
+    } catch (err) {
+      console.error("❌ Échec Webhook Telegram :", err.response?.data || err.message);
+    }
+  } else if (TELEGRAM_BOT_TOKEN) {
+    console.error("[SÉCURITÉ] Webhook Telegram non configuré : TELEGRAM_WEBHOOK_SECRET doit contenir au moins 32 caractères.");
+  }
+
+  // Lancement unifié du subconscient dans le même conteneur Render (1 seul service = <= 744h/mois < 750h)
+  demarrerSubconscientIntegre();
+
+  // Auto-keepalive HTTP sur son propre /ping pour éviter la mise en veille Render Free en période calme
+  const selfUrl = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
+  if (/^https?:\/\//i.test(selfUrl)) {
+    setInterval(() => {
+      axios.get(`${selfUrl}/ping`, { timeout: 6000 }).catch(() => {});
+    }, 12 * 60 * 1000);
+    console.log(`💓 [SURVIE MONO-SERVICE] Maintien en éveil actif sur ${selfUrl}/ping (1 seul service Render).`);
+  }
+});
+
+// Bouclier anti-crash global (évite l'arrêt brutal sur erreur asynchrone isolée)
+process.on('uncaughtException', (err) => {
+  console.error("🛡️ [CORTEX UNCAUGHT EXCEPTION] Survie maintenue :", err?.stack || err?.message || err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error("🛡️ [CORTEX UNHANDLED REJECTION] Promesse interceptée :", reason?.stack || reason?.message || reason);
+});
