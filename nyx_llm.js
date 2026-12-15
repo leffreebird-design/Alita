@@ -22,14 +22,32 @@ const {
   supabase
 } = require('./nyx_config');
 const { FIREBASE_DB_URL, obtenirHorodatageParis } = require('./nyx_config');
-const {
-  getEtatProfond,
-  getMemoireCourte,
-  synchroniserQuotaGeminiFirebase,
-  peutAppelerModeleGemini,
-  enregistrerConsommationGemini,
-  signalerErreurQuotaGemini
-} = require('./nyx_etat');
+// Résolution dynamique (lazy) pour éviter tout problème d'import circulaire au chargement Node.js
+function _getEtatModule() {
+  try { return require('./nyx_etat'); } catch (e) { return {}; }
+}
+const getEtatProfond = () => _getEtatModule().getEtatProfond();
+const getMemoireCourte = () => _getEtatModule().getMemoireCourte();
+
+const _pausesGeminiLocal = {};
+async function synchroniserQuotaGeminiFirebase(forcer = false) {
+  const fn = _getEtatModule().synchroniserQuotaGeminiFirebase;
+  return typeof fn === 'function' ? await fn(forcer) : {};
+}
+function peutAppelerModeleGemini(modele, tokensEstimes = 800, role = 'chat') {
+  const fn = _getEtatModule().peutAppelerModeleGemini;
+  if (typeof fn === 'function') return fn(modele, tokensEstimes, role);
+  return { autorise: (Number(_pausesGeminiLocal[modele]) || 0) <= Date.now(), raison: 'local_fallback' };
+}
+function enregistrerConsommationGemini(modele, tokensEstimes = 600, role = 'chat') {
+  const fn = _getEtatModule().enregistrerConsommationGemini;
+  if (typeof fn === 'function') fn(modele, tokensEstimes, role);
+}
+function signalerErreurQuotaGemini(modele, status, messageErreur = "") {
+  const fn = _getEtatModule().signalerErreurQuotaGemini;
+  if (typeof fn === 'function') return fn(modele, status, messageErreur);
+  _pausesGeminiLocal[modele] = Date.now() + (status === 404 ? 12 * 3600 * 1000 : 62 * 1000);
+}
 const { calculerModulationSomatique } = require('./nyx_coeur');
 
 // ==========================================
