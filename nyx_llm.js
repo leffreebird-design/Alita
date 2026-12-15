@@ -1,3 +1,6 @@
+// ==========================================
+// 3. CONNECTEURS LLM, TENSION SHIELD V2 & CASCADES (nyx_llm.js)
+// ==========================================
 const axios = require('axios');
 const {
   VENICE_API_KEY,
@@ -19,7 +22,14 @@ const {
   supabase
 } = require('./nyx_config');
 const { FIREBASE_DB_URL, obtenirHorodatageParis } = require('./nyx_config');
-const { getEtatProfond, getMemoireCourte } = require('./nyx_etat');
+const {
+  getEtatProfond,
+  getMemoireCourte,
+  synchroniserQuotaGeminiFirebase,
+  peutAppelerModeleGemini,
+  enregistrerConsommationGemini,
+  signalerErreurQuotaGemini
+} = require('./nyx_etat');
 const { calculerModulationSomatique } = require('./nyx_coeur');
 
 // ==========================================
@@ -36,16 +46,12 @@ const SIGNATURES_MOTEURS = {
   "Mistral": "fréquence posée & froide — analytique, structurée, zéro affect"
 };
 
-let geminiFreeCooldowns = {}; // { modelName: timestampFinCooldown }
-
-function marquerCooldownGemini(modele, status) {
-  const dureeMs = status === 404 ? 15 * 60 * 1000 : 65 * 1000;
-  geminiFreeCooldowns[modele] = Date.now() + dureeMs;
+function marquerCooldownGemini(modele, status, messageErr = "") {
+  signalerErreurQuotaGemini(modele, status, messageErr);
 }
 
-function estGeminiDisponible(modele) {
-  const jusqua = geminiFreeCooldowns[modele] || 0;
-  return Date.now() >= jusqua;
+function estGeminiDisponible(modele, tokensEstimes = 800, role = 'chat') {
+  return peutAppelerModeleGemini(modele, tokensEstimes, role).autorise;
 }
 
 function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel = "courant") {
@@ -69,7 +75,8 @@ function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel 
 let cacheModelesGemini = { ts: 0, liste: [] };
 let cacheModelesVenice = { ts: 0, liste: [] };
 
-async function getModelesGeminiActifs(apiKey, prefererComplexe = false) {
+async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = 'chat', tokensEstimes = 800) {
+  await synchroniserQuotaGeminiFirebase(false);
   const now = Date.now();
   const envMod = String(MODEL_GEMINI || "").trim();
 
@@ -113,7 +120,7 @@ async function getModelesGeminiActifs(apiKey, prefererComplexe = false) {
     ? [...cacheModelesGemini.liste].sort((a, b) => scoreGem(b) - scoreGem(a))
     : ["gemini-4-carbon", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
 
-  return [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m));
+  return [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m, tokensEstimes, role));
 }
 
 async function getModelesVeniceActifs(filtreRegex = null) {
@@ -143,20 +150,8 @@ async function getModelesVeniceActifs(filtreRegex = null) {
 
 async function verifierBasculeEcoVenice(err) {
   const status = err?.response?.status;
-  if (status === 404 || status === 402) {
-    const etat = getEtatProfond();
-    if (!etat.modeEco) {
-      etat.modeEco = true;
-      console.warn(`🔋 [AUTO-ÉCO LLM] Erreur Venice HTTP ${status} détectée -> bascule automatique en mode /eco.`);
-      if (FIREBASE_DB_URL) {
-        await axios.put(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, {
-          actif: true,
-          auto: true,
-          raison: `Venice HTTP ${status}`,
-          date: obtenirHorodatageParis()
-        }).catch(() => {});
-      }
-    }
+  if (status === 402) {
+    console.warn(`💳 [VENICE CRÉDIT] HTTP 402 signalé — bascule ponctuelle sur les relais de secours pour ce tour.`);
   }
 }
 
@@ -257,6 +252,8 @@ async function rechercherWebTavily(query) {
 // ==========================================
 let cacheModelesOpenRouter = { ts: 0, liste: [] };
 let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
+let openRouterProviderCooldown = 0;
+let mistralProviderCooldown = 0;
 
 async function getModelesOpenRouterCandidats(modelCible) {
   const now = Date.now();
@@ -305,6 +302,7 @@ async function getModelesOpenRouterCandidats(modelCible) {
 
 async function appelerOpenRouter(systemInstruction, historiqueMessages, promptActuel, modelCible, temperature = 0.25, maxTokens = 850) {
   if (!OPENROUTER_API_KEY) throw new Error("Clé OPENROUTER_API_KEY absente.");
+  if (Date.now() < openRouterProviderCooldown) throw new Error("OpenRouter en pause 429.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
   for (const m of (historiqueMessages || []).slice(-16)) {
@@ -349,14 +347,18 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
     }
   }
 
+  if (derniereErr?.response?.status === 429) {
+    openRouterProviderCooldown = Date.now() + 90 * 1000;
+  }
   throw derniereErr || new Error("Relais OpenRouter saturé.");
 }
 
 async function appelerMistral(systemInstruction, historiqueMessages, promptActuel, temperature = 0.25, maxTokens = 850) {
   if (!MISTRAL_API_KEY) throw new Error("Clé MISTRAL_API_KEY absente.");
+  if (Date.now() < mistralProviderCooldown) throw new Error("Mistral en pause 429.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
-  for (const m of (historiqueMessages || []).slice(-20)) {
+  for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte && m.texte.trim().length > 0) {
       messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte.trim() });
     }
@@ -364,22 +366,28 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   messages.push({ role: "user", content: promptActuel });
 
   const tempMistral = Math.min(0.55, Number(temperature) || 0.45);
-  const res = await axios.post("https://api.mistral.ai/v1/chat/completions", {
-    model: MODEL_MISTRAL,
-    messages: messages,
-    temperature: tempMistral,
-    max_tokens: maxTokens
-  }, {
-    headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}`, 'Content-Type': 'application/json' },
-    timeout: 25000
-  });
-
-  return res.data?.choices?.[0]?.message?.content || "";
+  try {
+    const res = await axios.post("https://api.mistral.ai/v1/chat/completions", {
+      model: MODEL_MISTRAL,
+      messages: messages,
+      temperature: tempMistral,
+      max_tokens: maxTokens
+    }, {
+      headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}`, 'Content-Type': 'application/json' },
+      timeout: 8000
+    });
+    return res.data?.choices?.[0]?.message?.content || "";
+  } catch (err) {
+    if (err.response?.status === 429) {
+      mistralProviderCooldown = Date.now() + 90 * 1000;
+    }
+    throw err;
+  }
 }
 
-async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null) {
+async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null, role = 'chat') {
   if (!apiKey) throw new Error("Clé Gemini manquante.");
-  const modeleCible = modelOverride || MODEL_GEMINI || "gemini-3.5-flash-lite";
+  const modeleCible = modelOverride || MODEL_GEMINI || "gemini-2.5-flash";
 
   const contents = [];
   for (const m of (historiqueMessages || []).slice(-12)) {
@@ -389,9 +397,16 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   }
   contents.push({ role: "user", parts: [{ text: promptActuel }] });
 
+  const estPromptTok = Math.ceil((String(systemInstruction).length + String(promptActuel).length) / 3.5);
+  const checkQuota = peutAppelerModeleGemini(modeleCible, estPromptTok + (Number(maxTokens) || 400), role);
+  if (!checkQuota.autorise) {
+    throw new Error(`GEMINI_QUOTA_SKIP:${checkQuota.raison}`);
+  }
+
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleCible) + ":generateContent";
   try {
-    const genConfig = { temperature: temp, max_output_tokens: Math.max(Number(maxTokens) || 1024, 2048) };
+    const outTok = Math.max(Number(maxTokens) || 600, 1200);
+    const genConfig = { temperature: temp, max_output_tokens: outTok };
     if (/3\.|4-/.test(modeleCible)) {
       genConfig.thinking_config = { thinking_budget: 0 };
     }
@@ -402,8 +417,12 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
       generation_config: genConfig
     }, {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      timeout: 32000
+      timeout: role === 'subconscient' ? 16000 : 10000
     });
+
+    const usage = res.data?.usageMetadata;
+    const tokensReels = usage?.totalTokenCount || (estPromptTok + Math.ceil((res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "").length / 3.5));
+    enregistrerConsommationGemini(modeleCible, tokensReels, role);
 
     const candidate = res.data?.candidates?.[0];
     if (candidate?.finishReason === "SAFETY" || candidate?.finishReason === "PROHIBITED_CONTENT") {
@@ -412,8 +431,9 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
     return candidate?.content?.parts?.[0]?.text || "";
   } catch (err) {
     const st = err.response?.status;
+    const msgApi = err.response?.data?.error?.message || err.message || "";
     if (st === 429 || st === 404) {
-      marquerCooldownGemini(modeleCible, st);
+      marquerCooldownGemini(modeleCible, st, msgApi);
     }
     throw err;
   }
@@ -544,7 +564,7 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   return res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
 }
 
-async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 20000, maxTokens = null) {
+async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 9500, maxTokens = null) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
@@ -922,7 +942,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
     if (!skipVenice && (cibleAlt === 'venice' || cibleAlt === 'venice_dark') && VENICE_API_KEY) {
       try {
-        const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
+        const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
         if (res && res.trim().length > 0) {
           enregistrerBasculeMoteur("Venice", `bypass préventif (${raisonsStr})`, "libre");
           return res;
@@ -956,7 +976,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   // 1. Si Venice actif (hors /eco) : visage souche principal
   if (!skipVenice && estVenere && VENICE_API_KEY) {
     try {
-      const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
+      const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
       if (res && res.trim().length > 0) {
         enregistrerBasculeMoteur("Venice", "humeur électrique / sans filtre", "souche");
         return res;
@@ -966,7 +986,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
   if (!skipVenice && VENICE_API_KEY) {
     try {
-      const res = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
+      const res = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
       if (res && res.trim().length > 0) {
         enregistrerBasculeMoteur("Venice", "nominal", "souche");
         return res;
