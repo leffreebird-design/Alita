@@ -2274,9 +2274,9 @@ app.post('/telegram', (req, res) => {
 
           if (estArchive) {
             const entrees = extraireFichiersArchive(bufBrut, msg.document.file_name);
-            const fichiersUtiles = entrees.filter(e => /\.(obj|stl|3mf|scad|svg|dxf|pdf|docx|xlsx|xls|pptx|txt|md)$/i.test(e.nom));
+            const fichiersUtiles = entrees.filter(e => /\.(gd|tscn|tres|godot|cfg|gdshader|js|ts|py|json|obj|stl|3mf|scad|svg|dxf|pdf|docx|xlsx|xls|pptx|txt|md)$/i.test(e.nom));
             if (fichiersUtiles.length === 0) {
-              throw new Error("Aucun fichier exploitable (.pdf, .docx, .xlsx, .pptx, .obj, .stl, .3mf, .scad, .svg) trouvé dans cette archive.");
+              throw new Error("Aucun fichier exploitable (.gd, .tscn, .tres, .godot, .cfg, .gdshader, .js, .ts, .py, .json, .pdf, .docx, .xlsx, .pptx, .obj, .stl, .3mf, .scad, .svg) trouvé dans cette archive.");
             }
             const rapports = [];
             for (const p of fichiersUtiles) {
@@ -2323,6 +2323,12 @@ app.post('/telegram', (req, res) => {
                 typeP = "3mf_recu";
                 mimeP = "model/3mf";
                 rapports.push(`• ${resP}`);
+              } else if (/\.(gd|tscn|tres|godot|cfg|gdshader|js|ts|py|json|txt|md)$/i.test(pMin)) {
+                const txtCode = p.buffer.toString('utf8');
+                typeP = "code_recu";
+                mimeP = "text/plain";
+                resP = `Code "${p.nom}" (${txtCode.length} car.)`;
+                rapports.push(`=== FICHIER : ${p.nom} ===\n${txtCode.slice(0, 12000)}`);
               } else {
                 rapports.push(`• ${resP}`);
               }
@@ -2385,7 +2391,7 @@ app.post('/telegram', (req, res) => {
         mime === 'application/json' ||
         mime === 'application/javascript' ||
         mime === 'application/xml' ||
-        /\.(txt|js|json|py|md|html|htm|css|xml|sh|env|ts|jsx|tsx|c|cpp|h|cs|php|sql|yaml|yml|scad|svg|dxf|csv)$/i.test(fileName)
+        /\.(txt|js|json|py|md|html|htm|css|xml|sh|env|ts|jsx|tsx|c|cpp|h|cs|php|sql|yaml|yml|scad|svg|dxf|csv|gd|tscn|tres|godot|cfg|gdshader)$/i.test(fileName)
       ) {
         try {
           await envoyerTelegram(chatId, `⏳ _Lecture fichier "${msg.document.file_name}"..._`);
@@ -2526,6 +2532,10 @@ app.post('/telegram', (req, res) => {
               } else if (pMin.endsWith('.3mf')) {
                 resP = analyser3mfBuffer(p.buffer, p.nom);
                 rapports.push(`• ${resP}`);
+              } else if (/\.(gd|tscn|tres|godot|cfg|gdshader|js|ts|py|json|txt|md)$/i.test(pMin)) {
+                const txtCode = p.buffer.toString('utf8');
+                resP = `Code "${p.nom}" (${txtCode.length} car.)`;
+                rapports.push(`=== FICHIER : ${p.nom} ===\n${txtCode.slice(0, 12000)}`);
               } else {
                 rapports.push(`• ${resP}`);
               }
