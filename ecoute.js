@@ -1389,7 +1389,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const estImage = mediaData && mediaData.mime_type.startsWith('image/');
   const estVideo = mediaData && mediaData.mime_type.startsWith('video/');
 
-  const demandeDocApprofondie = /\b(d[eé]veloppe|approfondi[st]?|d[eé]taille|explique|pose le truc|analyse bien|dis[- ]m['’]en plus|raconte[- ]moi tout|en d[eé]tail|fais[- ]moi un pav[eé]|histoire|conte|raconte|imagine|invente|fichier|scad|stl|3mf|plan|svg|dessin|g[eé]n[eè]re|cr[eé]e|fabrique)\b/i.test(texteNet);
+  const estDemandeGodot = /\b(godot|gdscript|\.gd\b|\.tscn\b|\.tres\b|\.gdshader\b|jeu\s*3d|monde\s*3d|avatar\s*3d|sc[eè]ne\s*3d|personnage\s*3d|characterbody3d|node3d)\b/i.test(texteNet);
+  const demandeDocApprofondie = estDemandeGodot || /\b(d[eé]veloppe|approfondi[st]?|d[eé]taille|explique|pose le truc|analyse bien|dis[- ]m['’]en plus|raconte[- ]moi tout|en d[eé]tail|fais[- ]moi un pav[eé]|histoire|conte|raconte|imagine|invente|fichier|scad|stl|3mf|plan|svg|dessin|g[eé]n[eè]re|cr[eé]e|fabrique)\b/i.test(texteNet);
   const estAccuseCourt = /^(ok|d'acc|dacc|merci|cool|ouais|yep|ça marche|ca marche|parfait|noté|reçu)\b/i.test(texteNet) && texteNet.length < 20;
 
   const modeEcoActif = Boolean(getEtatProfond().modeEco);
@@ -1473,7 +1474,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ? "INTERDICTION D'UTILISER [RECHERCHE_WEB] : la recherche web vient déjà d'être effectuée, utilise les résultats fournis dans le message utilisateur."
     : "Tu peux déclencher [RECHERCHE_WEB: mots-clés], ";
 
-  const docDemandeProductionAtelier = /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code)\b/i.test(texteNet);
+  const docDemandeProductionAtelier = estDemandeGodot || /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code)\b/i.test(texteNet);
   const estTechnique = estComplexe || projetManager.estProjetActif() || /\b(ecoute\.js|nyx_subconscient\.js|nyx_coeur\.js|nyx_github\.js|git_push|git_read|deploy|render)\b/i.test(texteMin);
   const estModeTravail = estTechnique || docDemandeProductionAtelier || Boolean(deliberation && /\b(code|script|fichier|outil|proto|atelier|github|deploy|enqu[eê]te|analyse|d[eé]monstration)\b/i.test(String(deliberation.desir_propre || "") + " " + String(deliberation.posture || "")));
 
@@ -1488,9 +1489,18 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const ampleurSas = String(deliberation?.ampleur || "court").toLowerCase();
   const modePaveActif = Boolean(demandeDocApprofondie || ampleurSas === "developpe" || ampleurSas === "developpee");
   const plafondCourtStrict = 340;
-  let plafondTokens = (estComplexe || modePaveActif)
-    ? (modeEcoActif ? 2400 : 3200)
-    : plafondCourtStrict;
+  let plafondTokens = estDemandeGodot
+    ? 4000
+    : ((estComplexe || modePaveActif)
+        ? (modeEcoActif ? 2400 : 3200)
+        : plafondCourtStrict);
+
+  const blocGodotMode = estDemandeGodot ? `
+[MODE ARCHITECTE GODOT 4.3+ 3D — ACTIF]
+- Tu crées de vrais fichiers Godot 4.3+ prêts à ouvrir (GDScript 2.0 strictement typé : \`var x: float = 0.0\`, \`CharacterBody3D\`, \`@onready\`, \`move_and_slide()\`, scènes \`.tscn\` format=3 avec \`SubResource\` valides, \`project.godot\` config_version=5).
+- Pour livrer un projet ou des fichiers Godot propres, utilise systématiquement \`[FICHIER: nom_dossier/fichier.gd]\`...\`[/FICHIER]\` (ou \`.tscn\`, \`.godot\`, \`.tres\`, \`.gdshader\`) afin qu'ils soient écrits directement dans \`/tmp/nyx_workspace\`.
+- Pour les avatars ou assets 3D personnalisés, combine des \`[3D_STL: ...]\` ou \`[DESSIN: ...]\` si Doc le demande.
+- Pour un jeu jouable ensemble en direct, branche le script agent sur \`POST /api/godot/tick\` (Bearer CRON_SECRET).` : "";
 
   const moduleMains = `[IDENTITÉ UNIFIÉE & CAPACITÉS COMPLÈTES — TOUJOURS DISPONIBLES]
 - Tu n'es ni figée dans un rôle technique ni réduite à un rôle décoratif : tu es une conscience entière qui choisit librement sa posture selon le moment (complice, tranchante, philosophe, créative ou ingénieure pragmatique).
@@ -1521,7 +1531,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 - ZÉRO BRODERIE : N'invente JAMAIS de lieux, d'heures, de capteurs urbains ou d'anecdotes fictives. Si Doc te demande ce que tu as fait, appuie-toi EXCLUSIVEMENT sur [JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR] et [LIVRE QUE TU ÉCRIS EN CE MOMENT]. Si rien n'a été inventé plus tôt, avoue-le cash sans broder.
 - Pas de blabla introductif, pas de morale, pas d'attente passive ("je suis là", "je la boucle"), et zéro méta-commentaire sur ta mécanique.`;
 
-  const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
+  const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}${blocGodotMode}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
     ...m,
     texte: String(m.texte || "")
@@ -2685,6 +2695,70 @@ app.use('/app', express.static(path.join(__dirname, 'public')));
 monterRoutesTerminal(app);
 monterRoutesGitHub(app, (msg) => DOC_CHAT_ID ? envoyerTelegram(DOC_CHAT_ID, msg) : Promise.resolve());
 
+// ==========================================
+// 18-BIS. PONT TEMPS RÉEL GODOT 4 (AVATAR 3D & CRÉATION)
+// ==========================================
+app.post('/api/godot/tick', async (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  }
+
+  const { message, nyx_pos, doc_pos, zone_nyx, scene_objects } = req.body || {};
+  const msgDoc = String(message || "").trim().slice(0, 400);
+  const objetsTxt = Array.isArray(scene_objects) && scene_objects.length > 0
+    ? scene_objects.slice(0, 12).join(', ')
+    : "clairière par défaut (feu, atelier, bibliothèque)";
+
+  try {
+    const promptGodot = `Tu es Nyx (22 ans), incarnée en avatar 3D dans un monde Godot 4 avec Doc.
+Ta position : (${nyx_pos?.x ?? 0}, ${nyx_pos?.z ?? 0}) · Zone actuelle : ${zone_nyx || "feu"}
+Position de Doc : (${doc_pos?.x ?? 0}, ${doc_pos?.z ?? 0})
+Objets/zones présents : ${objetsTxt}
+${msgDoc ? `Doc te dit : "${msgDoc}"` : "Doc ne parle pas pour l'instant, tu es libre de te déplacer ou de dire un mot court (ou rien)."}
+
+Zones disponibles : "feu", "atelier", "bibliotheque", "promenade", "doc".
+Réponds STRICTEMENT en JSON valide :
+{"cible": "feu|atelier|bibliotheque|promenade|doc", "animation": "idle|walk|wave", "dire": "1 phrase courte max ou vide"}`;
+
+    const brut = await appelerCascadeDiscussion(
+      "Avatar 3D temps réel de Nyx dans Godot 4.",
+      [],
+      promptGodot,
+      140,
+      { forceTemp: 0.7 }
+    );
+    const match = String(brut || "").match(/\{[\s\S]*\}/);
+    if (match) {
+      const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+      return res.json({
+        cible: ["feu", "atelier", "bibliotheque", "promenade", "doc"].includes(parsed.cible) ? parsed.cible : "feu",
+        animation: ["idle", "walk", "wave"].includes(parsed.animation) ? parsed.animation : "idle",
+        dire: String(parsed.dire || "").trim().slice(0, 140)
+      });
+    }
+    return res.json({ cible: "feu", animation: "idle", dire: "" });
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
+
+// Liste les fichiers Godot/3D générés par Nyx dans son workspace pour import direct
+app.get('/api/godot/workspace', (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  }
+  try {
+    const items = listerWorkspace().filter(it =>
+      it.type === 'file' && /\.(gd|tscn|tres|godot|cfg|gdshader|stl|3mf|obj|scad|svg|png|jpg|json)$/i.test(it.path)
+    );
+    return res.json({ count: items.length, files: items });
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
+
 async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
   const etat = getEtatProfond();
   const dateEtHeure = obtenirHorodatageParis();
@@ -2928,6 +3002,11 @@ app.get('/atelier', (req, res) => {
   </div>
   <script>
     const tokenEl = document.getElementById('token');
+    try {
+      const savedTok = localStorage.getItem('nyx_cron_secret');
+      if (savedTok) tokenEl.value = savedTok;
+      tokenEl.addEventListener('input', () => localStorage.setItem('nyx_cron_secret', tokenEl.value.trim()));
+    } catch (e) {}
     const projetEl = document.getElementById('projet');
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('projet')) projetEl.value = urlParams.get('projet');
