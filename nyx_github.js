@@ -1,6 +1,6 @@
 // ============================================================================
 // NYX GITHUB — CONNECTEUR GITHUB API AVEC VALIDATION HUMAINE OBLIGATOIRE (HITL)
-// File d'attente multi-commits + rafraîchissement SHA anti-409
+// File d'attente multi-commits + rafraîchissement SHA anti-409 + PUSH DOSSIER ATOMIQUE
 // ============================================================================
 const axios = require('axios');
 const crypto = require('crypto');
@@ -158,15 +158,89 @@ function construireApercuDiff(ancienContenu, nouveauContenu) {
 }
 
 /**
- * Étape 1 (HITL) : Prépare le commit et l'ajoute à la file d'attente de validation humaine.
- * Si un commit en attente existe déjà pour le même repo/branche/chemin, il est remplacé proprement.
+ * Récupère tous les fichiers présents dans un sous-dossier du workspace.
+ */
+function listerFichiersDansDossierWorkspace(dossierBrut) {
+  const prefix = String(dossierBrut || "").trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!prefix) return [];
+  const tous = listerWorkspace().filter(f => f.type === 'file');
+  return tous
+    .map(f => String(f.path || "").replace(/\\/g, '/').replace(/^\/+/, ''))
+    .filter(p => p.startsWith(`${prefix}/`) && !p.includes('/.godot/') && !p.endsWith('.tmp'));
+}
+
+/**
+ * Étape 1 (HITL) : Prépare un commit de fichier OU de dossier complet et l'ajoute à la file d'attente.
+ * Si un chemin se termine par "/" ou correspond à un dossier du workspace, il passe automatiquement en mode dossier atomique.
  */
 async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuDirect, messageCommit, branche, explicationNyx }) {
   const repoNorm = normaliserRepo(repo);
-  const cheminNorm = normaliserCheminRepo(cheminRepo || fichierWorkspace);
+  const cheminBrut = String(cheminRepo || fichierWorkspace || "").trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const cheminSansSlash = cheminBrut.replace(/\/+$/, '');
   const brancheCible = String(branche || GITHUB_DEFAULT_BRANCH).trim() || 'main';
-  const msgCommit = String(messageCommit || `Update ${cheminNorm} via Nyx`).trim().slice(0, 180);
+  const msgCommit = String(messageCommit || `Update ${cheminSansSlash || 'workspace'} via Nyx`).trim().slice(0, 180);
 
+  // Détection automatique d'un push de DOSSIER (si pas de contenuDirect)
+  if (contenuDirect === undefined || contenuDirect === null || String(contenuDirect).length === 0) {
+    const cibleWs = String(fichierWorkspace || cheminBrut).trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const cibleDossier = cibleWs.replace(/\/+$/, '');
+    const fichiersDossier = listerFichiersDansDossierWorkspace(cibleDossier);
+
+    if (cibleWs.endsWith('/') || fichiersDossier.length > 0) {
+      if (fichiersDossier.length === 0) {
+        const dispos = listerWorkspace().filter(f => f.type === 'file').map(f => f.path);
+        const listeDispo = dispos.length > 0 ? dispos.join(', ') : '(workspace vide)';
+        throw new Error(`Dossier "${cibleDossier}/" vide ou absent du workspace. Fichiers présents : ${listeDispo}.`);
+      }
+
+      const items = [];
+      let totalOctets = 0;
+      for (const relPath of fichiersDossier) {
+        const lu = lireFichierWorkspace(relPath);
+        const oct = Buffer.byteLength(lu.contenu, 'utf8');
+        totalOctets += oct;
+        items.push({
+          chemin: normaliserCheminRepo(relPath),
+          contenu: lu.contenu,
+          octets: oct
+        });
+      }
+
+      const apercuDiff = [
+        `[PUSH DOSSIER ATOMIQUE — ${items.length} fichier(s), ${totalOctets} octets]`,
+        ...items.map(i => `• ${i.chemin} (${i.octets} o)`)
+      ].join('\n').slice(0, 1200);
+
+      const demandeDir = {
+        id: crypto.randomUUID().slice(0, 8),
+        statut: 'en_attente',
+        typePush: 'dir',
+        date: obtenirHorodatageParis(),
+        repo: repoNorm,
+        branche: brancheCible,
+        chemin: `${cibleDossier}/`,
+        messageCommit: msgCommit,
+        explicationNyx: String(explicationNyx || "").trim().slice(0, 400),
+        shaExistant: "",
+        nouveauFichier: false,
+        octets: totalOctets,
+        nbFichiers: items.length,
+        fichiers: items,
+        apercuDiff
+      };
+
+      const fileActuelle = await chargerFilePendingFirebase();
+      const sansDoublonCible = fileActuelle.filter(
+        item => !(item.repo === repoNorm && item.branche === brancheCible && item.chemin === demandeDir.chemin)
+      );
+      sansDoublonCible.push(demandeDir);
+      await sauvegarderFilePending(sansDoublonCible);
+      return demandeDir;
+    }
+  }
+
+  // Mode FICHIER UNIQUE (comportement historique)
+  const cheminNorm = normaliserCheminRepo(cheminBrut);
   let contenuFinal = "";
   if (contenuDirect !== undefined && contenuDirect !== null && String(contenuDirect).length > 0) {
     contenuFinal = String(contenuDirect);
@@ -203,6 +277,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
   const demande = {
     id: crypto.randomUUID().slice(0, 8),
     statut: 'en_attente',
+    typePush: 'file',
     date: obtenirHorodatageParis(),
     repo: repoNorm,
     branche: brancheCible,
@@ -226,8 +301,69 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
 }
 
 /**
+ * Commit atomique multi-fichiers via Git Data API (ref -> commit -> blobs -> tree -> commit -> patch ref).
+ */
+async function executerPushDossierAtomique(demande) {
+  const baseUrl = `https://api.github.com/repos/${demande.repo}`;
+  const headers = headersGitHub();
+
+  // 1. Dernier commit de la branche
+  const refRes = await axios.get(`${baseUrl}/git/ref/heads/${encodeURIComponent(demande.branche)}`, {
+    headers,
+    timeout: 12000
+  });
+  const latestCommitSha = refRes.data.object.sha;
+
+  // 2. Tree de base
+  const commitRes = await axios.get(`${baseUrl}/git/commits/${latestCommitSha}`, {
+    headers,
+    timeout: 12000
+  });
+  const baseTreeSha = commitRes.data.tree.sha;
+
+  // 3. Création des blobs
+  const treeItems = [];
+  for (const f of demande.fichiers) {
+    const blobRes = await axios.post(`${baseUrl}/git/blobs`, {
+      content: Buffer.from(f.contenu, 'utf8').toString('base64'),
+      encoding: 'base64'
+    }, { headers, timeout: 15000 });
+
+    treeItems.push({
+      path: f.chemin,
+      mode: '100644',
+      type: 'blob',
+      sha: blobRes.data.sha
+    });
+  }
+
+  // 4. Création du nouveau tree
+  const treeRes = await axios.post(`${baseUrl}/git/trees`, {
+    base_tree: baseTreeSha,
+    tree: treeItems
+  }, { headers, timeout: 15000 });
+
+  // 5. Création du commit unique
+  const newCommitRes = await axios.post(`${baseUrl}/git/commits`, {
+    message: demande.messageCommit,
+    tree: treeRes.data.sha,
+    parents: [latestCommitSha]
+  }, { headers, timeout: 15000 });
+
+  // 6. Mise à jour du pointeur de branche
+  await axios.patch(`${baseUrl}/git/refs/heads/${encodeURIComponent(demande.branche)}`, {
+    sha: newCommitRes.data.sha,
+    force: false
+  }, { headers, timeout: 12000 });
+
+  return {
+    commitSha: newCommitRes.data.sha.slice(0, 7),
+    htmlUrl: newCommitRes.data.html_url || `https://github.com/${demande.repo}/tree/${demande.branche}/${demande.chemin.replace(/\/+$/, '')}`
+  };
+}
+
+/**
  * Étape 2 (HITL) : Exécute réellement le commit sur GitHub APRÈS validation explicite de Doc.
- * Rafraîchit automatiquement le SHA distant juste avant le PUT pour éviter tout 409 Conflict.
  */
 async function executerPushValide(idAttendu = "") {
   const file = await chargerFilePendingFirebase();
@@ -245,36 +381,45 @@ async function executerPushValide(idAttendu = "") {
       : "Aucun push GitHub en attente de validation.");
   }
 
-  // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
-  let shaActuel = demande.shaExistant || "";
-  try {
-    const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
-    if (distant && distant.type === 'file' && distant.sha) {
-      shaActuel = distant.sha;
+  let commitSha = "ok";
+  let htmlUrl = "";
+
+  if (demande.typePush === 'dir' && Array.isArray(demande.fichiers)) {
+    const resDir = await executerPushDossierAtomique(demande);
+    commitSha = resDir.commitSha;
+    htmlUrl = resDir.htmlUrl;
+  } else {
+    // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
+    let shaActuel = demande.shaExistant || "";
+    try {
+      const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
+      if (distant && distant.type === 'file' && distant.sha) {
+        shaActuel = distant.sha;
+      }
+    } catch (eCheck) {
+      if (eCheck?.response?.status === 404) {
+        shaActuel = "";
+      }
     }
-  } catch (eCheck) {
-    if (eCheck?.response?.status === 404) {
-      shaActuel = "";
+
+    const url = `https://api.github.com/repos/${demande.repo}/contents/${demande.chemin.split('/').map(encodeURIComponent).join('/')}`;
+    const payload = {
+      message: demande.messageCommit,
+      content: Buffer.from(demande.contenu, 'utf8').toString('base64'),
+      branch: demande.branche
+    };
+    if (shaActuel) {
+      payload.sha = shaActuel;
     }
+
+    const res = await axios.put(url, payload, {
+      headers: headersGitHub(),
+      timeout: 15000
+    });
+
+    commitSha = res.data?.commit?.sha?.slice(0, 7) || "ok";
+    htmlUrl = res.data?.content?.html_url || `https://github.com/${demande.repo}/blob/${demande.branche}/${demande.chemin}`;
   }
-
-  const url = `https://api.github.com/repos/${demande.repo}/contents/${demande.chemin.split('/').map(encodeURIComponent).join('/')}`;
-  const payload = {
-    message: demande.messageCommit,
-    content: Buffer.from(demande.contenu, 'utf8').toString('base64'),
-    branch: demande.branche
-  };
-  if (shaActuel) {
-    payload.sha = shaActuel;
-  }
-
-  const res = await axios.put(url, payload, {
-    headers: headersGitHub(),
-    timeout: 15000
-  });
-
-  const commitSha = res.data?.commit?.sha?.slice(0, 7) || "ok";
-  const htmlUrl = res.data?.content?.html_url || `https://github.com/${demande.repo}/blob/${demande.branche}/${demande.chemin}`;
 
   const restante = file.filter(item => item.id !== demande.id);
   await sauvegarderFilePending(restante);
@@ -304,11 +449,13 @@ async function annulerPushEnAttente(idCible = "") {
 }
 
 function formaterDemandeValidationTelegram(demande) {
-  const actionType = demande.nouveauFichier ? "CRÉATION" : "MODIFICATION";
+  const actionType = demande.typePush === 'dir'
+    ? `DOSSIER (${demande.nbFichiers} fichiers)`
+    : (demande.nouveauFichier ? "CRÉATION" : "MODIFICATION");
   return [
     `🛑 *PUSH GITHUB EN ATTENTE (${demande.id})*`,
     `• *Dépôt :* \`${demande.repo}\` _(${demande.branche})_`,
-    `• *Fichier (${actionType}) :* \`${demande.chemin}\` _(${demande.octets} octets)_`,
+    `• *Cible (${actionType}) :* \`${demande.chemin}\` _(${demande.octets} octets)_`,
     `• *Commit :* "${demande.messageCommit}"`,
     demande.explicationNyx ? `• *Pourquoi :* _${demande.explicationNyx}_` : "",
     `\n*Aperçu :*\n\`\`\`\n${demande.apercuDiff.slice(0, 1400)}\n\`\`\``,
@@ -317,9 +464,12 @@ function formaterDemandeValidationTelegram(demande) {
 }
 
 function construireClavierValidationGitHub(demande) {
+  const label = demande.typePush === 'dir'
+    ? `✅ Push ${demande.chemin} (${demande.nbFichiers})`
+    : `✅ Push ${demande.chemin.split('/').pop()}`;
   return {
     inline_keyboard: [[
-      { text: `✅ Push ${demande.chemin.split('/').pop()}`, callback_data: `git_ok:${demande.id}` },
+      { text: label, callback_data: `git_ok:${demande.id}` },
       { text: "❌ Annuler", callback_data: `git_non:${demande.id}` }
     ]]
   };
@@ -338,7 +488,7 @@ function monterRoutesGitHub(app, notifierTelegram = null) {
   app.get('/api/github/pending', verifierAuthGitHub, async (req, res) => {
     const file = await chargerFilePendingFirebase();
     if (!file || file.length === 0) return res.json({ pending: null, queue: [] });
-    const resumeListe = file.map(({ contenu, ...rest }) => rest);
+    const resumeListe = file.map(({ contenu, fichiers, ...rest }) => rest);
     return res.json({
       pending: resumeListe[resumeListe.length - 1],
       queue: resumeListe
