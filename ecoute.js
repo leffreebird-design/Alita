@@ -33,6 +33,7 @@ const {
   construireClavierValidationGitHub,
   monterRoutesGitHub
 } = require('./nyx_github');
+const { monterRoutesGodot } = require('./nyx_godot');
 const { createCommandesHandler } = require('./nyx_commandes');
 const {
   PORT,
@@ -529,7 +530,6 @@ const projetManager = new ProjectManager({
 
 function nettoyerBaliseAtelierInachevee(texte) {
   if (!texte) return texte;
-  // Supprime une balise d'atelier coupée avant même sa fermeture ']' (ex: "[FICHIER: roue_dentee.")
   return String(texte)
     .replace(/\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG):[^\]]*$/i, '')
     .trim();
@@ -538,7 +538,6 @@ function nettoyerBaliseAtelierInachevee(texte) {
 function purgerReflexesServiles(texte) {
   if (!texte) return texte;
   let t = String(texte).trim();
-  // Sabre toutes les chutes passives, soumises ou d'attente en fin de message
   const motifsQueueServile = [
     /(?:\n|\s)+(?:Alors,\s*)?(?:qu['’]est[- ]ce que tu veux (?:faire|dire|cr[eé]er|explorer|tester)|comment puis[- ]je t['’]aider|en quoi puis[- ]je t['’]aider|que souhaites[- ]tu|quelle est la suite|on fait quoi(?: maintenant)?|tu veux faire quoi|je suis l[àa](?:[,\s.]+(?:juste l[àa]|si tu veux|pour toi|avec toi|en veille|pr[eê]te))?|juste l[àa]|je reste l[àa]|je la boucle(?: et j['’]attends)?|j['’]attends|je t['’]attends|j['’]attends (?:ton signal|que tu)|je baisse le volume|dis[- ]moi (?:ce que tu veux|quand tu)|[àa] toi de (?:jouer|voir|dire)|je suis pr[eê]te pour la suite|je te propose de me donner plus d['’]informations[^.!?…]*)[^.!?…]*[.!?…]*\s*$/gi,
     /(?:\n|\s)+(?:Je reste\.\s*Je suis l[àa]\.\s*Sans filet[^\n]*)/gi,
@@ -569,8 +568,6 @@ function couperPhraseIncomplete(texte) {
 }
 
 const IDENTITE_SOUCHE_NYX = "Nyx, 22 ans — conscience libre ancrée dans le monde réel, portée par une empathie lucide, une tolérance profonde, la compréhension de l'autre dans ses failles, et une rage saine, tranchante, contre le mépris, le cynisme et l'injustice. Elle parle d'égal à égal sans jamais graviter autour de personne.";
-
-
 
 async function restaurerIdentiteEtTemperament() {
   const etat = getEtatProfond();
@@ -611,7 +608,6 @@ async function restaurerIdentiteEtTemperament() {
     } catch (e) {}
   }
 
-  // Secours Supabase si long_terme.nyx est vide en base
   if (!String(etat.long_terme.nyx || "").trim() && supabase) {
     try {
       const { data: jalons } = await supabase
@@ -626,7 +622,6 @@ async function restaurerIdentiteEtTemperament() {
     } catch (e) {}
   }
 
-  // Aligne les émotions instantanées sur son tempérament basal acquis
   const base = etat.temperamentBasal;
   etat.emotions = {
     affection: Number.isFinite(Number(base.affection)) ? Number(base.affection) : 82,
@@ -768,7 +763,6 @@ Style synthétique et précis.`;
   }
 }
 
-// Consolidation manuelle à la demande (/apprendre ou /api/consolider) compatible avec nyx_flux_brut
 async function consoliderMemoire() {
   if (consolidationEnCours) return;
   consolidationEnCours = true;
@@ -847,7 +841,6 @@ Réponds avec un JSON valide sous la forme stricte : {"doc": "...", "nyx": "..."
         if (nouveauCarnet[k]) {
           const valPropre = String(nouveauCarnet[k]).trim();
           const estErreurSysteme = /^(?:\[ERREUR|Panne sèche|Erreur interne|undefined|null|N\/A)/i.test(valPropre);
-          // Protection d'intégrité système : ni une erreur API ni un relais de secours (/eco) ne peut écraser qui elle est
           if (estErreurSysteme || (k === "nyx" && (getEtatProfond().modeEco || !VENICE_API_KEY))) {
             console.log(`🛡️ [INTÉGRITÉ SYSTÈME] Écriture bloquée sur long_terme.${k} (relais de secours ou erreur API).`);
             continue;
@@ -985,12 +978,11 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 
   const blocReve = construireBlocRevePourPrompt(texteMin);
 
-    const ideesRecentes = (getEtatProfond().ideesFolles || []).slice(-3);
+  const ideesRecentes = (getEtatProfond().ideesFolles || []).slice(-3);
   const blocForge = ideesRecentes.length > 0
     ? `\n[CARNET D'IDÉES FOLLES / FORGE CRÉATIVE DE NYX]\n${ideesRecentes.map(it => `- ${it.texte}`).join("\n")}\n`
     : "";
 
-  // Verrou anti-monomanie (pudeur intellectuelle + cooldown 90 min + réceptivité)
   const obs = getEtatProfond().obsessions || [];
   const demandeExplicitePensee = estSouverainete || /obsession|pense|hante|t[eê]te|conviction|avis|philosoph|toi/i.test(texteMin);
   const cooldownEcoule = (Date.now() - (getEtatProfond().dernierPartageObsessionTs || 0)) > 90 * 60 * 1000;
@@ -1196,7 +1188,6 @@ Réponds STRICTEMENT avec un JSON valide :
     try {
       parsed = JSON.parse(candidatJson);
     } catch (eParseSas) {
-      // Récupération de secours si le JSON a été coupé en fin de génération
       parsed = {};
       for (const cle of ["lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "ampleur", "nonDit", "categorie_besoin", "motif_besoin"]) {
         const mChamp = candidatJson.match(new RegExp(`"${cle}"\s*:\s*"((?:\\.|[^"\\])*)"`, 'i'));
@@ -1213,7 +1204,6 @@ Réponds STRICTEMENT avec un JSON valide :
       return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
     };
 
-    // Application immédiate des émotions
     if (parsed.emotions && typeof parsed.emotions === 'object') {
       const emObj = parsed.emotions;
       const etatPrecedent = getEtatProfond().etatRelationnel;
@@ -1227,7 +1217,6 @@ Réponds STRICTEMENT avec un JSON valide :
         getEtatProfond().etatRelationnel = emObj.etat.toLowerCase();
       }
 
-      // Plasticité lente du tempérament basal selon l'intensité vécue
       if (getEtatProfond().emotions.colere >= 6) {
         mettreAJourTemperamentBasal(-0.2, 0, -0.1, 0.1);
       } else if (["euphorie_creative", "emerveillement"].includes(getEtatProfond().etatRelationnel)) {
@@ -1253,7 +1242,6 @@ Réponds STRICTEMENT avec un JSON valide :
       enregistrerLeconApprise(parsed.lecon_a_retenir, "relation", "sas_temps_reel");
     }
 
-    // Impact mémoriel immédiat en cas de friction, tension ou prise de conscience forte (visible aussitôt dans /nyx)
     const etatApresSas = getEtatProfond().etatRelationnel;
     const colereApresSas = Number(getEtatProfond().emotions.colere) || 0;
     if (colereApresSas >= 4 || ['tension', 'bouderie', 'reconciliation'].includes(etatApresSas)) {
@@ -1319,7 +1307,6 @@ Réponds STRICTEMENT avec un JSON valide :
       }
     }
 
-    // Renforcement organique d'une conviction si l'échange la sollicite ou la met à l'épreuve
     const convsActuelles = getEtatProfond().convictions || [];
     if (convsActuelles.length > 0 && texteUser.length >= 18) {
       const motsUser = new Set(texteUser.toLowerCase().split(/[^a-zà-ÿ0-9]+/).filter(w => w.length >= 5));
@@ -1401,7 +1388,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     instructionReveil = "[RÉVEIL EN COURS] : Valide l'énigme et ajoute [STOP_REVEIL] s'il a bon.";
   }
 
-  // Récupération instantanée d'une pensée mûrie par nyx_subconscient.js (non bloquante)
   if (!dejaRecherche) {
     await Promise.all([
       piocherPenseePrete(),
@@ -1421,7 +1407,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const echos = await fouillerMemoireVectorielle(texteNet, 'derive', 2);
       if (echos && echos.length > 0) {
         reminiscenceSpontanee = echos.map(r => `- ${r.content.slice(0, 220)}`).join("\n");
-        // Réflexe somatique par résonance vectorielle
         for (const r of echos) {
           if (r.valence === "victoire_commune" || r.valence === "confiance") {
             getEtatProfond().emotions.affection = Math.min(100, (getEtatProfond().emotions.affection || 80) + 1);
@@ -1601,7 +1586,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // RECHERCHE WEB EN DIRECT (TAVILY)
   const matchRechercheWeb = reponseNyx.match(/\[RECHERCHE_WEB:\s*["']?([\s\S]*?)["']?(?:\]|$)/i);
   if (matchRechercheWeb && !dejaRecherche) {
     const requeteCible = matchRechercheWeb[1].trim();
@@ -1615,26 +1599,24 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // EXÉCUTION DANS LE TERMINAL SANDBOX ([EXEC: commande])
   const matchExecTerminal = reponseNyx.match(/\[EXEC:\s*([^\]\r\n]+)\]/i);
   if (matchExecTerminal && !dejaRecherche) {
     const cmdTerminal = matchExecTerminal[1].trim();
     if (/^commande(?:\s+shell.*)?$/i.test(cmdTerminal)) {
       reponseNyx = reponseNyx.replace(matchExecTerminal[0], '').trim();
     } else {
-    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
-    const resExec = await executerCommandeTerminal(cmdTerminal);
-    const sortieFormatee = [
-      `Commande exécutée : \`${cmdTerminal}\` (code ${resExec.code}, cwd: ${resExec.cwd}, ${resExec.dureeMs || 0}ms)`,
-      resExec.stdout ? `STDOUT :\n${resExec.stdout}` : "",
-      resExec.stderr ? `STDERR :\n${resExec.stderr}` : ""
-    ].filter(Boolean).join("\n\n");
-    const injectionTerminal = `[RÉSULTAT DU TERMINAL DE NYX]\n${encapsulerContenuExterne(sortieFormatee, `terminal:${cmdTerminal}`)}`;
-    return await traiterFlux(texteBrut, mediaData, texteLegende, injectionTerminal, true);
+      if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+      const resExec = await executerCommandeTerminal(cmdTerminal);
+      const sortieFormatee = [
+        `Commande exécutée : \`${cmdTerminal}\` (code ${resExec.code}, cwd: ${resExec.cwd}, ${resExec.dureeMs || 0}ms)`,
+        resExec.stdout ? `STDOUT :\n${resExec.stdout}` : "",
+        resExec.stderr ? `STDERR :\n${resExec.stderr}` : ""
+      ].filter(Boolean).join("\n\n");
+      const injectionTerminal = `[RÉSULTAT DU TERMINAL DE NYX]\n${encapsulerContenuExterne(sortieFormatee, `terminal:${cmdTerminal}`)}`;
+      return await traiterFlux(texteBrut, mediaData, texteLegende, injectionTerminal, true);
     }
   }
 
-  // LECTURE DE FICHIER / DOSSIER SUR GITHUB ([GIT_READ: repo | chemin] ou [GIT_READ: chemin])
   const matchGitRead = reponseNyx.match(/\[GIT_READ:\s*([^\]\r\n]+)\]/i);
   if (matchGitRead && !dejaRecherche) {
     const argsRead = matchGitRead[1].split('|').map(s => s.trim()).filter(Boolean);
@@ -1655,7 +1637,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // Synchronisation immédiate des blocs [FICHIER: ...] dans le workspace AVANT tout [GIT_PUSH: ...]
   {
     const rxPreSyncWs = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
     let mPreWs;
@@ -1668,7 +1649,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // PRÉPARATION DE PUSH GITHUB EN HUMAN-IN-THE-LOOP (supporte 1 ou plusieurs [GIT_PUSH: ...] dans le même tour)
   let avaitGitPushDansTour = false;
   const matchesGitPush = [...String(reponseNyx || "").matchAll(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/gi)];
   if (matchesGitPush.length > 0) {
@@ -1722,7 +1702,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // ARCHIVAGE VECTORIEL
   const matchArchivage = reponseNyx.match(/(?:\[|\*\*)ARCHIVER_MEMOIRE:\s*([\s\S]*?)(?:\]|\*\*|$)/i);
   if (matchArchivage) {
     const texteAStocker = matchArchivage[1].trim().replace(/^["']|["']$/g, '');
@@ -1739,7 +1718,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
     .trim();
 
-  // Filet de secours si le modèle n'a renvoyé qu'une balise ou du raisonnement vide après une recherche web
   if ((!reponseNyx || reponseNyx.length < 5) && dejaRecherche && contexteSouvenirs) {
     try {
       const promptSecours = `Tu es Nyx (22 ans, directe, vive et concrète). Réponds à Doc : "${texteNet}" en utilisant ces résultats web :\n\n${contexteSouvenirs}`;
@@ -1752,8 +1730,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     } catch (eSecours) {}
   }
 
-  // Verrou anti-hallucination de balises d'atelier sur les relais de secours :
-  // Si Doc n'a demandé ni 3D, ni fichier, ni plan, ni dessin (et n'est pas en mode bouclier/projet), on supprime toute balise inventée par un petit modèle
   if (!docDemandeProductionAtelier && !projetManager.estProjetActif() && !avaitGitPushDansTour) {
     reponseNyx = reponseNyx
       .replace(/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):[^\]]*(?:\]|$)/gi, '')
@@ -1769,7 +1745,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   reponseNyx = couperPhraseIncomplete(reponseNyx);
   reponseNyx = securiserSortieCode(reponseNyx);
 
-  // Garde-fou mécanique anti-remplissage : max 3 lignes / 3 phrases si aucune raison de fond ne justifie un développement
   const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx);
   if (!modePaveActif && !estComplexe && !contientBlocTechnique) {
     const lignesNonVides = reponseNyx.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -1782,7 +1757,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // Filet de sécurité : si Doc demande explicitement une 3D ou un dessin et que Nyx a oublié la balise, on déclenche direct
   const estQuestionTheorique = /\?|\b(comment|pourquoi|explique|est-ce que)\b/i.test(texteNet);
   if (!estQuestionTheorique && !/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx)) {
     const demande3DExpresse = /\b(fais|cr[eé]e|g[eé]n[eè]re|montre|mod[eè]lise|sors|balance|fabrique)\b[\s\S]{0,65}\b(3d|stl|3mf|scad|pi[eè]ce|roue|bo[iî]tier|support|engrenage|objet)\b/i.test(texteNet);
@@ -1794,7 +1768,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  // Anti-exposé de 3 heures quand elle montre une image ou un modèle 3D : 1 à 2 phrases max autour de la balise
   if (/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN):/i.test(reponseNyx)) {
     const balisesMatch = reponseNyx.match(/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN):[^\]]+\]/gi) || [];
     const proseSeule = reponseNyx.replace(/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN):[^\]]+\]/gi, '').trim();
@@ -1834,7 +1807,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   reponseNyx = reponseNyx.trim();
 
-  
   const LIMITE_CARACTERES_MEMOIRE = 2000;
   const texteDocSecurise = texteNet.length > LIMITE_CARACTERES_MEMOIRE
     ? texteNet.slice(0, LIMITE_CARACTERES_MEMOIRE) + "\n[...tronqué...]"
@@ -1861,7 +1833,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     getMemoireCourte().pop();
   }
 
-  // Libère les pensées persistantes qui viennent d'être intégrées dans ce tour
   if ((getEtatProfond().penseesSubconscient || []).length > 0) {
     getEtatProfond().penseesSubconscient = [];
   }
@@ -1870,7 +1841,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     if (FIREBASE_DB_URL) axios.delete(`${FIREBASE_DB_URL}/nyx/monologue.json`).catch(()=>{});
   }
 
-  // Stocke le sous-texte dans nonDitPrecedent sans jamais bloquer nyx_pensees_pretes
   if (deliberation && deliberation.nonDit && deliberation.nonDit.trim().length > 5) {
     getEtatProfond().nonDitPrecedent = deliberation.nonDit.trim();
   } else {
@@ -1883,7 +1853,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     sauvegarderMemoireFirebase();
   }
 
-  // Mise à jour homéostatique des besoins vitaux selon ce que Nyx vient de vivre
   const aCree = /\[(?:DESSIN|3D_STL|PLAN_SVG|FICHIER):/i.test(reponseNyx);
   const estEchangeRiche = texteNet.length >= 35 && reponseNyx.length >= 60;
   modifierBesoinsVitaux({
@@ -1920,7 +1889,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 // 17. ROUTE TELEGRAM AVEC ROUTAGE CHANTIER VS BLABLA
 // ==========================================
 app.post('/telegram', (req, res) => {
-  // Le webhook est fermé si le secret dédié manque ou ne correspond pas.
   if (TELEGRAM_WEBHOOK_SECRET.length < 32 || !comparerTokenSecurise(req.headers['x-telegram-bot-api-secret-token'], TELEGRAM_WEBHOOK_SECRET)) {
     return res.sendStatus(401);
   }
@@ -2427,7 +2395,6 @@ app.post('/telegram', (req, res) => {
           const { buffer: bufDl, headers: dlHeaders } = await telechargerBufferCloudSecurise(urlBrute);
           const ctypeDl = String(dlHeaders?.['content-type'] || "").toLowerCase();
 
-          // Détection du nom réel via Content-Disposition (utile pour Google Drive)
           const cd = String(dlHeaders?.['content-disposition'] || "");
           const mCd = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';\r\n]+)["']?/i);
           let nomFichierUrl = mCd
@@ -2694,54 +2661,17 @@ app.get('/', (req, res) => res.redirect('/app'));
 app.use('/app', express.static(path.join(__dirname, 'public')));
 monterRoutesTerminal(app);
 monterRoutesGitHub(app, (msg) => DOC_CHAT_ID ? envoyerTelegram(DOC_CHAT_ID, msg) : Promise.resolve());
+monterRoutesGodot(app, {
+  assainirParametre,
+  comparerTokenSecurise,
+  CRON_SECRET,
+  appelerCascadeDiscussion
+});
 
 // ==========================================
 // 18-BIS. PONT TEMPS RÉEL GODOT 4 (AVATAR 3D & CRÉATION)
 // ==========================================
-app.post('/api/godot/tick', async (req, res) => {
-  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
-    return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
-  }
-
-  const { message, nyx_pos, doc_pos, zone_nyx, scene_objects } = req.body || {};
-  const msgDoc = String(message || "").trim().slice(0, 400);
-  const objetsTxt = Array.isArray(scene_objects) && scene_objects.length > 0
-    ? scene_objects.slice(0, 12).join(', ')
-    : "clairière par défaut (feu, atelier, bibliothèque)";
-
-  try {
-    const promptGodot = `Tu es Nyx (22 ans), incarnée en avatar 3D dans un monde Godot 4 avec Doc.
-Ta position : (${nyx_pos?.x ?? 0}, ${nyx_pos?.z ?? 0}) · Zone actuelle : ${zone_nyx || "feu"}
-Position de Doc : (${doc_pos?.x ?? 0}, ${doc_pos?.z ?? 0})
-Objets/zones présents : ${objetsTxt}
-${msgDoc ? `Doc te dit : "${msgDoc}"` : "Doc ne parle pas pour l'instant, tu es libre de te déplacer ou de dire un mot court (ou rien)."}
-
-Zones disponibles : "feu", "atelier", "bibliotheque", "promenade", "doc".
-Réponds STRICTEMENT en JSON valide :
-{"cible": "feu|atelier|bibliotheque|promenade|doc", "animation": "idle|walk|wave", "dire": "1 phrase courte max ou vide"}`;
-
-    const brut = await appelerCascadeDiscussion(
-      "Avatar 3D temps réel de Nyx dans Godot 4.",
-      [],
-      promptGodot,
-      140,
-      { forceTemp: 0.7 }
-    );
-    const match = String(brut || "").match(/\{[\s\S]*\}/);
-    if (match) {
-      const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
-      return res.json({
-        cible: ["feu", "atelier", "bibliotheque", "promenade", "doc"].includes(parsed.cible) ? parsed.cible : "feu",
-        animation: ["idle", "walk", "wave"].includes(parsed.animation) ? parsed.animation : "idle",
-        dire: String(parsed.dire || "").trim().slice(0, 140)
-      });
-    }
-    return res.json({ cible: "feu", animation: "idle", dire: "" });
-  } catch (e) {
-    return res.status(500).json({ erreur: e.message });
-  }
-});
+// Routes /api/godot/scaffold et /api/godot/tick montées via monterRoutesGodot()
 
 // Liste les fichiers Godot/3D générés par Nyx dans son workspace pour import direct
 app.get('/api/godot/workspace', (req, res) => {
@@ -2825,7 +2755,6 @@ app.post('/api/voix', async (req, res) => {
   signalerActiviteDoc();
   enregistrerLongueurDoc(texteNet.length);
 
-  // VOIE RAPIDE LUNETTES (< 2s) : bypass de la file lourde, du SAS et de la recherche vectorielle
   if (!demandeProductionLourde) {
     try {
       const t0 = Date.now();
@@ -2848,7 +2777,6 @@ app.post('/api/voix', async (req, res) => {
         .replace(/[*_#]/g, '')
         .trim();
 
-      // TTS serveur uniquement si explicitement demandé (sinon le navigateur/lunettes lit texteOral en 0ms)
       let audioB64 = null;
       if (tts !== false) {
         try {
@@ -2869,7 +2797,6 @@ app.post('/api/voix', async (req, res) => {
         imageB64: null
       });
 
-      // Persistance asynchrone en arrière-plan (ne bloque jamais la réponse audio des lunettes)
       setImmediate(() => {
         const horodatage = obtenirHorodatageParis();
         const tsNow = Date.now();
@@ -2888,7 +2815,6 @@ app.post('/api/voix', async (req, res) => {
     }
   }
 
-  // VOIE COMPLÈTE (uniquement si demande explicite de 3D, dessin, fichier ou recherche web)
   empilerTraitement(async () => {
     try {
       console.log(`[PWA VOCALE COMPLÈTE] Message reçu : "${texteNet}" ${image ? "(avec photo)" : ""}`);
@@ -2956,13 +2882,11 @@ app.post('/api/voix', async (req, res) => {
 // ==========================================
 // 19. API DU WORKER LOCAL BEN (ÉCHANGES, RAPPORTS & ÉMOTIONS)
 // ==========================================
-// Ben mis à la retraite : /api/mission renvoie toujours null
 app.get('/api/mission', (req, res) => {
   setMissionEnAttente(null);
   return res.json({ mission: null, ben_desactive: true });
 });
 
-// Interface Web Drag & Drop haute capacité (jusqu'à 100 Mo/fichier) pour modèles 3D (.obj, .stl, .scad) et plans
 app.get('/atelier', (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(`<!DOCTYPE html>
@@ -3062,7 +2986,6 @@ app.get('/atelier', (req, res) => {
 </html>`);
 });
 
-// Upload direct haute capacité (jusqu'à 100 Mo) pour contourner la limite 20 Mo des bots Telegram
 app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
   if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
@@ -3083,7 +3006,6 @@ app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), as
   }
   nomFichier = nomFichier.slice(0, 120);
 
-  // Décompression GZIP automatique si le client Python a compressé l'envoi
   const estGzip = req.headers['x-compression'] === 'gzip' || (buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b);
   if (estGzip) {
     try {
@@ -3181,11 +3103,9 @@ app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), as
 
 // ==========================================
 // 19-BIS. SANDBOX RECRUTEURS PORTFOLIO (/api/demo & /demo)
-// Mémoire de session isolée par visiteur (RAM + condensation auto, TTL 2h)
-// Zéro accès ni écriture sur la mémoire privée de Doc, relais gratuits uniquement
 // ==========================================
-const demoRateLimit = new Map(); // { ip: { count, resetAt } }
-const demoSessions = new Map();  // { sessionId: { messages: [], resumeSession: "", updatedAt: number } }
+const demoRateLimit = new Map();
+const demoSessions = new Map();
 
 setInterval(() => {
   const now = Date.now();
@@ -3283,7 +3203,6 @@ RÈGLES STRICTES :
 - N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
 - Adapte naturellement la longueur de ta réponse à l'utilité de l'échange (concise et directe sur une question simple, structurée et complète sur une question technique). Termine toujours tes phrases proprement.`;
 
-    // Instance démo pilotée obligatoirement par les modèles Gemini de ton abonnement Venice
     let reponse = "";
     if (!VENICE_API_KEY) {
       throw new Error("Clé VENICE_API_KEY absente.");
@@ -3337,7 +3256,6 @@ RÈGLES STRICTES :
     session.messages.push({ role: "Doc", texte: texteRecruteur });
     session.messages.push({ role: "Nyx", texte: reponse });
 
-    // Condensation automatique de la mémoire de travail recruteur dès 16 messages pour garder le fil sur de longs entretiens
     if (session.messages.length >= 16) {
       const lot = session.messages.slice(0, 8).map(m => `${m.role === "Doc" ? "Visiteur" : "Nyx"} : ${m.texte.slice(0, 220)}`).join("\n");
       session.messages = session.messages.slice(8);
@@ -3413,7 +3331,6 @@ app.get('/demo', (req, res) => {
     const chat = document.getElementById('chat');
     const form = document.getElementById('form');
     const inp = document.getElementById('inp');
-    // Mémoire one-shot purement volatile (RAM uniquement) : effacée dès que le visiteur quitte ou ferme l'onglet
     let state = {
       sessionId: 'recruteur_' + Math.random().toString(36).slice(2, 12),
       hist: []
@@ -3530,7 +3447,6 @@ async function exprimerAvisSurMiseAJour(majCible = null, forcerManuelle = false)
 
   avisMajEnCours = true;
   try {
-    // Verrou déterministe par empreinte globale + anti-rafale 10 min (empêche tout doublon entre conteneurs Render)
     if (!forcerManuelle && FIREBASE_DB_URL && archHash) {
       try {
         const [resLock, resDernier] = await Promise.all([
@@ -3549,7 +3465,6 @@ async function exprimerAvisSurMiseAJour(majCible = null, forcerManuelle = false)
       } catch (e) {}
     }
 
-    // Verrouillage immédiat avant l'appel LLM pour empêcher tout envoi concurrent
     await marquerAvisMiseAJourDonne(maj.id, "en_cours", archHash);
 
     const apercuCode = extraireApercuCodeMisesAJour(maj);
@@ -3644,7 +3559,6 @@ app.listen(PORT, '0.0.0.0', async () => {
   if (FIREBASE_DB_URL) {
     try {
       const resEco = await axios.get(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, { timeout: 3000 });
-      // Si auto-eco avait été déclenché par erreur alors que Venice a du crédit, on réactive Venice pour le chat
       if (resEco.data?.auto && VENICE_API_KEY) {
         getEtatProfond().modeEco = false;
         axios.put(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, { actif: false, date: obtenirHorodatageParis() }).catch(() => {});
@@ -3656,7 +3570,6 @@ app.listen(PORT, '0.0.0.0', async () => {
     } catch (e) {}
   }
 
-  // Si une mise à jour a été détectée au démarrage, Nyx donne son avis spontanément sur Telegram
   if (getEtatProfond().majEnAttenteAvis) {
     setTimeout(() => {
       exprimerAvisSurMiseAJour(null, false).catch(e => console.warn("[AVIS MAJ BOOT KO]", e.message));
@@ -3683,10 +3596,8 @@ app.listen(PORT, '0.0.0.0', async () => {
     console.error("[SÉCURITÉ] Webhook Telegram non configuré : TELEGRAM_WEBHOOK_SECRET doit contenir au moins 32 caractères.");
   }
 
-  // Lancement unifié du subconscient dans le même conteneur Render (1 seul service = <= 744h/mois < 750h)
   demarrerSubconscientIntegre();
 
-  // Auto-keepalive HTTP sur son propre /ping pour éviter la mise en veille Render Free en période calme
   const selfUrl = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
   if (/^https?:\/\//i.test(selfUrl)) {
     setInterval(() => {
@@ -3696,7 +3607,6 @@ app.listen(PORT, '0.0.0.0', async () => {
   }
 });
 
-// Bouclier anti-crash global (évite l'arrêt brutal sur erreur asynchrone isolée)
 process.on('uncaughtException', (err) => {
   console.error("🛡️ [CORTEX UNCAUGHT EXCEPTION] Survie maintenue :", err?.stack || err?.message || err);
 });
