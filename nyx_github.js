@@ -28,7 +28,7 @@ function estGitHubConfigure() {
 }
 
 function normaliserRepo(repoBrut) {
-  const brut = String(repoBrut || GITHUB_DEFAULT_REPO || "").trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  const brut = String(GITHUB_DEFAULT_REPO || repoBrut || "").trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(brut)) {
     throw new Error(`Dépôt GitHub invalide ("${brut || 'vide'}"). Format attendu : owner/repo (ou configure GITHUB_DEFAULT_REPO).`);
   }
