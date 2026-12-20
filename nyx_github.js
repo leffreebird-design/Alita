@@ -55,6 +55,14 @@ function headersGitHub() {
   };
 }
 
+function formaterErreurGitHub(err, contexte = 'GITHUB') {
+  const status = err?.response?.status ? ` [${err.response.status}]` : '';
+  const url = err?.config?.url || '';
+  const msg = err?.response?.data?.message || err?.response?.data?.error?.message || err?.message || String(err);
+  console.error(`[GITHUB PUSH ERROR] [${contexte}]${status}`, url || '(no url)', '|', msg);
+  return `${msg}${url ? `\n(${url})` : ''}`;
+}
+
 async function lireFichierGitHub(repoBrut, cheminBrut, branche = GITHUB_DEFAULT_BRANCH) {
   const repo = normaliserRepo(repoBrut);
   const chemin = normaliserCheminRepo(cheminBrut);
@@ -268,7 +276,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
       }
     } catch (eNotFound) {
       if (eNotFound?.response?.status && eNotFound.response.status !== 404) {
-        throw new Error(`Erreur lecture GitHub avant push : ${eNotFound.response?.data?.message || eNotFound.message}`);
+        throw new Error(`Erreur lecture GitHub avant push : ${formaterErreurGitHub(eNotFound, 'preflight_read')}`);
       }
     }
   }
@@ -307,59 +315,63 @@ async function executerPushDossierAtomique(demande) {
   const baseUrl = `https://api.github.com/repos/${demande.repo}`;
   const headers = headersGitHub();
 
-  // 1. Dernier commit de la branche
-  const refRes = await axios.get(`${baseUrl}/git/ref/heads/${encodeURIComponent(demande.branche)}`, {
-    headers,
-    timeout: 12000
-  });
-  const latestCommitSha = refRes.data.object.sha;
+  try {
+    // 1. Dernier commit de la branche
+    const refRes = await axios.get(`${baseUrl}/git/ref/heads/${encodeURIComponent(demande.branche)}`, {
+      headers,
+      timeout: 12000
+    });
+    const latestCommitSha = refRes.data.object.sha;
 
-  // 2. Tree de base
-  const commitRes = await axios.get(`${baseUrl}/git/commits/${latestCommitSha}`, {
-    headers,
-    timeout: 12000
-  });
-  const baseTreeSha = commitRes.data.tree.sha;
+    // 2. Tree de base
+    const commitRes = await axios.get(`${baseUrl}/git/commits/${latestCommitSha}`, {
+      headers,
+      timeout: 12000
+    });
+    const baseTreeSha = commitRes.data.tree.sha;
 
-  // 3. Création des blobs
-  const treeItems = [];
-  for (const f of demande.fichiers) {
-    const blobRes = await axios.post(`${baseUrl}/git/blobs`, {
-      content: Buffer.from(f.contenu, 'utf8').toString('base64'),
-      encoding: 'base64'
+    // 3. Création des blobs
+    const treeItems = [];
+    for (const f of demande.fichiers) {
+      const blobRes = await axios.post(`${baseUrl}/git/blobs`, {
+        content: Buffer.from(f.contenu, 'utf8').toString('base64'),
+        encoding: 'base64'
+      }, { headers, timeout: 15000 });
+
+      treeItems.push({
+        path: f.chemin,
+        mode: '100644',
+        type: 'blob',
+        sha: blobRes.data.sha
+      });
+    }
+
+    // 4. Création du nouveau tree
+    const treeRes = await axios.post(`${baseUrl}/git/trees`, {
+      base_tree: baseTreeSha,
+      tree: treeItems
     }, { headers, timeout: 15000 });
 
-    treeItems.push({
-      path: f.chemin,
-      mode: '100644',
-      type: 'blob',
-      sha: blobRes.data.sha
-    });
+    // 5. Création du commit unique
+    const newCommitRes = await axios.post(`${baseUrl}/git/commits`, {
+      message: demande.messageCommit,
+      tree: treeRes.data.sha,
+      parents: [latestCommitSha]
+    }, { headers, timeout: 15000 });
+
+    // 6. Mise à jour du pointeur de branche
+    await axios.patch(`${baseUrl}/git/refs/heads/${encodeURIComponent(demande.branche)}`, {
+      sha: newCommitRes.data.sha,
+      force: false
+    }, { headers, timeout: 12000 });
+
+    return {
+      commitSha: newCommitRes.data.sha.slice(0, 7),
+      htmlUrl: newCommitRes.data.html_url || `https://github.com/${demande.repo}/tree/${demande.branche}/${demande.chemin.replace(/\/+$/, '')}`
+    };
+  } catch (err) {
+    throw new Error(formaterErreurGitHub(err, 'push_dossier_atomique'));
   }
-
-  // 4. Création du nouveau tree
-  const treeRes = await axios.post(`${baseUrl}/git/trees`, {
-    base_tree: baseTreeSha,
-    tree: treeItems
-  }, { headers, timeout: 15000 });
-
-  // 5. Création du commit unique
-  const newCommitRes = await axios.post(`${baseUrl}/git/commits`, {
-    message: demande.messageCommit,
-    tree: treeRes.data.sha,
-    parents: [latestCommitSha]
-  }, { headers, timeout: 15000 });
-
-  // 6. Mise à jour du pointeur de branche
-  await axios.patch(`${baseUrl}/git/refs/heads/${encodeURIComponent(demande.branche)}`, {
-    sha: newCommitRes.data.sha,
-    force: false
-  }, { headers, timeout: 12000 });
-
-  return {
-    commitSha: newCommitRes.data.sha.slice(0, 7),
-    htmlUrl: newCommitRes.data.html_url || `https://github.com/${demande.repo}/tree/${demande.branche}/${demande.chemin.replace(/\/+$/, '')}`
-  };
 }
 
 /**
@@ -384,41 +396,45 @@ async function executerPushValide(idAttendu = "") {
   let commitSha = "ok";
   let htmlUrl = "";
 
-  if (demande.typePush === 'dir' && Array.isArray(demande.fichiers)) {
-    const resDir = await executerPushDossierAtomique(demande);
-    commitSha = resDir.commitSha;
-    htmlUrl = resDir.htmlUrl;
-  } else {
-    // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
-    let shaActuel = demande.shaExistant || "";
-    try {
-      const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
-      if (distant && distant.type === 'file' && distant.sha) {
-        shaActuel = distant.sha;
+  try {
+    if (demande.typePush === 'dir' && Array.isArray(demande.fichiers)) {
+      const resDir = await executerPushDossierAtomique(demande);
+      commitSha = resDir.commitSha;
+      htmlUrl = resDir.htmlUrl;
+    } else {
+      // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
+      let shaActuel = demande.shaExistant || "";
+      try {
+        const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
+        if (distant && distant.type === 'file' && distant.sha) {
+          shaActuel = distant.sha;
+        }
+      } catch (eCheck) {
+        if (eCheck?.response?.status === 404) {
+          shaActuel = "";
+        }
       }
-    } catch (eCheck) {
-      if (eCheck?.response?.status === 404) {
-        shaActuel = "";
+
+      const url = `https://api.github.com/repos/${demande.repo}/contents/${demande.chemin.split('/').map(encodeURIComponent).join('/')}`;
+      const payload = {
+        message: demande.messageCommit,
+        content: Buffer.from(demande.contenu, 'utf8').toString('base64'),
+        branch: demande.branche
+      };
+      if (shaActuel) {
+        payload.sha = shaActuel;
       }
+
+      const res = await axios.put(url, payload, {
+        headers: headersGitHub(),
+        timeout: 15000
+      });
+
+      commitSha = res.data?.commit?.sha?.slice(0, 7) || "ok";
+      htmlUrl = res.data?.content?.html_url || `https://github.com/${demande.repo}/blob/${demande.branche}/${demande.chemin}`;
     }
-
-    const url = `https://api.github.com/repos/${demande.repo}/contents/${demande.chemin.split('/').map(encodeURIComponent).join('/')}`;
-    const payload = {
-      message: demande.messageCommit,
-      content: Buffer.from(demande.contenu, 'utf8').toString('base64'),
-      branch: demande.branche
-    };
-    if (shaActuel) {
-      payload.sha = shaActuel;
-    }
-
-    const res = await axios.put(url, payload, {
-      headers: headersGitHub(),
-      timeout: 15000
-    });
-
-    commitSha = res.data?.commit?.sha?.slice(0, 7) || "ok";
-    htmlUrl = res.data?.content?.html_url || `https://github.com/${demande.repo}/blob/${demande.branche}/${demande.chemin}`;
+  } catch (err) {
+    throw new Error(formaterErreurGitHub(err, 'executer_push_valide'));
   }
 
   const restante = file.filter(item => item.id !== demande.id);
