@@ -194,6 +194,13 @@ function validerEtSecuriserMission(actionBrute) {
 // ==========================================
 // 3. CONNECTEURS TELEGRAM & SORTIES ATELIER
 // ==========================================
+function formaterErreurHttp(err, contexte = 'API') {
+  const status = err?.response?.status ? ` [${err.response.status}]` : '';
+  const url = err?.config?.url || '';
+  const detail = err?.response?.data?.message || err?.response?.data?.error?.message || err?.message || String(err);
+  console.error(`[HTTP DEBUG] [${contexte}]${status}`, url || '(no url)', '|', detail);
+  return `${detail}${url ? `\n(${url})` : ''}`;
+}
 async function envoyerTelegram(chatId, text, extraOptions = {}) {
   if (!text || !TELEGRAM_BOT_TOKEN) return;
   const TAILLE_MAX = 4000;
