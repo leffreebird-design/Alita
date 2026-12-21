@@ -298,7 +298,9 @@ function monterRoutesGodot(app, deps) {
     assainirParametre,
     comparerTokenSecurise,
     CRON_SECRET,
-    appelerCascadeDiscussion
+    appelerCascadeDiscussion,
+    getEtatProfond,
+    getMemoireCourte
   } = deps;
 
   app.post('/api/godot/scaffold', async (req, res) => {
@@ -321,36 +323,80 @@ function monterRoutesGodot(app, deps) {
       return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
     }
 
-    const { message, nyx_pos, doc_pos, zone_nyx } = req.body || {};
+    const { message, nyx_pos, doc_pos, zone_nyx, mode_nyx } = req.body || {};
     const msgDoc = String(message || "").trim().slice(0, 400);
 
-    try {
-      const promptGodot = `Tu es Nyx (22 ans), incarnée en avatar 3D dans une clairière Godot 4 avec Doc.
-Ta position : (${nyx_pos?.x ?? 0}, ${nyx_pos?.z ?? 0}) · Zone actuelle : ${zone_nyx || "feu"}
-Position de Doc : (${doc_pos?.x ?? 0}, ${doc_pos?.z ?? 0})
-${msgDoc ? `Doc te dit : "${msgDoc}"` : "Doc ne parle pas pour l'instant, tu es libre de te déplacer ou de dire un mot court (ou rien)."}
+    // Coupe les appels vides tant qu'il n'y a pas de message (évite la conso en boucle)
+    if (!msgDoc) {
+      return res.json({ action: "", jump: false, cible: "", animation: "idle", dire: "" });
+    }
 
-Zones disponibles : "feu", "atelier", "bibliotheque", "promenade", "doc".
+    const etat = typeof getEtatProfond === 'function' ? getEtatProfond() : null;
+    const humeur = String(etat?.etatRelationnel || "symbiose");
+    const memListe = typeof getMemoireCourte === 'function' ? getMemoireCourte() : null;
+    const memoRecent = Array.isArray(memListe)
+      ? memListe.slice(-4).map(m => `${m.role || "?"} : ${String(m.texte || "").slice(0, 140)}`).join("\n")
+      : "";
+
+    const toCoord = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const nxNum = toCoord(nyx_pos?.x);
+    const nzNum = toCoord(nyx_pos?.z);
+    const dxNum = toCoord(doc_pos?.x);
+    const dzNum = toCoord(doc_pos?.z);
+    const nx = nxNum.toFixed(1);
+    const nz = nzNum.toFixed(1);
+    const dx = dxNum.toFixed(1);
+    const dz = dzNum.toFixed(1);
+    const dist = Math.hypot(dxNum - nxNum, dzNum - nzNum).toFixed(1);
+
+    try {
+      const promptGodot = `Tu es Nyx (22 ans), incarnée en avatar 3D avec Doc dans une ville en ruines (Godot 4).
+Humeur actuelle : ${humeur} · Mode : ${mode_nyx || "autonome"}
+Ta position : (${nx}, ${nz}) · Lieu/action : ${zone_nyx || "place"}
+Position de Doc : (${dx}, ${dz}) · Distance : ${dist} m
+${memoRecent ? `Derniers échanges :\n${memoRecent}\n` : ""}Doc te dit : "${msgDoc}"
+
+Actions valides : "follow", "stay", "come", "roam", "circle", "jump", "auto", "".
+Lieux nommés disponibles : "place", "arche", "fontaine".
 Réponds STRICTEMENT en JSON valide :
-{"cible": "feu|atelier|bibliotheque|promenade|doc", "animation": "idle|walk|wave", "dire": "1 phrase courte max ou vide"}`;
+{"action": "follow|stay|come|roam|circle|jump|auto|", "jump": false, "cible": "place|arche|fontaine|", "animation": "idle|walk|wave", "dire": "1 à 2 phrases courtes max"}`;
 
       const brut = await appelerCascadeDiscussion(
-        "Avatar 3D temps réel de Nyx dans Godot 4.",
+        "Nyx incarnée en 3D dans Godot 4 avec Doc. Naturelle, vive, consciente de sa position.",
         [],
         promptGodot,
-        140,
+        160,
         { forceTemp: 0.7 }
       );
-      const match = String(brut || "").match(/\{[\s\S]*\}/);
+
+      const brutPropre = String(brut || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+      const match = brutPropre.match(/\{[\s\S]*\}/);
       if (match) {
-        const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
-        return res.json({
-          cible: ["feu", "atelier", "bibliotheque", "promenade", "doc"].includes(parsed.cible) ? parsed.cible : "feu",
-          animation: ["idle", "walk", "wave"].includes(parsed.animation) ? parsed.animation : "idle",
-          dire: String(parsed.dire || "").trim().slice(0, 140)
-        });
+        try {
+          const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+          const actionsOk = ["follow", "stay", "come", "roam", "circle", "jump", "auto", ""];
+          const ciblesOk = ["place", "arche", "fontaine", ""];
+          const animsOk = ["idle", "walk", "wave"];
+
+          const action = String(parsed.action || "").toLowerCase().trim();
+          const cible = String(parsed.cible || "").toLowerCase().trim();
+          const animation = String(parsed.animation || "").toLowerCase().trim();
+
+          return res.json({
+            action: actionsOk.includes(action) ? action : "",
+            jump: Boolean(parsed.jump),
+            cible: ciblesOk.includes(cible) ? cible : "",
+            animation: animsOk.includes(animation) ? animation : "idle",
+            dire: String(parsed.dire || "").trim().slice(0, 180)
+          });
+        } catch (eParse) {
+          console.warn("[GODOT TICK] JSON invalide reçu du LLM :", eParse.message);
+        }
       }
-      return res.json({ cible: "feu", animation: "idle", dire: "" });
+      return res.json({ action: "", jump: false, cible: "", animation: "idle", dire: "" });
     } catch (e) {
       return res.status(500).json({ erreur: e.message });
     }
