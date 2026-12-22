@@ -2791,7 +2791,11 @@ app.post('/telegram', (req, res) => {
         await envoyerTelegram(chatId, `Erreur interne : ${err.message}`);
       }
     }
-  }).catch(() => envoyerTelegram(chatId, "⚠️ File de traitement saturée. Réessaie dans un instant.").catch(() => {}));
+  }).catch((errQueue) => {
+    console.error("[TELEGRAM QUEUE ERR]", errQueue?.stack || errQueue?.message || errQueue);
+    const detailErr = String(errQueue?.message || "erreur inconnue").slice(0, 220);
+    return envoyerTelegram(chatId, `⚠️ Échec traitement commande : ${detailErr}`).catch(() => {});
+  });
 });
 
 // ==========================================
