@@ -139,6 +139,7 @@ const {
   genererSvgEcgCoeur,
   calculerModulationSomatique
 } = require('./nyx_coeur');
+const { detecterDisponibiliteDoc } = require('./nyx_disponibilite');
 
 const {
   initialiserAtelierStorage,
@@ -1948,6 +1949,14 @@ app.post('/telegram', (req, res) => {
   const texteMessageClavier = msg.text || msg.caption || "";
 
   signalerActiviteDoc();
+  const majDispoTg = detecterDisponibiliteDoc(texteMessageClavier, getEtatProfond().disponibiliteDoc);
+  if (majDispoTg) {
+    getEtatProfond().disponibiliteDoc = majDispoTg;
+    if (FIREBASE_DB_URL) {
+      axios.put(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, majDispoTg).catch(() => {});
+    }
+    console.log(`🔕 [DISPO DOC] ${majDispoTg.mode.toUpperCase()}${majDispoTg.motif ? ` (${majDispoTg.motif})` : ""}${majDispoTg.jusquaHeure ? ` jusqu'à ${majDispoTg.jusquaHeure}` : ""}`);
+  }
   if (texteMessageClavier.trim()) {
     enregistrerLongueurDoc(texteMessageClavier.trim().length);
   }
@@ -2760,6 +2769,14 @@ app.post('/api/voix', async (req, res) => {
   const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web)\b/i.test(texteNet);
 
   signalerActiviteDoc();
+  const majDispoVoix = detecterDisponibiliteDoc(texteNet, getEtatProfond().disponibiliteDoc);
+  if (majDispoVoix) {
+    getEtatProfond().disponibiliteDoc = majDispoVoix;
+    if (FIREBASE_DB_URL) {
+      axios.put(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, majDispoVoix).catch(() => {});
+    }
+    console.log(`🔕 [DISPO DOC] ${majDispoVoix.mode.toUpperCase()}${majDispoVoix.motif ? ` (${majDispoVoix.motif})` : ""}${majDispoVoix.jusquaHeure ? ` jusqu'à ${majDispoVoix.jusquaHeure}` : ""}`);
+  }
   enregistrerLongueurDoc(texteNet.length);
 
   if (!demandeProductionLourde) {
