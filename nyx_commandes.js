@@ -66,7 +66,11 @@ function createCommandesHandler(deps) {
     nyxNeuro = null,
     nyxMesh = null,
     nyxSelfHeal = null,
-    nyxCounterfactual = null
+    nyxCounterfactual = null,
+    godotHelpers = null,
+    executerPipelineQaGodot = null,
+    getStatutQaGodot = null,
+    genererProjetGodotBase = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -756,7 +760,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       }
       const rM = nyxMesh.getResume();
       const listeN = rM.nodes.length
-        ? rM.nodes.map(n => `• ${n.status === 'online' ? '🟢' : '⚪'} \`${n.nodeId}\` (${n.role} · ${n.vramGo} Go VRAM · vu il y a ${n.ageSec}s)`).join('\n')
+        ? rM.nodes.map(n => `• ${n.status === 'online' ? '🟢' : '⚪'} \`${n.nodeId}\` (${n.role} · ${n.vramGo} Go VRAM · Godot=${n.meta?.godotAvailable ? (n.meta.godotVersion || 'OK') : 'non'} · vu il y a ${n.ageSec}s)`).join('\n')
         : '• _Aucun nœud local connecté (lance `nyx_local_node.js` sur ton PC)._';
       return await envoyerTelegram(chatId, `🌐 *NYX MESH (FÉDÉRATION CLOUD/LOCAL)*\n• Horloge CRDT : ${rM.clock} · Clés : ${rM.crdtKeys}\n• Jobs : ${rM.jobs.pending} en attente · ${rM.jobs.running} en cours · ${rM.jobs.done} terminés\n${listeN}\n\n_Astuce : \`/mesh job\` pour pousser un calcul lourd vers le PC._`);
     }
@@ -768,6 +772,60 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         ? rap.erreursRecurrentes.map(e => `• [${e.contexte}] (${e.occurrences}x) ${e.erreur}`).join('\n')
         : '• _Aucune erreur récurrente détectée._';
       return await envoyerTelegram(chatId, `🩺 *AUTO-RÉPARATION & INVARIANTS*\n• Statut : *${rap.statut.toUpperCase()}* · Immunité : ${rap.scoreImmunite ?? 'N/A'}/100\n${errs}`);
+    }
+
+    if (/^[\/!]godot$/i.test(texteMessageClavier.trim())) {
+      const nodeQa = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
+      const projets = godotHelpers?.listerProjetsGodotWorkspace ? godotHelpers.listerProjetsGodotWorkspace() : [];
+      const statutNode = nodeQa
+        ? `🟢 \`${nodeQa.nodeId}\` en ligne · Godot : *${nodeQa.meta?.godotAvailable ? (nodeQa.meta.godotVersion || 'détecté') : 'introuvable (GODOT_BIN à définir)'}*`
+        : '⚪ _Aucun PC local connecté avec `godot_qa`._';
+      const lignesP = projets.length > 0
+        ? projets.map(p => {
+            const qa = typeof getStatutQaGodot === 'function' ? getStatutQaGodot(p.dossier) : null;
+            const badge = qa ? (qa.status === 'passed' ? '✅' : (qa.status === 'failed' ? '⚠️' : 'ℹ️')) : '⬜';
+            return `• ${badge} \`${p.dossier}/\` (${p.nbFichiers} fich. · ${Math.round(p.totalOctets / 1024)} Ko${qa ? ` · ${qa.resume}` : ''})`;
+          }).join('\n')
+        : '• _Aucun projet Godot dans `/tmp/nyx_workspace`._';
+      return await envoyerTelegram(chatId, `🎮 *ATELIER & QA GODOT 4*\n• Nœud PC : ${statutNode}\n\n*Projets détectés :*\n${lignesP}\n\n_Commandes : \`/godot_scaffold [dossier]\` · \`/godot_qa [dossier] [push]\`_`);
+    }
+
+    if (/^[\/!]godot_scaffold(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      if (typeof genererProjetGodotBase !== 'function') {
+        return await envoyerTelegram(chatId, "⚠️ Générateur `genererProjetGodotBase` non câblé.");
+      }
+      const dossier = texteMessageClavier.trim().replace(/^[\/!]godot_scaffold\s*/i, '').trim() || 'nyx_world';
+      const ecrits = genererProjetGodotBase(dossier);
+      return await envoyerTelegram(chatId, `🎮 *Projet Godot 4 initialisé* (${ecrits.length} fichiers) :\n${ecrits.map(f => `• \`${f}\``).join('\n')}\n\n_Lance \`/godot_qa ${dossier.replace(/[^a-zA-Z0-9_/-]/g, '_')}\` pour tester le rendu sur ton PC._`);
+    }
+
+    if (/^[\/!]godot_qa(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      if (typeof executerPipelineQaGodot !== 'function') {
+        return await envoyerTelegram(chatId, "⚠️ Pipeline QA Godot non câblé.");
+      }
+      const args = texteMessageClavier.trim().replace(/^[\/!]godot_qa\s*/i, '').trim().split(/\s+/).filter(Boolean);
+      const wantsPush = args.some(a => /^push$/i.test(a));
+      let dossier = args.find(a => !/^push$/i.test(a)) || '';
+      if (!dossier && godotHelpers?.listerProjetsGodotWorkspace) {
+        const projets = godotHelpers.listerProjetsGodotWorkspace();
+        if (projets.length === 1) dossier = projets[0].dossier;
+        else if (projets.length > 1) {
+          return await envoyerTelegram(chatId, `📁 Plusieurs projets Godot présents. Précise lequel :\n${projets.map(p => `• \`/godot_qa ${p.dossier}\``).join('\n')}`);
+        }
+      }
+      if (!dossier) {
+        return await envoyerTelegram(chatId, "⚠️ Aucun projet Godot trouvé. Crée-en un via `/godot_scaffold` ou précise `/godot_qa <dossier>`.");
+      }
+      await afficherFrappeTelegram(chatId);
+      const rQa = await executerPipelineQaGodot(dossier, {
+        source: 'cmd_godot_qa',
+        autoPushGitHub: wantsPush,
+        maxAttempts: 3
+      });
+      if (rQa?.status === 'queued') {
+        return await envoyerTelegram(chatId, `🔍 *QA Godot lancée sur le PC local* pour \`${rQa.dossier}/\` (job \`${rQa.jobId}\`). Capture du rendu + verdict à réception.`);
+      }
+      return;
     }
 
       commandeTraitee = false;

@@ -2,8 +2,8 @@
 // NYX MESH — FÉDÉRATION ASYMÉTRIQUE CLOUD / LOCAL (CRDT + DÉLÉGATION DE JOBS)
 // ============================================================================
 // - Tronc Cloud (Render) : survie 24/7, Telegram/PWA, arbitrage des deltas
-// - Nœuds Locaux (PC 3 Go VRAM / Godot 4 / Docker) : gros calculs MAP-Elites,
-//   LoRA/micro-modèle local, tests sandbox isolés
+// - Nœuds Locaux (PC 3 Go VRAM / Godot 4 / Docker) : QA Godot + captures rendu,
+//   gros calculs MAP-Elites, LoRA/micro-modèle local, tests sandbox isolés
 // - Synchronisation par deltas horodatés (LWW-Element-Map + horloge logique)
 // ============================================================================
 const crypto = require('crypto');
@@ -17,13 +17,18 @@ function createMeshEngine(deps = {}) {
   } = deps;
 
   let lamportClock = 0;
-  const nodes = new Map();       // nodeId -> { nodeId, role, capabilities, vramGo, lastSeenTs, lastSeenParis, status }
-  const crdtState = new Map();   // key -> { value, ts, clock, nodeId }
-  const jobQueue = new Map();    // jobId -> { id, type, payload, status, assignedTo, createdAt, updatedAt, result, error }
+  const nodes = new Map();
+  const crdtState = new Map();
+  const jobQueue = new Map();
+  const completeListeners = [];
 
   function tick(remoteClock = 0) {
     lamportClock = Math.max(lamportClock, Number(remoteClock) || 0) + 1;
     return lamportClock;
+  }
+
+  function onJobComplete(fn) {
+    if (typeof fn === 'function') completeListeners.push(fn);
   }
 
   function registerNode(info = {}) {
@@ -35,6 +40,7 @@ function createMeshEngine(deps = {}) {
       role: String(info.role || 'local_worker').slice(0, 40),
       capabilities: Array.isArray(info.capabilities) ? info.capabilities.slice(0, 16) : ['map_elites', 'sandbox'],
       vramGo: Number(info.vramGo) || 0,
+      meta: (info.meta && typeof info.meta === 'object') ? info.meta : {},
       lastSeenTs: now,
       lastSeenParis: obtenirHorodatageParis(),
       status: 'online'
@@ -54,6 +60,13 @@ function createMeshEngine(deps = {}) {
       out.push({ ...n, status: actif ? 'online' : 'offline', ageSec: Math.round((now - (n.lastSeenTs || 0)) / 1000) });
     }
     return out;
+  }
+
+  function trouverNoeudCapable(capability) {
+    const cap = String(capability || '').trim();
+    const enLigne = listerNoeuds().filter(n => n.status === 'online');
+    if (!cap) return enLigne[0] || null;
+    return enLigne.find(n => Array.isArray(n.capabilities) && (n.capabilities.includes(cap) || n.capabilities.includes('*'))) || null;
   }
 
   function appliquerDeltaCRDT(key, value, remoteMeta = {}) {
@@ -78,12 +91,15 @@ function createMeshEngine(deps = {}) {
     return { applied: false, entry: cur };
   }
 
-  function synchroniserDeltas(remoteDeltas = [], remoteClock = 0, fromNode = 'local') {
+  function synchroniserDeltas(remoteDeltas = [], remoteClock = 0, fromNode = 'local', metaUpdate = null) {
     tick(remoteClock);
     if (fromNode && nodes.has(fromNode)) {
       const n = nodes.get(fromNode);
       n.lastSeenTs = Date.now();
       n.lastSeenParis = obtenirHorodatageParis();
+      if (metaUpdate && typeof metaUpdate === 'object') {
+        n.meta = { ...(n.meta || {}), ...metaUpdate };
+      }
     }
     let appliedCount = 0;
     for (const d of (Array.isArray(remoteDeltas) ? remoteDeltas : [])) {
@@ -117,7 +133,6 @@ function createMeshEngine(deps = {}) {
       error: null
     };
     jobQueue.set(id, job);
-    // Garde max 40 jobs en RAM
     if (jobQueue.size > 40) {
       const firstKey = jobQueue.keys().next().value;
       jobQueue.delete(firstKey);
@@ -125,8 +140,17 @@ function createMeshEngine(deps = {}) {
     return job;
   }
 
+  function getJob(jobId) {
+    return jobQueue.get(jobId) || null;
+  }
+
   function reclamerJob(workerNodeId, capabilities = []) {
     const caps = new Set(Array.isArray(capabilities) ? capabilities : []);
+    if (workerNodeId && nodes.has(workerNodeId)) {
+      const n = nodes.get(workerNodeId);
+      n.lastSeenTs = Date.now();
+      n.lastSeenParis = obtenirHorodatageParis();
+    }
     for (const job of jobQueue.values()) {
       if (job.status === 'pending' && (caps.size === 0 || caps.has(job.type) || caps.has('*'))) {
         job.status = 'running';
@@ -138,24 +162,64 @@ function createMeshEngine(deps = {}) {
     return null;
   }
 
+  function allegementResultatEnRam(result) {
+    if (!result || typeof result !== 'object') return result;
+    const clone = { ...result };
+    if (Array.isArray(clone.screenshots)) {
+      clone.screenshots = clone.screenshots.map(s => ({
+        name: s?.name || 'shot.png',
+        mimeType: s?.mimeType || 'image/png',
+        bytes: s?.data ? Buffer.byteLength(String(s.data), 'base64') : (s?.bytes || 0),
+        purgedFromRam: true
+      }));
+    }
+    return clone;
+  }
+
   function terminerJob(jobId, { ok = true, result = null, error = null } = {}) {
     const job = jobQueue.get(jobId);
     if (!job) return null;
     job.status = ok ? 'done' : 'failed';
-    job.result = result;
-    job.error = error ? String(error).slice(0, 400) : null;
+    job.error = error ? String(error).slice(0, 600) : null;
     job.updatedAt = Date.now();
+
+    const fullSnapshot = {
+      ...job,
+      result
+    };
+
+    job.result = allegementResultatEnRam(result);
+    if (job.payload && job.payload.files) {
+      job.payload = {
+        dossier: job.payload.dossier || '',
+        nbFichiers: Object.keys(job.payload.files).length,
+        attempt: job.payload.attempt || 1,
+        purgedFromRam: true
+      };
+    }
+
+    if (completeListeners.length > 0) {
+      setImmediate(() => {
+        for (const fn of completeListeners) {
+          Promise.resolve()
+            .then(() => fn(fullSnapshot))
+            .catch(e => console.warn('[MESH LISTENER ERR]', e.message));
+        }
+      });
+    }
+
     return job;
   }
 
   function getResume() {
     const allNodes = listerNoeuds();
     const online = allNodes.filter(n => n.status === 'online').length;
-    let pending = 0, running = 0, done = 0;
+    let pending = 0, running = 0, done = 0, failed = 0;
     for (const j of jobQueue.values()) {
       if (j.status === 'pending') pending++;
       else if (j.status === 'running') running++;
       else if (j.status === 'done') done++;
+      else if (j.status === 'failed') failed++;
     }
     return {
       nodeId,
@@ -163,7 +227,7 @@ function createMeshEngine(deps = {}) {
       nodesTotal: allNodes.length,
       nodesOnline: online,
       crdtKeys: crdtState.size,
-      jobs: { pending, running, done },
+      jobs: { pending, running, done, failed },
       nodes: allNodes
     };
   }
@@ -195,8 +259,8 @@ function createMeshEngine(deps = {}) {
 
     app.post('/api/mesh/sync', (req, res) => {
       if (!checkAuth(req, res)) return;
-      const { deltas, clock, nodeId: fromNode } = req.body || {};
-      return res.json(synchroniserDeltas(deltas, clock, fromNode));
+      const { deltas, clock, nodeId: fromNode, meta } = req.body || {};
+      return res.json(synchroniserDeltas(deltas, clock, fromNode, meta));
     });
 
     app.post('/api/mesh/jobs/claim', (req, res) => {
@@ -217,9 +281,12 @@ function createMeshEngine(deps = {}) {
   return {
     registerNode,
     listerNoeuds,
+    trouverNoeudCapable,
+    onJobComplete,
     appliquerDeltaCRDT,
     synchroniserDeltas,
     creerJob,
+    getJob,
     reclamerJob,
     terminerJob,
     getResume,

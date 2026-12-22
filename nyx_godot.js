@@ -1,10 +1,90 @@
 // ==========================================
-// PONT TEMPS RÉEL GODOT 4 + GÉNÉRATEUR DE PROJET (nyx_godot.js)
+// PONT TEMPS RÉEL GODOT 4 + QA STATIQUE/VISUELLE (nyx_godot.js)
 // ==========================================
-const { ecrireFichierWorkspace } = require('./nyx_terminal');
+const crypto = require('crypto');
+const {
+  ecrireFichierWorkspace,
+  lireFichierWorkspace,
+  listerWorkspace
+} = require('./nyx_terminal');
+
+const EXTENSIONS_GODOT_TEXTE = /\.(gd|tscn|tres|godot|cfg|gdshader|json|svg|scad|txt|md)$/i;
+const MAX_FICHIERS_BUNDLE = 60;
+const MAX_OCTETS_BUNDLE = 2 * 1024 * 1024; // 2 Mo texte max
+
+// Motifs GDScript / moteur bloqués avant toute exécution sur le PC local
+const REGLES_SECURITE_GD = [
+  { rx: /\bOS\s*\.\s*(?:execute|shell_open|create_process|create_instance|kill)\b/, label: 'Appel processus système (OS.*)' },
+  { rx: /\b(?:HTTPRequest|HTTPClient|TCPServer|StreamPeerTCP|UDPServer|PacketPeerUDP|WebSocketPeer|WebSocketMultiplayerPeer|ENetMultiplayerPeer)\b/, label: 'Accès réseau non autorisé dans QA' },
+  { rx: /\bDirAccess\s*\.\s*(?:remove_absolute|rename_absolute|make_dir_absolute|make_dir_recursive_absolute|copy_absolute)\b/, label: 'Manipulation disque absolue (DirAccess.*_absolute)' },
+  { rx: /\bFileAccess\s*\.\s*open(?:_encrypted(?:_with_pass)?)?\s*\(\s*["'](?!res:\/\/|user:\/\/)[^"']+["']/, label: 'Accès fichier hors res:// ou user://' },
+  { rx: /\bProjectSettings\s*\.\s*load_resource_pack\b/, label: 'Chargement dynamique de pack externe' },
+  { rx: /\bExpression\s*\.\s*new\b/, label: 'Évaluation dynamique Expression.new()' },
+  { rx: /\bJavaClassWrapper\b/, label: 'Pont natif JavaClassWrapper' },
+  { rx: /\bClassDB\s*\.\s*instantiate\b/, label: 'Instanciation dynamique ClassDB' }
+];
+
+// Pièges classiques Godot 3 -> Godot 4.x
+const REGLES_GODOT3_OBSOLETES = [
+  { rx: /\bKinematicBody(?:2D|3D)?\b/, msg: 'Remplace KinematicBody* par CharacterBody2D/3D (Godot 4).' },
+  { rx: /\bSpatial\b/, msg: 'Remplace Spatial par Node3D (Godot 4).' },
+  { rx: /\bSpatialMaterial\b/, msg: 'Remplace SpatialMaterial par StandardMaterial3D (Godot 4).' },
+  { rx: /\bCubeMesh\b/, msg: 'Remplace CubeMesh par BoxMesh (Godot 4).' },
+  { rx: /\bMeshInstance\b(?!2D|3D)/, msg: 'Remplace MeshInstance par MeshInstance3D (Godot 4).' },
+  { rx: /\bStaticBody\b(?!2D|3D)/, msg: 'Remplace StaticBody par StaticBody3D (Godot 4).' },
+  { rx: /\bRigidBody\b(?!2D|3D)/, msg: 'Remplace RigidBody par RigidBody3D (Godot 4).' },
+  { rx: /\b(?:extends\s+Area|:\s*Area)\b(?!2D|3D)/, msg: 'Remplace Area par Area3D/2D (Godot 4).' },
+  { rx: /\b(?:extends\s+Camera|:\s*Camera|Camera\.new\s*\()\b/, msg: 'Remplace Camera par Camera3D/2D (Godot 4).' },
+  { rx: /^\s*onready\s+var\b/, msg: 'Utilise @onready var au lieu de onready var (Godot 4).' },
+  { rx: /^\s*export(?:\s*\([^)]*\))?\s+var\b/, msg: 'Utilise @export var au lieu de export var (Godot 4).' },
+  { rx: /^\s*tool\s*$/, msg: 'Utilise @tool au lieu de tool (Godot 4).' },
+  { rx: /\byield\s*\(/, msg: 'Remplace yield(...) par await (Godot 4).' },
+  { rx: /\.instance\s*\(\s*\)/, msg: 'Remplace .instance() par .instantiate() (Godot 4).' },
+  { rx: /\bPool(?:String|Int|Real|Vector2|Vector3|Color|Byte)Array\b/, msg: 'Remplace Pool*Array par Packed*Array (Godot 4).' },
+  { rx: /\bmove_and_slide\s*\(\s*[^)\s]/, msg: 'move_and_slide() ne prend plus d\'argument en Godot 4 (assigne velocity avant).' },
+  { rx: /\bconnect\s*\(\s*["'][^"']+["']\s*,\s*self\s*,/, msg: 'Utilise signal.connect(callable) en Godot 4.' },
+  { rx: /\bOS\.get_datetime\b/, msg: 'Remplace OS.get_datetime par Time.get_datetime_dict_from_system().' }
+];
+
+function normaliserNomDossierGodot(dossierBrut, fallback = 'godot_projet') {
+  const brut = String(dossierBrut || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/tmp\/nyx_workspace\/?/i, '')
+    .replace(/^tmp\/nyx_workspace\/?/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  if (!brut || brut.includes('..') || /^[a-zA-Z]:/.test(brut)) return fallback;
+  return brut.replace(/[^a-zA-Z0-9_/\-]/g, '_').slice(0, 64) || fallback;
+}
+
+function genererNomDossierGodotDepuisDemande(demande) {
+  const slug = String(demande || 'monde_3d')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\b(projet|force|for[cç]age|godot|jeu|3d|cr[eé]e?|fais|lance|d[eé]marre|monte|planifie|un|une|le|la|les|de|du|des|avec|pour|sur|en|dans)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 28);
+  return `godot_${slug || 'scene'}`;
+}
+
+function normaliserCheminRelatifSecurise(cheminBrut) {
+  const clean = String(cheminBrut || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/tmp\/nyx_workspace\/?/i, '')
+    .replace(/^tmp\/nyx_workspace\/?/i, '')
+    .replace(/^res:\/\//i, '')
+    .replace(/^\.\/+/, '')
+    .replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || clean.includes('\0') || /^[a-zA-Z]:/.test(clean)) {
+    return null;
+  }
+  return clean;
+}
 
 function genererProjetGodotBase(dossier = 'nyx_world') {
-  const prefix = String(dossier || 'nyx_world').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const prefix = normaliserNomDossierGodot(dossier, 'nyx_world');
 
   const projectGodot = `; Engine configuration file.
 config_version=5
@@ -12,10 +92,12 @@ config_version=5
 [application]
 config/name="Nyx World 3D"
 run/main_scene="res://world.tscn"
-config/features=PackedStringArray("4.2", "Forward Plus")
+config/features=PackedStringArray("4.2", "GL Compatibility")
 
 [rendering]
-anti_aliasing/quality/msaa_3d=2
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=1
 `;
 
   const worldTscn = `[gd_scene load_steps=6 format=3 uid="uid://nyx_world"]
@@ -72,20 +154,17 @@ func _creer_environnement() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.6
-	env.glow_enabled = true
-	env.glow_intensity = 1.2
-	env.glow_bloom = 0.35
+	env.ambient_light_energy = 0.65
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.08, 0.04, 0.16)
-	env.fog_density = 0.018
+	env.fog_density = 0.014
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-38, 30, 0)
 	sun.light_color = Color(0.75, 0.65, 1.0)
-	sun.light_energy = 0.7
+	sun.light_energy = 0.85
 	sun.shadow_enabled = true
 	add_child(sun)
 
@@ -103,16 +182,15 @@ func _creer_sol() -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3(60, 1, 60)
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.04, 0.04, 0.07)
+	mat.albedo_color = Color(0.05, 0.05, 0.09)
 	mat.roughness = 0.35
-	mat.metallic = 0.4
+	mat.metallic = 0.35
 	box.material = mat
 	mesh.mesh = box
 	mesh.position = Vector3(0, -0.5, 0)
 	body.add_child(mesh)
 	add_child(body)
 
-	# Lignes néon au sol pour un effet grille cyberpunk
 	var mat_ligne := StandardMaterial3D.new()
 	mat_ligne.albedo_color = Color(0.0, 0.85, 1.0)
 	mat_ligne.emission_enabled = true
@@ -138,21 +216,21 @@ func _creer_sol() -> void:
 
 func _creer_decor_neon() -> void:
 	var mat_pilier := StandardMaterial3D.new()
-	mat_pilier.albedo_color = Color(0.07, 0.07, 0.11)
-	mat_pilier.roughness = 0.5
-	mat_pilier.metallic = 0.6
+	mat_pilier.albedo_color = Color(0.09, 0.09, 0.14)
+	mat_pilier.roughness = 0.45
+	mat_pilier.metallic = 0.5
 
 	var mat_cyan := StandardMaterial3D.new()
 	mat_cyan.albedo_color = Color(0.0, 0.9, 1.0)
 	mat_cyan.emission_enabled = true
 	mat_cyan.emission = Color(0.0, 0.9, 1.0)
-	mat_cyan.emission_energy_multiplier = 3.0
+	mat_cyan.emission_energy_multiplier = 2.6
 
 	var mat_magenta := StandardMaterial3D.new()
 	mat_magenta.albedo_color = Color(1.0, 0.1, 0.7)
 	mat_magenta.emission_enabled = true
 	mat_magenta.emission = Color(1.0, 0.1, 0.7)
-	mat_magenta.emission_energy_multiplier = 3.0
+	mat_magenta.emission_energy_multiplier = 2.6
 
 	var positions := [
 		Vector3(-8, 0, -8), Vector3(8, 0, -8),
@@ -182,14 +260,14 @@ func _creer_lumieres() -> void:
 	var l1 := OmniLight3D.new()
 	l1.position = Vector3(-6, 4.5, -5)
 	l1.light_color = Color(0.0, 0.85, 1.0)
-	l1.light_energy = 4.0
+	l1.light_energy = 3.5
 	l1.omni_range = 18.0
 	add_child(l1)
 
 	var l2 := OmniLight3D.new()
 	l2.position = Vector3(6, 4.5, -5)
 	l2.light_color = Color(1.0, 0.15, 0.75)
-	l2.light_energy = 4.0
+	l2.light_energy = 3.5
 	l2.omni_range = 18.0
 	add_child(l2)
 `;
@@ -233,11 +311,8 @@ func _physics_process(delta: float) -> void:
 var _t := 0.0
 var _corps: MeshInstance3D
 var _label: Label3D
-var _base_y := 1.0
 
 func _ready() -> void:
-	_base_y = global_position.y
-
 	_corps = MeshInstance3D.new()
 	var cap := CapsuleMesh.new()
 	cap.radius = 0.38
@@ -293,6 +368,308 @@ func _process(delta: float) -> void:
   return fichiers.map(f => f.path);
 }
 
+function listerProjetsGodotWorkspace(io = {}) {
+  const fnList = io.listerWorkspace || listerWorkspace;
+  const fnRead = io.lireFichierWorkspace || lireFichierWorkspace;
+  const all = fnList().filter(it => it && it.type === 'file');
+  const dossiers = new Map();
+
+  for (const it of all) {
+    const p = String(it.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (p.includes('/.godot/') || p.startsWith('.godot/')) continue;
+    const parts = p.split('/');
+    if (parts.length < 2) continue;
+    const rootDir = parts[0];
+    if (!dossiers.has(rootDir)) {
+      dossiers.set(rootDir, { dossier: rootDir, hasProjectGodot: false, nbFichiers: 0, totalOctets: 0, mainScene: '' });
+    }
+    const info = dossiers.get(rootDir);
+    info.nbFichiers++;
+    info.totalOctets += Number(it.size) || 0;
+    if (p === `${rootDir}/project.godot`) {
+      info.hasProjectGodot = true;
+      try {
+        const lu = fnRead(p);
+        const mScene = String(lu.contenu || '').match(/run\/main_scene\s*=\s*"([^"]+)"/);
+        if (mScene) info.mainScene = mScene[1];
+      } catch (e) {}
+    }
+  }
+
+  return [...dossiers.values()].filter(d => d.hasProjectGodot);
+}
+
+function estDossierGodotWorkspace(dossierBrut, io = {}) {
+  const prefix = normaliserNomDossierGodot(dossierBrut, '');
+  if (!prefix) return false;
+  const fnList = io.listerWorkspace || listerWorkspace;
+  return fnList().some(it => {
+    if (!it || it.type !== 'file') return false;
+    const p = String(it.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    return p === `${prefix}/project.godot`;
+  });
+}
+
+function collecterProjetGodotWorkspace(dossierBrut, io = {}) {
+  const dossier = normaliserNomDossierGodot(dossierBrut, '');
+  if (!dossier) throw new Error(`Nom de dossier Godot invalide : "${dossierBrut}"`);
+  const fnList = io.listerWorkspace || listerWorkspace;
+  const fnRead = io.lireFichierWorkspace || lireFichierWorkspace;
+
+  const tous = fnList().filter(it => it && it.type === 'file');
+  const files = {};
+  const ignored = [];
+  let totalOctets = 0;
+  let count = 0;
+
+  for (const it of tous) {
+    const p = String(it.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!p.startsWith(`${dossier}/`)) continue;
+    if (p.includes('/.godot/') || p.endsWith('.tmp') || p.includes('/__nyx_qa_')) continue;
+    const rel = p.slice(dossier.length + 1);
+    if (!rel || rel.includes('..')) continue;
+    if (!EXTENSIONS_GODOT_TEXTE.test(rel) || count >= MAX_FICHIERS_BUNDLE) {
+      ignored.push(rel);
+      continue;
+    }
+    try {
+      const lu = fnRead(p);
+      const oct = Buffer.byteLength(lu.contenu, 'utf8');
+      if (totalOctets + oct > MAX_OCTETS_BUNDLE) {
+        ignored.push(rel);
+        continue;
+      }
+      files[rel] = lu.contenu;
+      totalOctets += oct;
+      count++;
+    } catch (e) {
+      ignored.push(rel);
+    }
+  }
+
+  const hash = crypto.createHash('sha256');
+  for (const k of Object.keys(files).sort()) {
+    hash.update(k);
+    hash.update('\0');
+    hash.update(files[k]);
+    hash.update('\0');
+  }
+
+  return {
+    dossier,
+    files,
+    nbFichiers: count,
+    totalOctets,
+    ignored,
+    empreinte: hash.digest('hex').slice(0, 16)
+  };
+}
+
+function extraireFichiersDepuisReponseLLM(texte, dossierDefaut = '', forcerPrefixe = true) {
+  const out = [];
+  const prefix = normaliserNomDossierGodot(dossierDefaut, '');
+  const rx = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
+  let m;
+  while ((m = rx.exec(String(texte || ''))) !== null) {
+    let rel = normaliserCheminRelatifSecurise(m[1]);
+    if (!rel || rel.startsWith('__nyx_qa_') || rel.includes('/__nyx_qa_')) continue;
+    let contenu = String(m[2] || '').replace(/^\s*```[a-zA-Z0-9_-]*\r?\n?/, '').replace(/\r?\n?```\s*$/, '');
+    if (!contenu.trim()) continue;
+    if (prefix && forcerPrefixe && !rel.startsWith(`${prefix}/`)) {
+      rel = `${prefix}/${rel}`;
+    }
+    out.push({ path: rel, content: contenu });
+  }
+  return out;
+}
+
+function ecrireBundleProjetGodotWorkspace(dossierBrut, filesMapOrArray, io = {}) {
+  const fnWrite = io.ecrireFichierWorkspace || ecrireFichierWorkspace;
+  const prefix = normaliserNomDossierGodot(dossierBrut, '');
+  const ecrits = [];
+  const entries = Array.isArray(filesMapOrArray)
+    ? filesMapOrArray.map(f => [f.path, f.content])
+    : Object.entries(filesMapOrArray || {});
+
+  for (const [rawPath, content] of entries) {
+    let rel = normaliserCheminRelatifSecurise(rawPath);
+    if (!rel || rel.includes('__nyx_qa_')) continue;
+    if (prefix && !rel.startsWith(`${prefix}/`)) rel = `${prefix}/${rel}`;
+    fnWrite(rel, String(content ?? ''));
+    ecrits.push(rel);
+  }
+  return ecrits;
+}
+
+function validerStatiqueProjetGodot(filesMap = {}, options = {}) {
+  const verifierReferences = options.verifierReferences !== false;
+  const erreurs = [];
+  const avertissements = [];
+  const alertesSecurite = [];
+  const keys = Object.keys(filesMap || {});
+  const lowerSet = new Set(keys.map(k => k.toLowerCase()));
+  let mainScene = '';
+
+  const existeRes = (resPath) => {
+    const rel = String(resPath || '').replace(/^res:\/\//i, '').replace(/^\/+/, '');
+    if (!rel) return false;
+    return Boolean(filesMap[rel] !== undefined || lowerSet.has(rel.toLowerCase()));
+  };
+
+  if (verifierReferences) {
+    if (!filesMap['project.godot']) {
+      erreurs.push('project.godot manquant à la racine du dossier.');
+    } else {
+      const pg = String(filesMap['project.godot']);
+      if (!/config_version\s*=\s*5\b/.test(pg)) {
+        erreurs.push('project.godot : config_version=5 requis pour Godot 4.');
+      }
+      const mMain = pg.match(/run\/main_scene\s*=\s*"([^"]+)"/);
+      if (!mMain) {
+        erreurs.push('project.godot : run/main_scene manquant.');
+      } else {
+        mainScene = mMain[1];
+        if (!existeRes(mainScene)) {
+          erreurs.push(`project.godot : run/main_scene pointe vers un fichier absent (${mainScene}).`);
+        }
+      }
+    }
+  }
+
+  for (const [relPath, rawContent] of Object.entries(filesMap || {})) {
+    const content = String(rawContent || '');
+    const ext = relPath.toLowerCase();
+
+    if (ext.endsWith('.gd') || ext.endsWith('.gdshader')) {
+      for (const regle of REGLES_SECURITE_GD) {
+        if (regle.rx.test(content)) {
+          alertesSecurite.push(`${relPath} : ${regle.label}`);
+        }
+      }
+    }
+
+    if (ext.endsWith('.gd')) {
+      const lignes = content.split(/\r?\n/);
+      let hasExtends = false;
+      for (let i = 0; i < lignes.length; i++) {
+        const sansCom = lignes[i].replace(/#.*$/, '');
+        if (/^\s*extends\s+\w+/.test(sansCom) || /^\s*class_name\s+\w+/.test(sansCom)) hasExtends = true;
+        if (!sansCom.trim()) continue;
+        for (const trap of REGLES_GODOT3_OBSOLETES) {
+          if (trap.rx.test(sansCom)) {
+            erreurs.push(`${relPath}:${i + 1} : ${trap.msg}`);
+            break;
+          }
+        }
+      }
+      if (!hasExtends && lignes.length > 2) {
+        avertissements.push(`${relPath} : aucune directive "extends" détectée en tête de script.`);
+      }
+      if (verifierReferences) {
+        const rxLoad = /\b(?:preload|load)\s*\(\s*["'](res:\/\/[^"']+)["']\s*\)/g;
+        let ml;
+        while ((ml = rxLoad.exec(content)) !== null) {
+          if (!existeRes(ml[1])) {
+            erreurs.push(`${relPath} : ressource introuvable référencée (${ml[1]}).`);
+          }
+        }
+      }
+    } else if (ext.endsWith('.tscn')) {
+      if (!/\[gd_scene[^\]]*format\s*=\s*3\b/.test(content)) {
+        erreurs.push(`${relPath} : en-tête [gd_scene ... format=3] requis pour Godot 4.`);
+      }
+      const extIds = new Set();
+      const subIds = new Set();
+      const rxExt = /\[ext_resource\b([^\]]*)\]/g;
+      let me;
+      while ((me = rxExt.exec(content)) !== null) {
+        const attrs = me[1];
+        const mId = attrs.match(/\bid\s*=\s*"([^"]+)"/);
+        if (mId) extIds.add(mId[1]);
+        else if (/\bid\s*=\s*\d+\b/.test(attrs)) {
+          erreurs.push(`${relPath} : ext_resource avec id numérique non quoté (format Godot 3).`);
+        }
+        const mPath = attrs.match(/\bpath\s*=\s*"(res:\/\/[^"]+)"/);
+        if (verifierReferences && mPath && !existeRes(mPath[1])) {
+          erreurs.push(`${relPath} : ext_resource introuvable (${mPath[1]}).`);
+        }
+      }
+      const rxSub = /\[sub_resource\b([^\]]*)\]/g;
+      let ms;
+      while ((ms = rxSub.exec(content)) !== null) {
+        const mId = ms[1].match(/\bid\s*=\s*"([^"]+)"/);
+        if (mId) subIds.add(mId[1]);
+      }
+      const rxUseExt = /ExtResource\(\s*"([^"]+)"\s*\)/g;
+      let mu;
+      while ((mu = rxUseExt.exec(content)) !== null) {
+        if (!extIds.has(mu[1])) {
+          erreurs.push(`${relPath} : ExtResource("${mu[1]}") non déclaré.`);
+        }
+      }
+      const rxUseSub = /SubResource\(\s*"([^"]+)"\s*\)/g;
+      while ((mu = rxUseSub.exec(content)) !== null) {
+        if (!subIds.has(mu[1])) {
+          erreurs.push(`${relPath} : SubResource("${mu[1]}") non déclaré.`);
+        }
+      }
+    }
+  }
+
+  return {
+    ok: erreurs.length === 0 && alertesSecurite.length === 0,
+    securise: alertesSecurite.length === 0,
+    alertesSecurite,
+    erreurs: [...new Set(erreurs)].slice(0, 25),
+    avertissements: [...new Set(avertissements)].slice(0, 15),
+    fichiersAnalyses: keys.length,
+    mainScene
+  };
+}
+
+function construirePromptCorrectionGodot({ dossier, filesMap, erreurs = [], pixelSummary = '', visionReport = null, stats = null }) {
+  const listeFichiers = Object.entries(filesMap || {})
+    .map(([rel, content]) => `--- ${dossier}/${rel} ---\n${String(content || '').slice(0, 4000)}`)
+    .join('\n\n')
+    .slice(0, 14000);
+
+  const blocErreurs = erreurs.length
+    ? erreurs.map(e => `- ${e}`).join('\n')
+    : '- (aucune erreur parse/runtime explicite)';
+
+  const blocVision = visionReport
+    ? `Score visuel : ${visionReport.score ?? '?'}/100 · visuel_ok=${Boolean(visionReport.visuel_ok)}
+Diagnostic : ${visionReport.diagnostic || ''}
+Problèmes : ${(visionReport.problemes || []).join(' | ') || 'aucun'}
+Correctifs prioritaires : ${visionReport.correctifs_prioritaires || ''}`
+    : '(pas d\'analyse Vision disponible)';
+
+  const blocStats = stats
+    ? `Stats scène : nodes=${stats.node_count ?? 0}, meshes=${stats.mesh_count ?? 0}, lights=${stats.light_count ?? 0}, camera3d_active=${Boolean(stats.has_active_camera3d)}`
+    : '';
+
+  return `Tu es Nyx, architecte Godot 4.3+ (GDScript 2.0 strictement typé, format=3, gl_compatibility).
+Le projet "${dossier}" vient de passer au banc de test réel Godot 4 sur le PC local et présente des défauts à corriger MAINTENANT.
+
+ERREURS GODOT / STATIQUES :
+${blocErreurs}
+
+DIAGNOSTIC RENDU & PIXELS :
+${pixelSummary || '(aucun)'}
+${blocStats}
+
+ANALYSE VISUELLE (VISION) :
+${blocVision}
+
+FICHIERS ACTUELS DU PROJET :
+${listeFichiers}
+
+CONSIGNE IMPÉRATIVE :
+1. Corrige UNIQUEMENT les fichiers nécessaires (sans utiliser OS.execute, HTTPRequest ni accès fichier hors res:// / user://).
+2. Assure-toi que \`project.godot\` utilise \`config_version=5\` et \`renderer/rendering_method="gl_compatibility"\`, que tous les \`ext_resource\` existent, que la scène a une caméra bien placée et des lumières suffisantes pour un rendu net (jamais d'écran noir ni vide).
+3. Rends chaque fichier modifié complet entre \`[FICHIER: ${dossier}/chemin.ext]\` et \`[/FICHIER]\`. Zéro blabla hors balises.`;
+}
+
 function monterRoutesGodot(app, deps) {
   const {
     assainirParametre,
@@ -303,11 +680,17 @@ function monterRoutesGodot(app, deps) {
     getMemoireCourte
   } = deps;
 
-  app.post('/api/godot/scaffold', async (req, res) => {
+  const checkAuth = (req, res) => {
     const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
     if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
-      return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+      res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+      return false;
     }
+    return true;
+  };
+
+  app.post('/api/godot/scaffold', async (req, res) => {
+    if (!checkAuth(req, res)) return;
     try {
       const dossier = req.body?.dossier || 'nyx_world';
       const ecrits = genererProjetGodotBase(dossier);
@@ -317,16 +700,24 @@ function monterRoutesGodot(app, deps) {
     }
   });
 
-  app.post('/api/godot/tick', async (req, res) => {
-    const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-    if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
-      return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
+  app.get('/api/godot/bundle', (req, res) => {
+    if (!checkAuth(req, res)) return;
+    try {
+      const dossier = req.query?.dossier || 'nyx_world';
+      const bundle = collecterProjetGodotWorkspace(dossier);
+      const staticCheck = validerStatiqueProjetGodot(bundle.files);
+      return res.json({ ...bundle, staticCheck });
+    } catch (e) {
+      return res.status(404).json({ erreur: e.message });
     }
+  });
+
+  app.post('/api/godot/tick', async (req, res) => {
+    if (!checkAuth(req, res)) return;
 
     const { message, nyx_pos, doc_pos, zone_nyx, mode_nyx } = req.body || {};
     const msgDoc = String(message || "").trim().slice(0, 400);
 
-    // Coupe les appels vides tant qu'il n'y a pas de message (évite la conso en boucle)
     if (!msgDoc) {
       return res.json({ action: "", jump: false, cible: "", animation: "idle", dire: "" });
     }
@@ -405,5 +796,14 @@ Réponds STRICTEMENT en JSON valide :
 
 module.exports = {
   monterRoutesGodot,
-  genererProjetGodotBase
+  genererProjetGodotBase,
+  normaliserNomDossierGodot,
+  genererNomDossierGodotDepuisDemande,
+  listerProjetsGodotWorkspace,
+  estDossierGodotWorkspace,
+  collecterProjetGodotWorkspace,
+  extraireFichiersDepuisReponseLLM,
+  ecrireBundleProjetGodotWorkspace,
+  validerStatiqueProjetGodot,
+  construirePromptCorrectionGodot
 };

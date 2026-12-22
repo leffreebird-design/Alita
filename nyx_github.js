@@ -181,7 +181,7 @@ function listerFichiersDansDossierWorkspace(dossierBrut) {
  * Étape 1 (HITL) : Prépare un commit de fichier OU de dossier complet et l'ajoute à la file d'attente.
  * Si un chemin se termine par "/" ou correspond à un dossier du workspace, il passe automatiquement en mode dossier atomique.
  */
-async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuDirect, messageCommit, branche, explicationNyx }) {
+async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuDirect, messageCommit, branche, explicationNyx, qaStatus = null }) {
   const repoNorm = normaliserRepo(repo);
   const cheminBrut = String(cheminRepo || fichierWorkspace || "").trim().replace(/\\/g, '/').replace(/^\/+/, '');
   const cheminSansSlash = cheminBrut.replace(/\/+$/, '');
@@ -234,6 +234,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
         octets: totalOctets,
         nbFichiers: items.length,
         fichiers: items,
+        qaStatus: qaStatus || null,
         apercuDiff
       };
 
@@ -296,6 +297,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
     nouveauFichier: !shaExistant,
     octets: Buffer.byteLength(contenuFinal, 'utf8'),
     contenu: contenuFinal,
+    qaStatus: qaStatus || null,
     apercuDiff
   };
 
@@ -473,6 +475,11 @@ function formaterDemandeValidationTelegram(demande) {
     `• *Dépôt :* \`${demande.repo}\` _(${demande.branche})_`,
     `• *Cible (${actionType}) :* \`${demande.chemin}\` _(${demande.octets} octets)_`,
     `• *Commit :* "${demande.messageCommit}"`,
+    demande.qaStatus ? (demande.qaStatus.status === 'passed'
+      ? `• *QA Godot PC :* ✅ Validé (${demande.qaStatus.resume || 'compilation + rendu OK'})`
+      : (demande.qaStatus.status === 'failed'
+          ? `• *QA Godot PC :* ⚠️ Échec QA (${demande.qaStatus.resume || 'erreurs détectées'})`
+          : `• *QA Godot PC :* ℹ️ Non vérifié (${demande.qaStatus.resume || 'PC local hors ligne'})`)) : "",
     demande.explicationNyx ? `• *Pourquoi :* _${demande.explicationNyx}_` : "",
     `\n*Aperçu :*\n\`\`\`\n${demande.apercuDiff.slice(0, 1400)}\n\`\`\``,
     `👉 Clique ci-dessous ou réponds simplement *ok* / *non*.`

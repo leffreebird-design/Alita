@@ -19,7 +19,9 @@ const ProjectManager = require('./nyx_project_manager');
 const {
   executerCommandeTerminal,
   ecrireFichierWorkspace,
+  lireFichierWorkspace,
   listerWorkspace,
+  resoudreCheminWorkspace,
   monterRoutesTerminal,
   setErrorListener: setTerminalErrorListener
 } = require('./nyx_terminal');
@@ -34,7 +36,8 @@ const {
   construireClavierValidationGitHub,
   monterRoutesGitHub
 } = require('./nyx_github');
-const { monterRoutesGodot } = require('./nyx_godot');
+const nyxGodotHelpers = require('./nyx_godot');
+const { monterRoutesGodot, genererProjetGodotBase } = nyxGodotHelpers;
 const { createCommandesHandler } = require('./nyx_commandes');
 const {
   PORT,
@@ -181,6 +184,13 @@ let nyxCounterfactual = null;
 try {
   const { createMeshEngine } = require('./nyx_mesh');
   nyxMesh = createMeshEngine({ axios, firebaseDbUrl: FIREBASE_DB_URL, obtenirHorodatageParis });
+  if (typeof nyxMesh.onJobComplete === 'function') {
+    nyxMesh.onJobComplete((job) => {
+      if (job && job.type === 'godot_qa' && typeof traiterResultatQaGodot === 'function') {
+        traiterResultatQaGodot(job).catch(eQaCb => console.error('[GODOT QA CB ERR]', eQaCb.message));
+      }
+    });
+  }
 } catch (e) { console.warn('[V3] nyx_mesh absent :', e.message); }
 try {
   const { createSelfHealEngine } = require('./nyx_selfheal');
@@ -256,7 +266,8 @@ const {
   extraireTextePptxBuffer,
   analyserVideoMetadataBuffer,
   estExtensionVideo,
-  detecterMimeVideo
+  detecterMimeVideo,
+  compresserDossierEnZipBuffer
 } = require('./nyx_cao_formats');
 
 // ==========================================
@@ -327,11 +338,18 @@ async function afficherFrappeTelegram(chatId) {
   } catch (e) {}
 }
 
-function envoyerPhotoTelegram(chatId, base64Image) {
+function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
   if (!TELEGRAM_BOT_TOKEN) return Promise.resolve();
   let buffer = Buffer.from(base64Image, 'base64');
   const boundary = '----TelegramBoundary' + Math.random().toString(16).slice(2);
-  let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="nyx_art.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`;
+  const filename = options.filename || "nyx_art.jpg";
+  const mimeType = options.mimeType || "image/jpeg";
+  const caption = options.caption ? String(options.caption).slice(0, 950) : "";
+  let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n`;
+  if (caption) {
+    postData += `--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption}\r\n`;
+  }
+  postData += `--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
   let payload = Buffer.concat([Buffer.from(postData, 'utf8'), buffer, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]);
 
   return new Promise((resolve, reject) => {
@@ -594,6 +612,365 @@ async function verifierHorlogeBiologique() {
 }
 setInterval(verifierHorlogeBiologique, 60000);
 
+
+// ==========================================
+// 5-BIS. PIPELINE QA GODOT 4 (STATIQUE -> PC LOCAL RENDU -> VISION -> AUTO-FIX -> HITL)
+// ==========================================
+const godotQaSessions = new Map();
+const godotQaStatusByDir = new Map();
+
+function getStatutQaGodot(dossierBrut) {
+  const d = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
+  return d ? (godotQaStatusByDir.get(d) || null) : null;
+}
+
+function estQaGodotEnCours(dossierBrut) {
+  const d = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
+  if (!d) return false;
+  for (const s of godotQaSessions.values()) {
+    if (s.dossier === d) return true;
+  }
+  return false;
+}
+
+function formaterResumePixels(pixelMetrics = {}) {
+  const parts = [];
+  for (const [k, m] of Object.entries(pixelMetrics || {})) {
+    if (!m || !m.analysed) continue;
+    const flags = [];
+    if (m.ecranNoir) flags.push('ÉCRAN_NOIR');
+    if (m.grisVide) flags.push('GRIS_VIDE');
+    if (m.imageUniforme) flags.push('UNIFORME');
+    if (m.tresSombre && !m.ecranNoir) flags.push('TRÈS_SOMBRE');
+    parts.push(`${k}: lum=${m.meanLum}, std=${m.stdLum}, noir=${m.pctNoir}%, couleurs=${m.couleursDistinctes}${flags.length ? ` [${flags.join(',')}]` : ' [OK]'}`);
+  }
+  return parts.join(' | ');
+}
+
+async function analyserRenduGodotVision(dossier, screenshots = [], stats = null, errors = []) {
+  if (!Array.isArray(screenshots) || screenshots.length === 0) return null;
+  if (!GEMINI_API_KEY_FREE && !GEMINI_API_KEY_PAID) return null;
+  const shot = screenshots.find(s => s.name === 'main') || screenshots[0];
+  if (!shot || !shot.data) return null;
+  try {
+    const promptVis = `Tu es l'inspectrice visuelle QA de Nyx pour un projet Godot 4 ("${dossier}").
+Analyse cette capture d'écran réelle du rendu Godot (${shot.name}).
+Stats scène : ${JSON.stringify(stats || {})}
+Erreurs runtime : ${errors.length ? errors.slice(0, 6).join(' | ') : 'aucune'}
+
+Évalue si le rendu est exploitable (géométrie visible, pas d'écran noir/gris vide, caméra non coincée dans un mur, éclairage lisible).
+Réponds STRICTEMENT en JSON valide :
+{"visuel_ok": true, "score": 0, "problemes": [], "diagnostic": "1 à 2 phrases", "correctifs_prioritaires": "indication concrète ou vide"}`;
+    const brut = await appelerGoogleGeminiVision(
+      "Inspectrice QA visuelle Godot 4 stricte et concise. JSON uniquement.",
+      [],
+      promptVis,
+      { mime_type: shot.mimeType || 'image/png', data: shot.data }
+    );
+    const propre = String(brut || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+    const m = propre.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const parsed = JSON.parse(m[0].replace(/[\n\r\t]/g, ' '));
+    return {
+      visuel_ok: Boolean(parsed.visuel_ok),
+      score: Math.max(0, Math.min(100, Math.round(Number(parsed.score) || 0))),
+      problemes: Array.isArray(parsed.problemes) ? parsed.problemes.map(x => String(x).slice(0, 140)).slice(0, 6) : [],
+      diagnostic: String(parsed.diagnostic || '').slice(0, 320),
+      correctifs_prioritaires: String(parsed.correctifs_prioritaires || '').slice(0, 320)
+    };
+  } catch (eVis) {
+    console.warn('[GODOT QA VISION KO]', eVis.message);
+    return null;
+  }
+}
+
+async function livrerDossierGodotZip(dossier, caption = '') {
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  if (!destChatId) return;
+  try {
+    const dirAbs = resoudreCheminWorkspace(dossier);
+    const { zipBuffer, fileCount, totalBytes } = compresserDossierEnZipBuffer(dirAbs);
+    if (fileCount > 0) {
+      const nomZip = `${dossier.replace(/[^a-zA-Z0-9._-]/g, '_')}.zip`;
+      await envoyerDocumentTelegram(
+        destChatId,
+        zipBuffer,
+        nomZip,
+        'application/zip',
+        caption || `🎮 ${dossier} (${fileCount} fich. · ${Math.round(totalBytes / 1024)} Ko)`
+      );
+    }
+  } catch (eZip) {
+    await envoyerTelegram(destChatId, `⚠️ Impossible d'empaqueter \`${dossier}.zip\` : ${eZip.message}`).catch(() => {});
+  }
+}
+
+async function proposerPushGitHubApresQa(session, qaInfo) {
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  if (!destChatId) return;
+  try {
+    const demande = await preparerPushGitHub({
+      repo: session.githubRepo || '',
+      cheminRepo: `${session.dossier}/`,
+      fichierWorkspace: `${session.dossier}/`,
+      messageCommit: session.githubMsg || `Godot 4 : ${session.dossier} (QA ${qaInfo.status})`,
+      explicationNyx: session.githubExplication || `Projet Godot vérifié automatiquement (${qaInfo.resume}).`,
+      qaStatus: qaInfo
+    });
+    await envoyerTelegram(destChatId, formaterDemandeValidationTelegram(demande), {
+      reply_markup: construireClavierValidationGitHub(demande)
+    });
+  } catch (eGh) {
+    await envoyerTelegram(destChatId, `⚠️ Push GitHub différé impossible : ${eGh.message}`).catch(() => {});
+  }
+}
+
+async function appliquerAutoCorrectionGodot(dossier, filesMap, erreurs, pixelSummary, visionReport, stats) {
+  const promptFix = nyxGodotHelpers.construirePromptCorrectionGodot({
+    dossier,
+    filesMap,
+    erreurs,
+    pixelSummary,
+    visionReport,
+    stats
+  });
+  const repFix = await appelerCascadeCode(
+    "Architecte Godot 4.3+ experte en correction de bugs et rendu.",
+    [],
+    promptFix,
+    4000
+  );
+  const extraits = nyxGodotHelpers.extraireFichiersDepuisReponseLLM(repFix, dossier, true);
+  if (extraits.length === 0) return [];
+  return nyxGodotHelpers.ecrireBundleProjetGodotWorkspace(dossier, extraits);
+}
+
+async function executerPipelineQaGodot(dossierBrut, opts = {}) {
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  const dossier = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
+  if (!dossier) return { status: 'failed', reason: 'nom_invalide' };
+  const attempt = Number(opts.attempt) || 1;
+  const maxAttempts = Number(opts.maxAttempts) || 3;
+
+  let bundle;
+  try {
+    bundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier);
+  } catch (e) {
+    if (destChatId) await envoyerTelegram(destChatId, `⚠️ Projet Godot \`${dossier}\` introuvable : ${e.message}`).catch(() => {});
+    return { status: 'failed', reason: e.message };
+  }
+
+  if (bundle.nbFichiers === 0 || !bundle.files['project.godot']) {
+    if (destChatId) await envoyerTelegram(destChatId, `⚠️ \`${dossier}/\` ne contient pas de \`project.godot\` exploitable.`).catch(() => {});
+    return { status: 'failed', reason: 'project_godot_absent' };
+  }
+
+  let checkStat = nyxGodotHelpers.validerStatiqueProjetGodot(bundle.files);
+  if (!checkStat.securise) {
+    const qaSec = { status: 'failed', resume: `Bloqué sécurité : ${checkStat.alertesSecurite[0]}`, ts: Date.now(), date: obtenirHorodatageParis(), empreinte: bundle.empreinte };
+    godotQaStatusByDir.set(dossier, qaSec);
+    if (destChatId) {
+      await envoyerTelegram(destChatId, `🛑 *QA Godot BLOQUÉE (sécurité)* sur \`${dossier}/\` :\n${checkStat.alertesSecurite.map(a => `• ${a}`).join('\n')}`).catch(() => {});
+    }
+    return qaSec;
+  }
+
+  if (!checkStat.ok && attempt < maxAttempts) {
+    if (destChatId) {
+      await envoyerTelegram(destChatId, `🔧 *Vérification statique Godot (${attempt}/${maxAttempts})* : ${checkStat.erreurs.length} erreur(s) dans \`${dossier}/\`, correction rapide avant envoi PC...`).catch(() => {});
+    }
+    try {
+      await appliquerAutoCorrectionGodot(dossier, bundle.files, checkStat.erreurs, '', null, null);
+      bundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier);
+      checkStat = nyxGodotHelpers.validerStatiqueProjetGodot(bundle.files);
+    } catch (eFixStat) {
+      console.warn('[GODOT STATIC FIX KO]', eFixStat.message);
+    }
+  }
+
+  if (!checkStat.securise) {
+    const qaSec2 = { status: 'failed', resume: `Bloqué sécurité après patch`, ts: Date.now(), date: obtenirHorodatageParis(), empreinte: bundle.empreinte };
+    godotQaStatusByDir.set(dossier, qaSec2);
+    if (destChatId) await envoyerTelegram(destChatId, `🛑 *QA Godot BLOQUÉE (sécurité)* sur \`${dossier}/\`.`).catch(() => {});
+    return qaSec2;
+  }
+
+  const pcNode = (nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function')
+    ? nyxMesh.trouverNoeudCapable('godot_qa')
+    : null;
+
+  if (pcNode) {
+    const job = nyxMesh.creerJob('godot_qa', {
+      dossier,
+      files: bundle.files,
+      mainScene: checkStat.mainScene,
+      attempt,
+      maxAttempts,
+      resolution: '640x360'
+    });
+    godotQaSessions.set(job.id, {
+      dossier,
+      source: opts.source || 'manual',
+      nomProjet: opts.nomProjet || dossier,
+      attempt,
+      maxAttempts,
+      empreinte: bundle.empreinte,
+      autoPushGitHub: Boolean(opts.autoPushGitHub),
+      githubRepo: opts.githubRepo || '',
+      githubMsg: opts.githubMsg || '',
+      githubExplication: opts.githubExplication || '',
+      startedAt: Date.now()
+    });
+    return { status: 'queued', dossier, jobId: job.id, nodeId: pcNode.nodeId, staticCheck: checkStat };
+  }
+
+  const qaOffline = {
+    status: checkStat.ok ? 'static_only' : 'failed',
+    resume: checkStat.ok ? `PC hors ligne · statique OK (${bundle.nbFichiers} fich.)` : `PC hors ligne · ${checkStat.erreurs.length} err. statique(s)`,
+    empreinte: bundle.empreinte,
+    ts: Date.now(),
+    date: obtenirHorodatageParis()
+  };
+  godotQaStatusByDir.set(dossier, qaOffline);
+  if (destChatId) {
+    const detailErr = checkStat.erreurs.length ? `\n${checkStat.erreurs.slice(0, 6).map(e => `• ${e}`).join('\n')}` : '';
+    await envoyerTelegram(destChatId, `ℹ️ *QA Godot \`${dossier}/\` (PC local hors ligne)*\n• Vérification statique : ${checkStat.ok ? '✅ OK' : '⚠️ Erreurs'}${detailErr}\n_Non exécuté ni rendu dans Godot 4 (allume ton nœud PC pour la QA visuelle)._`).catch(() => {});
+  }
+  await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip (${qaOffline.resume})`);
+  if (opts.autoPushGitHub) {
+    await proposerPushGitHubApresQa({ dossier, ...opts }, qaOffline);
+  }
+  return qaOffline;
+}
+
+async function traiterResultatQaGodot(job) {
+  const session = godotQaSessions.get(job.id);
+  if (!session) return;
+  godotQaSessions.delete(job.id);
+
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  const { dossier, attempt, maxAttempts } = session;
+  const r = job.result || {};
+
+  if (!r.godotFound) {
+    let curBundle = null;
+    try { curBundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier); } catch (e) {}
+    const qaNoBin = {
+      status: 'static_only',
+      resume: 'Godot 4 introuvable sur le PC (GODOT_BIN manquant)',
+      empreinte: curBundle?.empreinte || session.empreinte,
+      ts: Date.now(),
+      date: obtenirHorodatageParis()
+    };
+    godotQaStatusByDir.set(dossier, qaNoBin);
+    if (destChatId) {
+      await envoyerTelegram(destChatId, `⚠️ *Exécutable Godot 4 introuvable sur ton PC local.*\nAjoute \`set "GODOT_BIN=C:\\chemin\\Godot_v4.x_win64_console.exe"\` dans \`lancer_nyx_local.bat\` et relance-le.\nEn attendant, je te livre le \`${dossier}.zip\` vérifié statiquement.`).catch(() => {});
+    }
+    await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip (statique uniquement — Godot non trouvé sur PC)`);
+    if (session.autoPushGitHub) await proposerPushGitHubApresQa(session, qaNoBin);
+    return;
+  }
+
+  const errors = Array.isArray(r.errors) ? r.errors : [];
+  const screenshots = Array.isArray(r.screenshots) ? r.screenshots : [];
+  const pixelMetrics = r.pixelMetrics || {};
+  const pixelSummary = formaterResumePixels(pixelMetrics);
+  const mainPx = pixelMetrics.main || pixelMetrics.overview || null;
+  const pixelFail = Boolean(mainPx && mainPx.analysed && (mainPx.ecranNoir || mainPx.grisVide || mainPx.imageUniforme));
+
+  const visionReport = screenshots.length > 0
+    ? await analyserRenduGodotVision(dossier, screenshots, r.stats, errors)
+    : null;
+
+  const verdictOk = Boolean(
+    !r.blockedSecurity
+    && r.stage1Ok
+    && r.stage2Ok
+    && errors.length === 0
+    && !pixelFail
+    && (visionReport ? visionReport.visuel_ok : true)
+  );
+
+  if (!verdictOk && !r.blockedSecurity && attempt < maxAttempts) {
+    const raison = errors[0] || (pixelFail ? 'Rendu noir/gris/uniforme' : (visionReport?.diagnostic || 'Défaut visuel détecté'));
+    if (destChatId) {
+      await envoyerTelegram(destChatId, `🔧 *QA Godot \`${dossier}/\` — Essai ${attempt}/${maxAttempts} KO*\n• Raison : _${String(raison).slice(0, 180)}_\nAuto-correction du code et nouveau rendu en cours...`).catch(() => {});
+    }
+    try {
+      const curBundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier);
+      const corriges = await appliquerAutoCorrectionGodot(dossier, curBundle.files, errors, pixelSummary, visionReport, r.stats);
+      if (corriges.length > 0) {
+        await executerPipelineQaGodot(dossier, {
+          ...session,
+          attempt: attempt + 1
+        });
+        return;
+      }
+    } catch (eFix) {
+      console.warn('[GODOT AUTO-FIX KO]', eFix.message);
+    }
+  }
+
+  let finalEmpreinte = session.empreinte;
+  try {
+    finalEmpreinte = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier).empreinte;
+  } catch (e) {}
+
+  const resumeScore = visionReport ? `visuel ${visionReport.score}/100` : (verdictOk ? 'compilation + rendu OK' : `${errors.length} erreur(s)`);
+  const qaFinal = {
+    status: verdictOk ? 'passed' : 'failed',
+    resume: `${resumeScore} · essai ${attempt}/${maxAttempts}${r.godotVersion ? ` · Godot ${r.godotVersion}` : ''}`,
+    scoreVisuel: visionReport?.score ?? null,
+    empreinte: finalEmpreinte,
+    ts: Date.now(),
+    date: obtenirHorodatageParis()
+  };
+  godotQaStatusByDir.set(dossier, qaFinal);
+
+  if (nyxEpisodes) {
+    try {
+      nyxEpisodes.enregistrerEpisodeComplet({
+        source: 'godot_qa',
+        action: verdictOk ? 'qa_passed' : 'qa_failed',
+        etat: getEtatProfond(),
+        succes: verdictOk,
+        scoreImmediat: verdictOk ? 0.9 : -0.3,
+        resultatResume: `${dossier} : ${qaFinal.resume}`
+      });
+    } catch (eEp) {}
+  }
+
+  if (destChatId) {
+    const st = r.stats || {};
+    const entete = verdictOk
+      ? `✅ *QA GODOT VALIDÉE — \`${dossier}/\`* (${attempt}/${maxAttempts})`
+      : `⚠️ *QA GODOT INCOMPLÈTE — \`${dossier}/\`* (${attempt}/${maxAttempts})`;
+    const lignes = [
+      entete,
+      `• Godot : \`${r.godotVersion || '?'}\` · Stage 1 (import/parse) : ${r.stage1Ok ? '✅' : '❌'} · Stage 2 (rendu) : ${r.stage2Ok ? '✅' : '❌'}`,
+      `• Scène : ${st.node_count ?? 0} nœuds · ${st.mesh_count ?? 0} meshes · ${st.light_count ?? 0} lumières · Caméra 3D active : ${st.has_active_camera3d ? 'oui' : 'non'}`
+    ];
+    if (pixelSummary) lignes.push(`• Pixels : \`${pixelSummary}\``);
+    if (visionReport) lignes.push(`• Vision (${visionReport.score}/100) : _${visionReport.diagnostic}_`);
+    if (errors.length > 0) lignes.push(`• Erreurs :\n${errors.slice(0, 5).map(e => `  - ${e}`).join('\n')}`);
+    await envoyerTelegram(destChatId, lignes.join('\n')).catch(() => {});
+
+    for (const shot of screenshots) {
+      await envoyerPhotoTelegram(destChatId, shot.data, {
+        filename: shot.filename || `${dossier}_${shot.name}.png`,
+        mimeType: shot.mimeType || 'image/png',
+        caption: `🎮 Rendu ${shot.name} — ${dossier}${visionReport ? ` (${visionReport.score}/100)` : ''}`
+      }).catch(() => {});
+    }
+  }
+
+  await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip — ${qaFinal.resume}`);
+
+  if (session.autoPushGitHub) {
+    await proposerPushGitHubApresQa(session, qaFinal);
+  }
+}
+
 // ==========================================
 // INSTANCIATION DU GESTIONNAIRE DE PROJETS
 // ==========================================
@@ -609,6 +986,8 @@ const projetManager = new ProjectManager({
   onEpisode: (ep) => {
     if (nyxEpisodes) nyxEpisodes.enregistrerEpisodeComplet({ ...ep, etat: getEtatProfond() });
   },
+  godotHelpers: nyxGodotHelpers,
+  lancerQaGodot: (dossier, opts) => executerPipelineQaGodot(dossier, opts),
   genererImageVenice,
   livrerImage: async (b64, nomFichier, legende) => {
     if (DOC_CHAT_ID) await envoyerPhotoTelegram(DOC_CHAT_ID, b64);
@@ -1681,6 +2060,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 [MODE ARCHITECTE GODOT 4.3+ 3D — ACTIF]
 - Tu crées de vrais fichiers Godot 4.3+ prêts à ouvrir (GDScript 2.0 strictement typé : \`var x: float = 0.0\`, \`CharacterBody3D\`, \`@onready\`, \`move_and_slide()\`, scènes \`.tscn\` format=3 avec \`SubResource\` valides, \`project.godot\` config_version=5).
 - Pour livrer un projet ou des fichiers Godot propres, utilise systématiquement \`[FICHIER: nom_dossier/fichier.gd]\`...\`[/FICHIER]\` (ou \`.tscn\`, \`.godot\`, \`.tres\`, \`.gdshader\`) afin qu'ils soient écrits directement dans \`/tmp/nyx_workspace\`.
+- Utilise \`renderer/rendering_method="gl_compatibility"\` dans \`project.godot\` (adapté aux 3 Go VRAM du PC local) et regroupe chaque projet dans un sous-dossier unique (ex: \`godot_mon_jeu/project.godot\`).
+- Dès qu'un projet complet est écrit (ou avant un \`[GIT_PUSH: godot_mon_jeu/]\`), le PC local le compile réellement, capture des rendus et Nyx l'inspecte via Vision (auto-correction jusqu'à 3 essais).
 - Pour les avatars ou assets 3D personnalisés, combine des \`[3D_STL: ...]\` ou \`[DESSIN: ...]\` si Doc le demande.
 - Pour un jeu jouable ensemble en direct, branche le script agent sur \`POST /api/godot/tick\` (Bearer CRON_SECRET).` : "";
 
@@ -1834,6 +2215,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  const dossiersGodotEcritsDansTour = new Set();
+  const qaDeclencheDansTour = new Set();
   {
     const rxPreSyncWs = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
     let mPreWs;
@@ -1841,7 +2224,11 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       try {
         const nomPreWs = mPreWs[1].trim().replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
         const codePreWs = mPreWs[2].replace(/^```[a-z]*\r?\n?|\r?\n?```$/gi, '').trim();
-        if (nomPreWs && codePreWs) ecrireFichierWorkspace(nomPreWs, codePreWs);
+        if (nomPreWs && codePreWs) {
+          ecrireFichierWorkspace(nomPreWs, codePreWs);
+          const segs = nomPreWs.replace(/\\/g, '/').split('/').filter(Boolean);
+          if (segs.length >= 2) dossiersGodotEcritsDansTour.add(segs[0]);
+        }
       } catch (ePreWs) {}
     }
   }
@@ -1879,13 +2266,43 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       }
       try {
         const cheminClean = cheminPush.replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
+        const dossierCand = cheminClean.replace(/\/+$/, '');
+        const estGodotPush = !contenuFallbackBloc && nyxGodotHelpers.estDossierGodotWorkspace(dossierCand);
+        let qaInfoPush = null;
+
+        if (estGodotPush) {
+          const curEmpreinte = nyxGodotHelpers.collecterProjetGodotWorkspace(dossierCand).empreinte;
+          const cachedQa = getStatutQaGodot(dossierCand);
+          const qaValideFrais = cachedQa && cachedQa.status === 'passed' && cachedQa.empreinte === curEmpreinte && (Date.now() - cachedQa.ts) < 2 * 3600 * 1000;
+          const pcNodeQa = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
+
+          if (qaValideFrais) {
+            qaInfoPush = cachedQa;
+          } else if (pcNodeQa) {
+            qaDeclencheDansTour.add(dossierCand);
+            await executerPipelineQaGodot(dossierCand, {
+              source: 'git_push_gate',
+              autoPushGitHub: true,
+              githubRepo: repoPush,
+              githubMsg: msgPush,
+              githubExplication: explicationCourte,
+              maxAttempts: 3
+            });
+            reponseNyx = `${reponseNyx}\n\n🔍 *Push GitHub mis en attente QA Godot :* \`${dossierCand}/\` est en cours de test & capture de rendu sur ton PC avant la demande de validation Push.`.trim();
+            continue;
+          } else {
+            qaInfoPush = { status: 'unverified', resume: 'PC local hors ligne' };
+          }
+        }
+
         const demande = await preparerPushGitHub({
           repo: repoPush,
           cheminRepo: cheminClean,
           fichierWorkspace: cheminClean,
           contenuDirect: contenuFallbackBloc,
           messageCommit: msgPush,
-          explicationNyx: explicationCourte
+          explicationNyx: explicationCourte,
+          qaStatus: qaInfoPush
         });
         const destHitl = DOC_CHAT_ID || getDernierDocChatId();
         if (destHitl) {
@@ -2095,6 +2512,27 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     } catch (eEp) {}
   }
 
+  if (!dejaRecherche && estDemandeGodot && dossiersGodotEcritsDansTour.size > 0) {
+    const pcNodeAuto = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
+    if (pcNodeAuto) {
+      for (const dGodot of dossiersGodotEcritsDansTour) {
+        if (qaDeclencheDansTour.has(dGodot) || estQaGodotEnCours(dGodot)) continue;
+        if (!nyxGodotHelpers.estDossierGodotWorkspace(dGodot)) continue;
+        try {
+          const b = nyxGodotHelpers.collecterProjetGodotWorkspace(dGodot);
+          const aUneScene = Object.keys(b.files).some(k => k.toLowerCase().endsWith('.tscn'));
+          if (aUneScene) {
+            qaDeclencheDansTour.add(dGodot);
+            setImmediate(() => {
+              executerPipelineQaGodot(dGodot, { source: 'chat_godot', maxAttempts: 3 }).catch(() => {});
+            });
+            reponseNyx = `${reponseNyx}\n\n🔍 *QA Godot lancée en arrière-plan* sur \`${dGodot}/\` via \`${pcNodeAuto.nodeId}\` (compilation + capture rendu + Vision).`.trim();
+          }
+        } catch (eAutoQa) {}
+      }
+    }
+  }
+
   return reponseNyx;
 }
 
@@ -2162,7 +2600,11 @@ function obtenirGestionnaireCommandes() {
     nyxNeuro,
     nyxMesh,
     nyxSelfHeal,
-    nyxCounterfactual
+    nyxCounterfactual,
+    godotHelpers: nyxGodotHelpers,
+    executerPipelineQaGodot,
+    getStatutQaGodot,
+    genererProjetGodotBase
   });
   return _gestionnaireCommandesSingleton;
 }
@@ -2322,6 +2764,7 @@ app.post('/telegram', (req, res) => {
     const texteMin = texteMessageClavier.toLowerCase().trim();
     const estDemandeProjetSerieux = (
       /^(projet|fais le projet|lance le projet|crée le projet|démarre le projet|monte le projet|planifie le projet)\b/i.test(texteMin) ||
+      /^(?:cr[eé]e?|fais|monte|lance)[- ]?(?:moi\s+)?un\s+projet\s+godot\b/i.test(texteMin) ||
       /\b(bd de \d+|planche de bd|pipeline complet|projet bd|automatise de bout en bout)\b/i.test(texteMin)
     );
 

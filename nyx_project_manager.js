@@ -14,7 +14,7 @@ MATRICE RÉELLE DES CAPACITÉS SYSTÈME (2026) :
 - NYX (Cortex/Worker cloud Render) dispose de :
   * Sandbox isolée /tmp/nyx_workspace (nyx_terminal.js) pour écrire et exécuter Node/Python/Shell.
   * Moteur CAO pur JS CSG (.stl + .3mf + .scad via nyx_cao_formats.js) et plans SVG vectoriels sécurisés.
-  * File de validation humaine GitHub HITL (nyx_github.js) et pont temps réel Godot 4 (/api/godot/tick).
+  * File de validation humaine GitHub HITL (nyx_github.js), mode Architecte Godot 4.3+ et banc de QA PC local (godot_qa : compilation headless + capture de rendu gl_compatibility + inspection Vision).
   * Génération d'images via Venice (Flux) uniquement hors mode /eco.
   * Cascades LLM gratuites (OpenRouter, Groq, Mistral, Gemini Free) pour l'analyse, la rédaction et le code.
 - Contrainte matérielle si un livrable vise la machine locale de Doc : rester sobre (ex. ~3 Go VRAM max pour tout traitement GPU local éventuel, pas de gros modèles lourds non quantisés).
@@ -51,6 +51,10 @@ VERDICTS POSSIBLES :
 - "POURRI_GADGET" : score < 50 OU interet_monde_reel < 15 (gadget creux, hors-sol ou sans utilité réelle).
 `;
 
+function estProjetGodot(demande) {
+  return /\b(godot|gdscript|\.tscn\b|\.gd\b|jeu\s*3d|monde\s*3d|avatar\s*3d|sc[eè]ne\s*3d|characterbody3d|node3d)\b/i.test(String(demande || ''));
+}
+
 function etatProjetInitial() {
   return {
     actif: false,
@@ -62,6 +66,8 @@ function etatProjetInitial() {
     maxTentatives: 3,
     historiqueErreurs: [],
     livrables: [],
+    estGodot: false,
+    dossierGodot: "",
     statut: "inactif"
   };
 }
@@ -78,6 +84,8 @@ class ProjectManager {
     this.getModeEco = typeof services.getModeEco === 'function' ? services.getModeEco : (() => false);
     this.onError = typeof services.onError === 'function' ? services.onError : null;
     this.onEpisode = typeof services.onEpisode === 'function' ? services.onEpisode : null;
+    this.godotHelpers = services.godotHelpers || null;
+    this.lancerQaGodot = typeof services.lancerQaGodot === 'function' ? services.lancerQaGodot : null;
 
     this.watchdogMs = Number(services.watchdogMs) > 0 ? Number(services.watchdogMs) : 10 * 60 * 1000;
     this.generationProjet = 0;
@@ -269,10 +277,26 @@ Réponds STRICTEMENT avec un JSON valide :
       console.warn("[PROJET AUDIT LUCIDITÉ FALLBACK]", eAudit.message);
     }
 
+    const modeGodotProjet = estProjetGodot(demandeDoc);
+    const dossierGodot = modeGodotProjet
+      ? (this.godotHelpers?.genererNomDossierGodotDepuisDemande
+          ? this.godotHelpers.genererNomDossierGodotDepuisDemande(demandeDoc)
+          : `godot_${Date.now().toString(36)}`)
+      : "";
+
+    const consignesGodotPlan = modeGodotProjet ? `
+MODE PROJET GODOT 4 OBLIGATOIRE :
+- Tous les fichiers seront écrits dans \`/tmp/nyx_workspace/${dossierGodot}/\` puis vérifiés statiquement et testés réellement dans Godot 4 sur le PC local (capture de rendu + inspection Vision).
+- Découpe impérativement en 2 ou 3 étapes orientées FICHIERS EXÉCUTABLES (aucune étape de dissertation Markdown) :
+  * Étape 1 : écrire \`${dossierGodot}/project.godot\` (config_version=5, renderer/rendering_method="gl_compatibility", run/main_scene="res://...") + la scène principale \`.tscn\` (format=3) cohérente.
+  * Étape 2 : écrire les scripts GDScript 2.0 (\`.gd\`) strictement typés référencés par les \`ext_resource\` de la scène (caméra active, lumières, géométrie procédurale).
+  * (Optionnel) Étape 3 : polish visuel / gameplay / UI si nécessaire.
+- N'utilise JAMAIS de mots "image"/"illustration"/"dessin" dans "action" pour une étape Godot (sauf asset texture dédié).` : "";
+
     const promptPlanification = `Tu es Nyx, cheffe de projet technique autonome.
 Doc demande : "${demandeDoc}".
 
-${MATRICE_COMPETENCES}
+${MATRICE_COMPETENCES}${consignesGodotPlan}
 
 MISSION :
 1. Analyse la faisabilité technique selon tes capacités réelles.
@@ -328,10 +352,12 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
         nom: demandeDoc.slice(0, 45),
         analyse: plan.analyse,
         etapes: plan.etapes,
+        estGodot: modeGodotProjet,
+        dossierGodot,
         statut: "en_cours"
       };
 
-      let messagePlan = `📋 **Étude de faisabilité validée :**\n_${plan.analyse}_\n\n**Feuille de route :**\n`;
+      let messagePlan = `📋 **Étude de faisabilité validée${modeGodotProjet ? ` (Godot 4 → \`${dossierGodot}/\`)` : ''} :**\n_${plan.analyse}_\n\n**Feuille de route :**\n`;
       plan.etapes.forEach((e) => {
         messagePlan += `• [Étape ${e.id}] : ${e.action}\n`;
       });
@@ -364,7 +390,7 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
 
     try {
       const modeEco = Boolean(this.getModeEco());
-      const estDemandeImage = /image|visuel|dessin|illustration/i.test(etape.action) && this.genererImageVenice && !modeEco;
+      const estDemandeImage = !this.projet.estGodot && /image|visuel|dessin|illustration/i.test(etape.action) && this.genererImageVenice && !modeEco;
       let resume;
 
       if (estDemandeImage) {
@@ -411,9 +437,50 @@ ${MATRICE_COMPETENCES}
 Fournis directement le livrable complet de cette étape (texte, scénario ou code), sans préambule.
 Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est tout.`;
 
-    const rep = await this.appelLLM("Exécutante technique Nyx.", prompt, 3500);
+    let blocExistantGodot = "";
+    if (this.projet.estGodot && this.godotHelpers?.collecterProjetGodotWorkspace) {
+      try {
+        const curBundle = this.godotHelpers.collecterProjetGodotWorkspace(this.projet.dossierGodot);
+        const noms = Object.keys(curBundle.files);
+        if (noms.length > 0) {
+          blocExistantGodot = `\nFICHIERS DÉJÀ ÉCRITS DANS ${this.projet.dossierGodot}/ (respecte EXACTEMENT ces noms/chemins res:// et IDs !) :\n` +
+            Object.entries(curBundle.files)
+              .map(([k, v]) => `--- ${this.projet.dossierGodot}/${k} ---\n${String(v).slice(0, 1800)}`)
+              .join("\n\n").slice(0, 7000);
+        }
+      } catch (eBundle) {}
+    }
+
+    const consignesFinales = this.projet.estGodot
+      ? `${prompt}${blocExistantGodot}\n\nFORMAT OBLIGATOIRE GODOT 4 :
+- Rends CHAQUE fichier complet entre \`[FICHIER: ${this.projet.dossierGodot}/chemin.ext]\` et \`[/FICHIER]\`.
+- GDScript 2.0 strictement typé (CharacterBody3D, @onready, @export, await, .instantiate(), move_and_slide() SANS argument).
+- Scènes \`.tscn\` en \`format=3\` avec \`ext_resource\` quotés (\`id="1_..."\`).
+- \`project.godot\` avec \`config_version=5\` et \`renderer/rendering_method="gl_compatibility"\`.
+- Interdiction totale de \`OS.execute\`, \`HTTPRequest\`, ou accès fichier hors \`res://\`/\`user://\`.`
+      : prompt;
+
+    const rep = await this.appelLLM("Exécutante technique Nyx.", consignesFinales, this.projet.estGodot ? 4000 : 3500);
     const texte = String(rep || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
     if (texte.length < 20) throw new Error("Livrable vide ou trop court.");
+
+    if (this.projet.estGodot && this.godotHelpers) {
+      const extraits = this.godotHelpers.extraireFichiersDepuisReponseLLM(texte, this.projet.dossierGodot, true);
+      if (extraits.length === 0) {
+        throw new Error(`Aucun bloc [FICHIER: ${this.projet.dossierGodot}/...] trouvé dans la réponse.`);
+      }
+      const ecrits = this.godotHelpers.ecrireBundleProjetGodotWorkspace(this.projet.dossierGodot, extraits);
+      const estDerniereEtape = (this.projet.index >= this.projet.etapes.length - 1);
+      const bundleCheck = this.godotHelpers.collecterProjetGodotWorkspace(this.projet.dossierGodot);
+      const checkStat = this.godotHelpers.validerStatiqueProjetGodot(bundleCheck.files, { verifierReferences: estDerniereEtape });
+      if (!checkStat.securise) {
+        throw new Error(`Sécurité GDScript violée : ${checkStat.alertesSecurite.slice(0, 3).join(' | ')}`);
+      }
+      if (checkStat.erreurs.length > 0) {
+        throw new Error(`Validation statique Godot KO : ${checkStat.erreurs.slice(0, 4).join(' | ')}`);
+      }
+      return `__GODOT_FILES__:${ecrits.join(', ')}`;
+    }
     if (this.onEpisode) {
       try {
         this.onEpisode({
@@ -429,6 +496,11 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
   }
 
   async livrerTexte(etape, texte) {
+    if (String(texte || "").startsWith("__GODOT_FILES__:")) {
+      const liste = texte.slice("__GODOT_FILES__:".length).trim();
+      await this.notifier(`📁 **Fichiers Godot écrits (étape ${etape.id}) :** \`${liste}\``);
+      return `Fichiers Godot : ${liste}`;
+    }
     const contientCode = texte.includes("```");
     if (texte.length <= 1500 && !contientCode) {
       await this.envoyerTelegram(`📝 **Livrable de l'étape ${etape.id} :**\n${texte}`);
@@ -456,6 +528,16 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
 
     if (this.projet.index < this.projet.etapes.length) {
       this.planifierEtape(() => this.executerEtapeCourante(), 2000);
+    } else if (this.projet.estGodot && this.lancerQaGodot && this.projet.dossierGodot) {
+      const dossierFin = this.projet.dossierGodot;
+      const nomFin = this.projet.nom;
+      this.reinitialiser();
+      await this.notifier(
+        `🔍 **Projet Godot « ${nomFin} » généré dans \`${dossierFin}/\`.**\n` +
+        `Passage au banc QA (validation statique + test Godot 4 & capture de rendu sur le PC si connecté)...`
+      );
+      this.lancerQaGodot(dossierFin, { source: 'project_manager', nomProjet: nomFin, maxAttempts: 3 })
+        .catch(eQa => this.notifier(`⚠️ Erreur lancement QA Godot : ${eQa.message}`));
     } else {
       await this.notifier(
         `🏁 **Projet « ${this.projet.nom} » terminé avec succès !**\n` +
