@@ -21,6 +21,28 @@ const MAX_TIMEOUT_MS = 60000;
 
 let cwdCourant = WORKSPACE_ROOT;
 let historiqueTerminal = [];
+let listenerErreurTerminal = null;
+
+function setErrorListener(fn) {
+  listenerErreurTerminal = typeof fn === 'function' ? fn : null;
+}
+
+function realpathSafe(cible) {
+  const abs = path.resolve(cible);
+  if (fs.existsSync(abs)) {
+    return fs.realpathSync(abs);
+  }
+  const restants = [];
+  let cur = abs;
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    restants.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(baseReal, ...restants);
+}
 
 function assurerWorkspace() {
   if (!fs.existsSync(WORKSPACE_ROOT)) {
@@ -43,11 +65,18 @@ function resoudreCheminWorkspace(cible = "") {
     ? path.resolve(nettoye)
     : path.resolve(cwdCourant, nettoye);
 
+  const realRoot = realpathSafe(WORKSPACE_ROOT);
   const rel = path.relative(WORKSPACE_ROOT, absolu);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`Accès hors du workspace interdit (${WORKSPACE_ROOT}).`);
   }
-  return absolu;
+  // Protection anti-évasion par lien symbolique (symlink)
+  const realAbs = realpathSafe(absolu);
+  const realRel = path.relative(realRoot, realAbs);
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    throw new Error("Accès refusé : lien symbolique sortant du workspace.");
+  }
+  return realAbs;
 }
 
 function ecrireFichierWorkspace(cheminRelatif, contenu) {
@@ -240,17 +269,28 @@ function executerCommandeTerminal(commandeBrute, options = {}) {
       });
       if (historiqueTerminal.length > 40) historiqueTerminal.shift();
 
+      if (!resultat.succes && listenerErreurTerminal) {
+        try {
+          listenerErreurTerminal({
+            source: 'terminal_sandbox',
+            cmd: cmd.slice(0, 140),
+            code: resultat.code,
+            stderr: resultat.stderr.slice(0, 320),
+            cwd: resultat.cwd
+          });
+        } catch (eListen) {}
+      }
+
       resolve(resultat);
     });
   });
 }
 
 function verifierAuthTerminal(req, res, next) {
+  // En-tête Bearer uniquement (aucun ?token= dans l'URL pour éviter les fuites en logs HTTP)
   const tokenHeader = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-  const tokenQuery = assainirParametre(req.query?.token);
-  const fourni = tokenHeader || tokenQuery;
-  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(fourni, CRON_SECRET)) {
-    return res.status(401).json({ erreur: "Accès refusé. Token CRON_SECRET invalide." });
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenHeader, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Header Authorization Bearer CRON_SECRET requis." });
   }
   next();
 }
@@ -533,6 +573,26 @@ function monterRoutesTerminal(app) {
     }
   });
 
+  app.get('/api/terminal/zip', verifierAuthTerminal, (req, res) => {
+    try {
+      const sousDossier = String(req.query?.dir || "").trim();
+      const targetDir = resoudreCheminWorkspace(sousDossier);
+      if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+        return res.status(404).json({ erreur: "Dossier introuvable dans le workspace." });
+      }
+      const { compresserDossierEnZipBuffer } = require('./nyx_cao_formats');
+      const { zipBuffer, fileCount, totalBytes } = compresserDossierEnZipBuffer(targetDir);
+      const nomZip = (path.basename(targetDir) || 'nyx_workspace').replace(/[^a-zA-Z0-9._-]/g, '_') + '.zip';
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${nomZip}"`);
+      res.setHeader('X-Nyx-Zip-Files', String(fileCount));
+      res.setHeader('X-Nyx-Zip-Raw-Bytes', String(totalBytes));
+      return res.send(zipBuffer);
+    } catch (e) {
+      return res.status(400).json({ erreur: e.message });
+    }
+  });
+
   app.get('/api/terminal/history', verifierAuthTerminal, (req, res) => {
     return res.json({ historique: historiqueTerminal.slice(-20) });
   });
@@ -541,9 +601,11 @@ function monterRoutesTerminal(app) {
 module.exports = {
   WORKSPACE_ROOT,
   assurerWorkspace,
+  resoudreCheminWorkspace,
   ecrireFichierWorkspace,
   lireFichierWorkspace,
   listerWorkspace,
   executerCommandeTerminal,
+  setErrorListener,
   monterRoutesTerminal
 };

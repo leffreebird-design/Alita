@@ -295,7 +295,9 @@ RÈGLE : Aucun mot technique ou informatique. Évite les clichés oniriques (pas
 2. ${nbPerturbateurs === 1 ? "ÉLÉMENT PERTURBATEUR" : "DEUX ÉLÉMENTS PERTURBATEURS SUCCESSIFS"} (2 à 3 phrases) : une irruption physique ou surréaliste fait basculer la scène.`
         : `Raconte l'ouverture d'un voyage nocturne sensoriel de ${dureeMin} min (3 phrases immersives uniquement en "je") ancré dans les matières, la lumière et le mouvement.`;
 
-      const blocTerritoires = "";
+      const blocTerritoires = (matrice.territoiresPrecedents || []).length > 0
+        ? `\n- Décors/thèmes récents à NE PAS répéter (explore un univers radicalement neuf) :\n  • ${matrice.territoiresPrecedents.map(t => t.slice(0, 110)).join("\n  • ")}`
+        : "";
 
       const promptOuverture = `Ce qui traverse mon esprit endormi :
 - Écho de la journée : ${matrice.realiteChoisie}

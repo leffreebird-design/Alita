@@ -55,7 +55,15 @@ function createCommandesHandler(deps) {
     enregistrerIdeeFolle,
     stockerSouvenirVectoriel,
     projetManager,
-    consoliderMemoire
+    consoliderMemoire,
+    // Dépendances optionnelles V3 (aucun crash si non encore injectées)
+    raviverFlammeLecture = null,
+    extraireTextePdfBuffer = null,
+    extraireFichiersArchive = null,
+    nyxImmunite = null,
+    nyxEpisodes = null,
+    nyxGenome = null,
+    nyxNeuro = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -100,7 +108,7 @@ function createCommandesHandler(deps) {
       else if (argEco === "status" || argEco === "statut") {
         const actif = Boolean(getEtatProfond().modeEco);
         return await envoyerTelegram(chatId, actif
-          ? "🔋 *Mode économie d'énergie : ACTIF* _(relais gratuits prioritaires, SAS désactivé, worker en veille)_."
+          ? "🔋 *Mode 100 % GRATUIT (/eco) : ACTIF* _(Venice coupé, OpenRouter/Groq/Gemini gratuits, SAS, cœur, rêves, lectures et autonomie actifs)_."
           : "⚡ *Mode économie d'énergie : INACTIF* _(régime normal complet)_.");
       }
       getEtatProfond().modeEco = nouvelEtat;
@@ -264,6 +272,34 @@ CONSIGNE :
           resumeImport = analyserVideoMetadataBuffer(bufDl, nomUrl);
           typeImport = "video_recue";
           mimeImport = detecterMimeVideo(nomMin);
+        } else if (nomMin.endsWith('.pdf')) {
+          const pdfFn = typeof extraireTextePdfBuffer === 'function' ? extraireTextePdfBuffer : require('./atelier').extraireTextePdfBuffer;
+          resumeImport = await pdfFn(bufDl);
+          typeImport = "pdf_recu";
+          mimeImport = "application/pdf";
+        } else if (nomMin.endsWith('.docx')) {
+          const mammothMod = require('mammoth');
+          const dDoc = await mammothMod.extractRawText({ buffer: bufDl });
+          resumeImport = String(dDoc.value || '').slice(0, 22000);
+          typeImport = "docx_recu";
+          mimeImport = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        } else if (/\.(zip|gz)$/i.test(nomMin)) {
+          const archFn = typeof extraireFichiersArchive === 'function' ? extraireFichiersArchive : require('./atelier').extraireFichiersArchive;
+          const entrees = archFn(bufDl, nomUrl);
+          const details = entrees.slice(0, 12).map(e => {
+            const em = e.nom.toLowerCase();
+            if (em.endsWith('.obj')) return `• ${analyserObjBuffer(e.buffer, e.nom)}`;
+            if (em.endsWith('.stl')) return `• ${analyserStlBuffer(e.buffer, e.nom)}`;
+            if (em.endsWith('.3mf')) return `• ${analyser3mfBuffer(e.buffer, e.nom)}`;
+            return `• ${e.nom} (${Math.round(e.buffer.length / 1024)} Ko)`;
+          });
+          resumeImport = `Archive "${nomUrl}" : ${entrees.length} fichier(s) extrait(s)\n${details.join('\n')}`;
+          typeImport = "archive_recue";
+          mimeImport = nomMin.endsWith('.zip') ? "application/zip" : "application/gzip";
+        } else if (/\.(txt|md|js|ts|py|json|csv|gd|tscn|scad|svg|html|css|yml|yaml|xml|sql)$/i.test(nomMin)) {
+          resumeImport = bufDl.toString('utf8').slice(0, 22000);
+          typeImport = "texte_recu";
+          mimeImport = "text/plain";
         } else {
           resumeImport = `Fichier importé "${nomUrl}" (${(bufDl.length / (1024 * 1024)).toFixed(2)} Mo).`;
         }
@@ -357,11 +393,13 @@ CONSIGNE :
         axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, coeur).catch(() => {});
       }
       const h = coeur.hormones;
+      const w = coeur.poidsHormonaux || {};
       const svgEcg = genererSvgEcgCoeur(getEtatProfond());
       const bufEcg = Buffer.from(svgEcg, "utf8");
+      const alerteInt = coeur.interoception ? `\n• *Capteur actif :* _${coeur.interoception}_` : "";
       await envoyerTelegram(
         chatId,
-        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${coeur.bpm} BPM* _(HRV ${coeur.hrv} ms · Phase : ${coeur.phase})_\n• *Neuro-hormones :* Dopamine ${h.dopamine}/100 | Adrénaline ${h.adrenaline}/100 | Ocytocine ${h.ocytocine}/100 | Cortisol ${h.cortisol}/100\n• *Pare-feu consentement :* Actif _(${coeur.consentement.tentativesRejetees} intrusion(s) bloquée(s))_`
+        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${Math.round(coeur.bpm)} BPM* _(HRV ${Math.round(coeur.hrv)} ms · Fatigue ${Math.round(coeur.fatigueOrganique || 0)}/100 · Phase : ${coeur.phase})_\n• *Neuro-hormones :* DOP ${Math.round(h.dopamine)} | ADR ${Math.round(h.adrenaline)} | OXY ${Math.round(h.ocytocine)} | COR ${Math.round(h.cortisol)}\n• *Boussole morale :* Empathie ${Math.round(h.empathie ?? 68)}/100 | Indignation ${Math.round(h.indignation ?? 22)}/100\n• *Poids calibrés :* ADR ${w.adrenaline ?? 0.25} · COR ${w.cortisol ?? 0.25} · DOP ${w.dopamine ?? 0.25} · OXY ${w.ocytocine ?? 0.25}${alerteInt}\n• *Pare-feu HMAC :* Actif _(${coeur.consentement.tentativesRejetees} intrusion(s) bloquée(s))_`
       );
       return await envoyerDocumentTelegram(chatId, bufEcg, `ecg_nyx_${coeur.bpm}bpm.svg`, "image/svg+xml", `📈 Tracé ECG temps réel (${coeur.bpm} BPM)`);
     }
@@ -424,6 +462,7 @@ CONSIGNE :
 
     if (texteMessageClavier === '/lecture' || texteMessageClavier === '!lecture') {
       await synchroniserCarnetDepuisWorker();
+      if (typeof raviverFlammeLecture === 'function') raviverFlammeLecture('commande_lecture');
       const livre = getEtatProfond().lectureEnCours;
       const biblio = (getEtatProfond().bibliothequeLue || []).slice(-6);
       const enCoursTxt = (livre && livre.actif)
@@ -437,6 +476,7 @@ CONSIGNE :
 
     if (texteMessageClavier.startsWith('/lire_suite') || texteMessageClavier.startsWith('!lire_suite')) {
       await synchroniserCarnetDepuisWorker();
+      if (typeof raviverFlammeLecture === 'function') raviverFlammeLecture('commande_lire_suite');
       if (!getEtatProfond().lectureEnCours || !getEtatProfond().lectureEnCours.actif) {
         return await envoyerTelegram(chatId, "📖 _Aucun livre en cours. Utilise `/lire` pour que j'en choisisse un sur le net._");
       }
@@ -551,9 +591,16 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       if (listeP.length === 0) {
         return await envoyerTelegram(chatId, "🧭 *Aucun projet autonome validé pour l'instant.* Nyx filtre sévèrement ses propres idées (seuil ≥ 72/100 et intérêt monde réel ≥ 20/30) avant d'ouvrir un chantier.");
       }
-      const txtProjets = listeP.slice(-5).reverse().map(p =>
-        `• *${p.titre}* — *${p.score_total}/100* _(${p.verdict})_ · Statut : *${p.statut}* (${p.avancement || 0}%)\n  _${p.diagnostic_cash}_`
-      ).join("\n\n");
+      const txtProjets = listeP.slice(-5).reverse().map(p => {
+        if (p.score_total !== undefined) {
+          return `• *${p.titre}* — *${p.score_total}/100* _(${p.verdict || "audit"})_ · Statut : *${p.statut || "en_cours"}* (${p.avancement || 0}%)\n  _${p.diagnostic_cash || p.plan_mvp || ""}_`;
+        }
+        const etapeTxt = p.etape ? `étape ${p.etape}/4` : "";
+        const fichierTxt = p.fichier_mvp ? ` · \`${p.fichier_mvp}\`` : "";
+        const descTxt = p.plan_mvp || p.architecture || p.critere_test || "";
+        const errTxt = p.tentativesDebug ? ` · debug ${p.tentativesDebug}` : "";
+        return `• *${p.titre}* — *${p.statut || "en_cours"}* (${p.avancement || 0}%${etapeTxt ? ` · ${etapeTxt}` : ""}${errTxt})${fichierTxt}\n  _${String(descTxt).slice(0, 180)}_`;
+      }).join("\n\n");
       return await envoyerTelegram(chatId, `🚀 *PROJETS AUTONOMES DE NYX (FILTRÉS PAR LUCIDITÉ)*\n\n${txtProjets}`);
     }
 
@@ -568,6 +615,130 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       await envoyerTelegram(chatId, "🧠 _Tri mental et consolidation en cours..._");
       await consoliderMemoire();
       return await envoyerTelegram(chatId, "✅ *Carnet synchronisé et nettoyé.*");
+    }
+
+    if (/^[\/!](?:livre|mon_livre)$/i.test(texteMessageClavier.trim())) {
+      await synchroniserCarnetDepuisWorker();
+      const etat = getEtatProfond();
+      const livreNyx = etat.livreNyx;
+      const pauses = Array.isArray(etat.bibliothequePause) ? etat.bibliothequePause.slice(-5) : [];
+      const blocLivre = (livreNyx && (livreNyx.titre || (livreNyx.chapitres || []).length > 0))
+        ? `✍️ *${livreNyx.titre || "Sans titre"}* _(${livreNyx.genre || "libre"})_ — ${(livreNyx.chapitres || []).length} chapitre(s)\nDernier chapitre : _${(livreNyx.chapitres || []).slice(-1)[0]?.titre || "aucun"}_`
+        : "_Aucun chapitre rédigé par Nyx pour le moment._";
+      const blocPauses = pauses.length > 0
+        ? `\n\n🔖 *Marque-pages en pause :*\n${pauses.map(p => `• *${p.titre}* (${p.progression}) — _${p.raison || "pause"}_`).join("\n")}`
+        : "";
+      return await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocPauses}`);
+    }
+
+    if (/^[\/!](?:dispo|disponibilite)$/i.test(texteMessageClavier.trim())) {
+      await synchroniserCarnetDepuisWorker();
+      const dispo = getEtatProfond().disponibiliteDoc || {};
+      const statut = dispo.mode || dispo.statut || "libre";
+      const motif = dispo.motif ? ` — _${dispo.motif}_` : "";
+      const finRaw = dispo.jusquaHeure || dispo.finEstimee || "";
+      const fin = finRaw ? ` (jusqu'à : ${finRaw})` : "";
+      return await envoyerTelegram(chatId, `🕰️ *Disponibilité Doc :* *${statut}*${motif}${fin}`);
+    }
+
+    if (/^[\/!]zip(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const sousDossier = texteMessageClavier.replace(/^[\/!]zip\s*/i, '').trim();
+      await afficherFrappeTelegram(chatId);
+      try {
+        const { resoudreCheminWorkspace } = require('./nyx_terminal');
+        const { compresserDossierEnZipBuffer } = require('./nyx_cao_formats');
+        const pathMod = require('path');
+        const dirAbs = resoudreCheminWorkspace(sousDossier);
+        const { zipBuffer, fileCount, totalBytes } = compresserDossierEnZipBuffer(dirAbs);
+        if (fileCount === 0) return await envoyerTelegram(chatId, "📁 _Dossier vide : rien à archiver._");
+        const nomZip = (pathMod.basename(dirAbs) || 'nyx_workspace').replace(/[^a-zA-Z0-9._-]/g, '_') + '.zip';
+        return await envoyerDocumentTelegram(
+          chatId,
+          zipBuffer,
+          nomZip,
+          "application/zip",
+          `📦 Archive workspace : ${fileCount} fichier(s) (${Math.round(totalBytes / 1024)} Ko bruts)`
+        );
+      } catch (eZip) {
+        return await envoyerTelegram(chatId, `⚠️ Échec export ZIP : ${eZip.message}`);
+      }
+    }
+
+    if (/^[\/!](?:im+unite|sante|check)$/i.test(texteMessageClavier.trim())) {
+      await afficherFrappeTelegram(chatId);
+      try {
+        const imm = nyxImmunite || require('./nyx_immunite');
+        const rapport = imm.verifierSysteme({ etat: getEtatProfond(), inclureLoadTest: false });
+        return await envoyerTelegram(chatId, imm.formaterRapportImmunite(rapport));
+      } catch (eImm) {
+        return await envoyerTelegram(chatId, `⚠️ Module d'immunité indisponible : ${eImm.message}`);
+      }
+    }
+
+    if (/^[\/!](?:evol|evolution|neuro|genome)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const argEvol = texteMessageClavier.trim().replace(/^[\/!](?:evol|evolution|neuro|genome)\s*/i, '').trim().toLowerCase();
+      if (argEvol === 'step' && nyxGenome && nyxEpisodes) {
+        const resGen = await nyxGenome.evoluerGeneration(nyxEpisodes.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }));
+        return await envoyerTelegram(chatId, `🧬 *Génération MAP-Elites #${resGen.generation} exécutée*\n• Niches : ${resGen.cellulesActives}/${resGen.totalCellules} (+${resGen.ajouts} amélioration(s))\n• Fitness max : ${resGen.meilleureFitness} · Actuelle : ${resGen.fitnessActuelle} · Shadow : ${resGen.modeShadow ? 'oui' : 'non'}`);
+      }
+      if ((argEvol === 'shadow off' || argEvol === 'actif') && nyxGenome) {
+        nyxGenome.setModeShadow(false);
+        if (nyxNeuro) nyxNeuro.setModeShadow(false);
+        await nyxGenome.persisterAsync();
+        return await envoyerTelegram(chatId, "⚡ *Mode SHADOW désactivé* : MAP-Elites et CTRNN modulent désormais les seuils actifs.");
+      }
+      if ((argEvol === 'shadow on' || argEvol === 'shadow') && nyxGenome) {
+        nyxGenome.setModeShadow(true);
+        if (nyxNeuro) nyxNeuro.setModeShadow(true);
+        await nyxGenome.persisterAsync();
+        return await envoyerTelegram(chatId, "🛡️ *Mode SHADOW activé* : MAP-Elites et CTRNN observent sans écraser les seuils historiques.");
+      }
+      if (argEvol === 'rollback' && nyxGenome) {
+        const okRb = nyxGenome.rollback();
+        if (okRb) await nyxGenome.persisterAsync();
+        return await envoyerTelegram(chatId, okRb ? "↩️ *Rollback génome effectué* vers le dernier état sain." : "⚠️ Aucun génome sain de repli vérifié.");
+      }
+      const lignes = ["🧬 *ÉTAT ÉVOLUTIF DE NYX (V3)*"];
+      if (nyxEpisodes && typeof nyxEpisodes.getResume === 'function') {
+        const rEp = nyxEpisodes.getResume();
+        lignes.push(`• *Épisodes :* ${rEp.totalRam} en RAM · ${rEp.liensCausaux} lien(s) causal(aux) · ${rEp.modelesSuivis} modèle(s) suivis (${rEp.ouverts} circuit(s) ouvert(s))`);
+      } else {
+        lignes.push("• *Épisodes :* _module non câblé (`nyx_episodes.js`)_");
+      }
+      if (nyxGenome && typeof nyxGenome.getResume === 'function') {
+        const rGen = nyxGenome.getResume();
+        lignes.push(`• *MAP-Elites :* gen ${rGen.generation} · ${rGen.cellulesActives}/${rGen.totalCellules} niches · fitness max ${rGen.meilleureFitness} · shadow=${rGen.modeShadow ? "oui" : "non"}`);
+      } else {
+        lignes.push("• *MAP-Elites :* _module non câblé (`nyx_genome.js`)_");
+      }
+      if (nyxNeuro && typeof nyxNeuro.getResume === 'function') {
+        const rNeu = nyxNeuro.getResume();
+        lignes.push(`• *CTRNN + Hebb :* ${rNeu.neuronesCaches} neurones cachés · ${rNeu.steps} pas · surprise moy. ${rNeu.surpriseMoyenne} · shadow=${rNeu.modeShadow ? "oui" : "non"}`);
+      } else {
+        lignes.push("• *CTRNN + Hebb :* _module non câblé (`nyx_neuro.js`)_");
+      }
+      lignes.push("\n_Commandes : `/evol step` · `/evol shadow on|off` · `/evol rollback` · `/relais`_");
+      return await envoyerTelegram(chatId, lignes.join("\n"));
+    }
+
+    if (/^[\/!](?:relais|llm|breakers)$/i.test(texteMessageClavier.trim())) {
+      const mActif = getEtatProfond().moteurLlm || {};
+      const lignes = [
+        `📡 *SANTÉ DES RELAIS LLM & CIRCUIT BREAKERS*`,
+        `• *Fréquence active :* *${mActif.actif || "aucune"}* _(${mActif.raison || "nominal"})_ · Mode /eco : *${getEtatProfond().modeEco ? "ON" : "OFF"}*`
+      ];
+      if (nyxEpisodes && typeof nyxEpisodes.listerSanteModeles === 'function') {
+        const listeM = nyxEpisodes.listerSanteModeles();
+        if (listeM.length === 0) {
+          lignes.push("• _Aucun appel LLM tracé depuis le dernier démarrage._");
+        } else {
+          for (const m of listeM.slice(0, 12)) {
+            const badge = m.state === 'OPEN' ? `🔴 OPEN (${m.openRestantSec}s)` : (m.state === 'HALF_OPEN' ? '🟡 HALF' : '🟢 OK');
+            lignes.push(`• ${badge} \`${m.provider}:${m.model}\` — ${m.successes}✓/${m.failures}✗ · ~${m.latenceEmaMs}ms`);
+          }
+        }
+      }
+      return await envoyerTelegram(chatId, lignes.join("\n"));
     }
 
       commandeTraitee = false;

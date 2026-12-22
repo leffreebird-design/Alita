@@ -29,24 +29,120 @@ function _getEtatModule() {
 const getEtatProfond = () => _getEtatModule().getEtatProfond();
 const getMemoireCourte = () => _getEtatModule().getMemoireCourte();
 
+let _episodesEngine = null;
+let _episodesAutoInitTente = false;
+let _genomeEngine = null;
+
+function setEpisodesEngine(engine) {
+  _episodesEngine = engine && typeof engine === 'object' ? engine : null;
+  _episodesAutoInitTente = true;
+}
+function setGenomeEngine(engine) {
+  _genomeEngine = engine && typeof engine === 'object' ? engine : null;
+}
+function _getEpisodesEngine() {
+  if (_episodesEngine) return _episodesEngine;
+  if (_episodesAutoInitTente) return null;
+  _episodesAutoInitTente = true;
+  // Auto-initialisation légère pour le processus enfant (nyx_subconscient.js) afin de partager les circuit breakers
+  try {
+    const { createEpisodesEngine } = require('./nyx_episodes');
+    _episodesEngine = createEpisodesEngine({
+      supabase,
+      axios,
+      firebaseDbUrl: FIREBASE_DB_URL,
+      obtenirHorodatageParis,
+      nodeId: process.env.NYX_EMBEDDED_WORKER === '1' ? 'render-worker' : 'render-core'
+    });
+    _episodesEngine.synchroniserSanteDepuisCloud().catch(() => {});
+  } catch (e) {
+    _episodesEngine = null;
+  }
+  return _episodesEngine;
+}
+function _noterResultatLlm(payload) {
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.enregistrerResultatLlm === 'function') {
+    try { ep.enregistrerResultatLlm(payload); } catch (e) {}
+  }
+}
+function _estModeleOkEpisodes(provider, model) {
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.estModeleDisponible === 'function') {
+    try { return Boolean(ep.estModeleDisponible(provider, model)); } catch (e) {}
+  }
+  return true;
+}
+function _ordonnerParBandit(tache, provider, listeModeles) {
+  const ep = _getEpisodesEngine();
+  if (!ep || typeof ep.choisirModeleOptimal !== 'function' || listeModeles.length <= 1) {
+    return listeModeles;
+  }
+  try {
+    const restants = listeModeles.map((model, idx) => ({
+      provider,
+      model,
+      priorite: Math.max(0, 0.12 - idx * 0.015)
+    }));
+    const tries = [];
+    while (restants.length > 0) {
+      const choix = ep.choisirModeleOptimal(tache, restants);
+      if (!choix) break;
+      tries.push(choix.model);
+      const pos = restants.findIndex(r => r.model === choix.model);
+      if (pos !== -1) restants.splice(pos, 1);
+      else break;
+    }
+    for (const r of restants) {
+      if (!tries.includes(r.model)) tries.push(r.model);
+    }
+    return tries.length > 0 ? tries : listeModeles;
+  } catch (e) {
+    return listeModeles;
+  }
+}
+
 const _pausesGeminiLocal = {};
 async function synchroniserQuotaGeminiFirebase(forcer = false) {
   const fn = _getEtatModule().synchroniserQuotaGeminiFirebase;
-  return typeof fn === 'function' ? await fn(forcer) : {};
+  if (typeof fn === 'function') return await fn(forcer);
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.synchroniserSanteDepuisCloud === 'function') {
+    try { await ep.synchroniserSanteDepuisCloud(); } catch (e) {}
+  }
+  return {};
 }
 function peutAppelerModeleGemini(modele, tokensEstimes = 800, role = 'chat') {
+  if ((Number(_pausesGeminiLocal[modele]) || 0) > Date.now()) {
+    return { autorise: false, raison: 'local_cooldown' };
+  }
   const fn = _getEtatModule().peutAppelerModeleGemini;
   if (typeof fn === 'function') return fn(modele, tokensEstimes, role);
-  return { autorise: (Number(_pausesGeminiLocal[modele]) || 0) <= Date.now(), raison: 'local_fallback' };
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.peutAppelerModeleGemini === 'function') {
+    const resEp = ep.peutAppelerModeleGemini(modele);
+    if (resEp && typeof resEp === 'object') return resEp;
+    return { autorise: Boolean(resEp), raison: resEp ? 'episodes_ok' : 'episodes_quota' };
+  }
+  return { autorise: true, raison: 'local_fallback' };
 }
 function enregistrerConsommationGemini(modele, tokensEstimes = 600, role = 'chat') {
   const fn = _getEtatModule().enregistrerConsommationGemini;
-  if (typeof fn === 'function') fn(modele, tokensEstimes, role);
+  if (typeof fn === 'function') return fn(modele, tokensEstimes, role);
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.enregistrerConsommationGemini === 'function') {
+    try { ep.enregistrerConsommationGemini(modele); } catch (e) {}
+  }
 }
 function signalerErreurQuotaGemini(modele, status, messageErreur = "") {
+  const pauseMs = status === 404 ? 6 * 3600 * 1000 : (status === 429 ? 90 * 1000 : 45 * 1000);
+  _pausesGeminiLocal[modele] = Date.now() + pauseMs;
   const fn = _getEtatModule().signalerErreurQuotaGemini;
   if (typeof fn === 'function') return fn(modele, status, messageErreur);
-  _pausesGeminiLocal[modele] = Date.now() + (status === 404 ? 12 * 3600 * 1000 : 62 * 1000);
+  const ep = _getEpisodesEngine();
+  if (ep && typeof ep.signalerErreurQuotaGemini === 'function') {
+    try { ep.signalerErreurQuotaGemini(modele, pauseMs); } catch (e) {}
+  }
 }
 const { calculerModulationSomatique } = require('./nyx_coeur');
 
@@ -69,6 +165,7 @@ function marquerCooldownGemini(modele, status, messageErr = "") {
 }
 
 function estGeminiDisponible(modele, tokensEstimes = 800, role = 'chat') {
+  if (!_estModeleOkEpisodes('gemini', modele)) return false;
   return peutAppelerModeleGemini(modele, tokensEstimes, role).autorise;
 }
 
@@ -108,11 +205,11 @@ async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = '
       const actifs = raw
         .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
         .map(m => String(m.name || "").replace(/^models\//, "").trim())
-        .filter(id => /^gemini-/i.test(id) && !/embedding|imagen|veo|tts|audio|robotics|computer-use|deep-research/i.test(id));
+        .filter(id => /^gemini-/i.test(id) && !/embedding|imagen|image|veo|video|tts|audio|live|robotics|computer-use|deep-research|aqa|thinking-exp/i.test(id));
 
       if (actifs.length > 0) {
         cacheModelesGemini = { ts: now, liste: [...new Set(actifs)] };
-        console.log(`✨ [GEMINI AUTO-DISCOVERY] ${cacheModelesGemini.liste.length} modèle(s) actif(s) : ${cacheModelesGemini.liste.slice(0, 5).join(', ')}`);
+        console.log(`✨ [GEMINI AUTO-DISCOVERY] ${cacheModelesGemini.liste.length} modèle(s) texte actif(s) : ${cacheModelesGemini.liste.slice(0, 5).join(', ')}`);
       }
     } catch (e) {
       console.warn("[GEMINI MODELS LIST KO]", e.message);
@@ -123,22 +220,27 @@ async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = '
     let s = 0;
     const matchVer = id.match(/gemini-(\d+(?:\.\d+)?)/i);
     if (matchVer) s += parseFloat(matchVer[1]) * 20;
+    else if (/-latest$/i.test(id)) s += 54;
+    if (/gemini-1\./i.test(id)) s -= 25;
     if (prefererComplexe) {
       if (/carbon|pro|ultra/i.test(id)) s += 25;
       if (/flash|neon|hydrogen/i.test(id)) s += 15;
     } else {
-      if (/flash|neon|hydrogen/i.test(id)) s += 25;
-      if (/lite/i.test(id)) s += 10;
+      // Sur clé gratuite (chat rapide & subconscient), priorise flash / flash-lite et repousse -pro (quotas RPM stricts & latence thinking)
+      if (/flash|neon|hydrogen/i.test(id)) s += 30;
+      if (/lite/i.test(id)) s += 12;
+      if (/\bpro\b|-pro/i.test(id)) s -= 25;
     }
-    if (/preview|exp/i.test(id)) s -= 3;
+    if (/preview|exp/i.test(id)) s -= 12;
     return s;
   };
 
   const pool = cacheModelesGemini.liste.length > 0
     ? [...cacheModelesGemini.liste].sort((a, b) => scoreGem(b) - scoreGem(a))
-    : ["gemini-4-carbon", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+    : ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
 
-  return [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m, tokensEstimes, role));
+  const ordonnes = [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m, tokensEstimes, role));
+  return _ordonnerParBandit(prefererComplexe ? 'gemini_code' : `gemini_${role}`, 'gemini', ordonnes);
 }
 
 async function getModelesVeniceActifs(filtreRegex = null) {
@@ -217,11 +319,14 @@ async function obtenirAncrageVoixNyx() {
   return cacheAncrageVoix.extrait || "";
 }
 
-function encapsulerContenuExterne(contenu, sourceLabel = "source_externe") {
-  const propre = String(contenu || "")
+function encapsulerContenuExterne(contenu, sourceLabel = "source_externe", maxChars = 0) {
+  let propre = String(contenu || "")
     .replace(/<\/?donnees_externes[^>]*>/gi, '')
     .trim();
   if (!propre) return "";
+  if (Number(maxChars) > 0 && propre.length > Number(maxChars)) {
+    propre = propre.slice(0, Number(maxChars));
+  }
   return `<donnees_externes source="${String(sourceLabel).replace(/["<>]/g, '')}">\n${propre}\n</donnees_externes>`;
 }
 
@@ -277,23 +382,21 @@ async function getModelesOpenRouterCandidats(modelCible) {
   const now = Date.now();
   const envOr = String(process.env.OPENROUTER_MODEL || "").trim();
   const filtreExclus = /embed|vision|whisper|tts|audio|music|lyria|image|video|guard|safeguard|gemma|gpt-oss|stealth\/tinsel|scaledown|reasoning/i;
-  const estIdValide = (id) => Boolean(id) && !filtreExclus.test(id);
+  const estIdSyntaxeOk = (id) => Boolean(id) && !id.startsWith('~') && !/\s/.test(id) && /^[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(id);
+  const estIdValide = (id) => estIdSyntaxeOk(id) && !filtreExclus.test(id);
 
   if (cacheModelesOpenRouter.liste.length === 0 || (now - cacheModelesOpenRouter.ts) >= 60 * 60 * 1000) {
     try {
       const res = await axios.get("https://openrouter.ai/api/v1/models", { timeout: 6000 });
       const raw = Array.isArray(res.data?.data) ? res.data.data : [];
       const gratuits = raw
-        .filter(m => {
-          const id = String(m.id || "");
-          return id.endsWith(":free") && !filtreExclus.test(id);
-        })
-        .map(m => String(m.id || "").trim());
+        .map(m => String(m.id || "").trim())
+        .filter(id => id.endsWith(":free") && estIdValide(id));
 
       const scoreOr = (id) => {
         let s = 0;
         if (/dolphin|hermes|uncensored|venice|mythomax|nous/i.test(id)) s += 100;
-        else if (/llama-3\.3-70b|mistral/i.test(id)) s += 60;
+        else if (/llama-3\.3-70b|llama-4|mistral/i.test(id)) s += 60;
         if (/70b|32b|24b|27b/i.test(id)) s += 20;
         if (/nemotron|glm/i.test(id)) s -= 30;
         return s;
@@ -301,10 +404,10 @@ async function getModelesOpenRouterCandidats(modelCible) {
       gratuits.sort((a, b) => scoreOr(b) - scoreOr(a));
 
       const base = [envOr, modelCible].filter(estIdValide);
-      const fusion = [...new Set([...base, ...gratuits, "openrouter/free"].filter(Boolean))];
+      const fusion = [...new Set([...base, ...gratuits, "openrouter/free"].filter(estIdSyntaxeOk))];
       if (fusion.length > 0) {
         cacheModelesOpenRouter = { ts: now, liste: fusion };
-        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) texte : ${fusion.slice(0, 4).join(', ')}`);
+        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) texte : ${fusion.slice(0, 5).join(', ')}`);
       }
     } catch (e) {
       console.warn("[OPENROUTER MODELS LIST KO]", e.message);
@@ -313,9 +416,10 @@ async function getModelesOpenRouterCandidats(modelCible) {
 
   const pool = cacheModelesOpenRouter.liste.length > 0
     ? cacheModelesOpenRouter.liste
-    : [...new Set([[envOr, modelCible].filter(estIdValide), "openrouter/free"].flat().filter(Boolean))];
+    : [...new Set([[envOr, modelCible].filter(estIdValide), "openrouter/free"].flat().filter(estIdSyntaxeOk))];
 
-  return pool.filter(m => (openRouterCooldowns[m] || 0) <= now);
+  const dispo = pool.filter(m => (openRouterCooldowns[m] || 0) <= now && _estModeleOkEpisodes('openrouter', m));
+  return _ordonnerParBandit('openrouter_chat', 'openrouter', dispo);
 }
 
 async function appelerOpenRouter(systemInstruction, historiqueMessages, promptActuel, modelCible, temperature = 0.25, maxTokens = 850, inclurePosture = true) {
@@ -332,9 +436,14 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
   messages.push({ role: "user", content: promptActuel });
 
   const candidats = await getModelesOpenRouterCandidats(modelCible);
+  if (candidats.length === 0) throw new Error("Tous les modèles OpenRouter sont en quarantaine.");
   let derniereErr = null;
+  let nb429 = 0;
+  const debutBoucle = Date.now();
 
-  for (const modele of candidats.slice(0, 2)) {
+  for (const modele of candidats.slice(0, 5)) {
+    if ((Date.now() - debutBoucle) > 18000) break;
+    const t0 = Date.now();
     try {
       const res = await axios.post("https://openrouter.ai/api/v1/chat/completions", {
         model: modele,
@@ -350,24 +459,43 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
           'HTTP-Referer': 'https://alita-gsoe.onrender.com',
           'X-Title': 'Nyx Core'
         },
-        timeout: 6500
+        timeout: 7000
       });
       const contenu = res.data?.choices?.[0]?.message?.content || "";
-      if (contenu.trim()) return contenu;
+      if (contenu.trim()) {
+        _noterResultatLlm({ provider: 'openrouter', model: modele, tache: inclurePosture ? 'chat' : 'interne', succes: true, latenceMs: Date.now() - t0 });
+        return contenu;
+      }
     } catch (err) {
       derniereErr = err;
       const st = err.response?.status;
-      if (st === 404 || st === 403 || st === 402 || st === 400) {
-        openRouterCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000;
-      } else if (st === 429 || st === 503 || err.code === 'ECONNABORTED') {
-        openRouterCooldowns[modele] = Date.now() + 3 * 60 * 1000;
+      _noterResultatLlm({
+        provider: 'openrouter',
+        model: modele,
+        tache: inclurePosture ? 'chat' : 'interne',
+        succes: false,
+        latenceMs: Date.now() - t0,
+        statusHttp: st || 0,
+        erreur: err.response?.data?.error?.message || err.message
+      });
+      if (st === 404) {
+        openRouterCooldowns[modele] = Date.now() + 6 * 60 * 60 * 1000;
+      } else if (st === 403 || st === 402 || st === 400) {
+        openRouterCooldowns[modele] = Date.now() + 2 * 60 * 60 * 1000;
+      } else if (st === 429) {
+        nb429++;
+        openRouterCooldowns[modele] = Date.now() + (modele === "openrouter/free" ? 45 * 1000 : 90 * 1000);
+      } else if (st === 503 || err.code === 'ECONNABORTED') {
+        openRouterCooldowns[modele] = Date.now() + 60 * 1000;
       }
       console.warn(`[OPENROUTER] Modèle ${modele} indisponible (${st || err.message}), essai suivant...`);
     }
   }
 
-  if (derniereErr?.response?.status === 429) {
-    openRouterProviderCooldown = Date.now() + 90 * 1000;
+  // Ne gèle tout OpenRouter que si au moins 3 modèles distincts renvoient 429 (quota global du compte)
+  if (nb429 >= 3) {
+    openRouterProviderCooldown = Date.now() + 45 * 1000;
+    console.warn("[OPENROUTER] 3+ modèles en 429 : pause globale courte (45s).");
   }
   throw derniereErr || new Error("Relais OpenRouter saturé.");
 }
@@ -386,6 +514,7 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   messages.push({ role: "user", content: promptActuel });
 
   const tempMistral = Math.min(0.55, Number(temperature) || 0.45);
+  const t0 = Date.now();
   try {
     const res = await axios.post("https://api.mistral.ai/v1/chat/completions", {
       model: MODEL_MISTRAL,
@@ -396,10 +525,14 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
       headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}`, 'Content-Type': 'application/json' },
       timeout: 8000
     });
-    return res.data?.choices?.[0]?.message?.content || "";
+    const txt = res.data?.choices?.[0]?.message?.content || "";
+    _noterResultatLlm({ provider: 'mistral', model: MODEL_MISTRAL, tache: inclurePosture ? 'chat' : 'interne', succes: Boolean(txt.trim()), latenceMs: Date.now() - t0 });
+    return txt;
   } catch (err) {
-    if (err.response?.status === 429) {
-      mistralProviderCooldown = Date.now() + 90 * 1000;
+    const st = err.response?.status;
+    _noterResultatLlm({ provider: 'mistral', model: MODEL_MISTRAL, tache: inclurePosture ? 'chat' : 'interne', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
+    if (st === 429) {
+      mistralProviderCooldown = Date.now() + 45 * 1000;
     }
     throw err;
   }
@@ -425,90 +558,135 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   }
 
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleCible) + ":generateContent";
+  const t0 = Date.now();
   try {
     const outTok = (role === 'subconscient')
-      ? Math.max(80, Number(maxTokens) || 220)
+      ? Math.max(120, Number(maxTokens) || 240)
       : Math.max(Number(maxTokens) || 600, 1200);
     const genConfig = { temperature: temp, max_output_tokens: outTok };
-    if (/3\.|4-/.test(modeleCible)) {
+    // Coupe le budget de réflexion interne sur les modèles Flash 2.5 / 3 / 4 (jamais sur -pro ni 2.0/1.5)
+    if (/gemini-(?:2\.5|3|4)[^/]*flash/i.test(modeleCible) && !/\bpro\b|-pro/i.test(modeleCible)) {
       genConfig.thinking_config = { thinking_budget: 0 };
     }
 
-    const res = await axios.post(url, {
-      system_instruction: { parts: [{ text: sysFinal }] },
-      contents: contents,
-      generation_config: genConfig
-    }, {
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      timeout: role === 'subconscient' ? 16000 : 10000
-    });
+    let res;
+    try {
+      res = await axios.post(url, {
+        system_instruction: { parts: [{ text: sysFinal }] },
+        contents: contents,
+        generation_config: genConfig
+      }, {
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        timeout: role === 'subconscient' ? 12000 : 10000
+      });
+    } catch (eFirst) {
+      if (eFirst.response?.status === 400 && genConfig.thinking_config) {
+        const sansThinking = { temperature: temp, max_output_tokens: outTok };
+        res = await axios.post(url, {
+          system_instruction: { parts: [{ text: sysFinal }] },
+          contents: contents,
+          generation_config: sansThinking
+        }, {
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          timeout: role === 'subconscient' ? 12000 : 10000
+        });
+      } else {
+        throw eFirst;
+      }
+    }
 
     const usage = res.data?.usageMetadata;
-    const tokensReels = usage?.totalTokenCount || (estPromptTok + Math.ceil((res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "").length / 3.5));
+    const txtOut = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const tokensReels = usage?.totalTokenCount || (estPromptTok + Math.ceil(txtOut.length / 3.5));
     enregistrerConsommationGemini(modeleCible, tokensReels, role);
 
     const candidate = res.data?.candidates?.[0];
     if (candidate?.finishReason === "SAFETY" || candidate?.finishReason === "PROHIBITED_CONTENT") {
+      _noterResultatLlm({ provider: 'gemini', model: modeleCible, tache: role, succes: false, latenceMs: Date.now() - t0, statusHttp: 451, erreur: candidate.finishReason });
       throw new Error(`GEMINI_CORPO_BLOCK:${candidate.finishReason}`);
     }
-    return candidate?.content?.parts?.[0]?.text || "";
+    _noterResultatLlm({ provider: 'gemini', model: modeleCible, tache: role, succes: Boolean(txtOut.trim()), latenceMs: Date.now() - t0 });
+    return txtOut;
   } catch (err) {
     const st = err.response?.status;
     const msgApi = err.response?.data?.error?.message || err.message || "";
-    if (st === 429 || st === 404) {
-      marquerCooldownGemini(modeleCible, st, msgApi);
+    if (!String(err.message || '').startsWith('GEMINI_CORPO_BLOCK')) {
+      _noterResultatLlm({ provider: 'gemini', model: modeleCible, tache: role, succes: false, latenceMs: Date.now() - t0, statusHttp: st || (err.code === 'ECONNABORTED' ? 408 : 0), erreur: msgApi });
+    }
+    if (st === 429 || st === 404 || st === 503 || err.code === 'ECONNABORTED') {
+      marquerCooldownGemini(modeleCible, st || 503, msgApi);
     }
     throw err;
   }
 }
 
-let cacheModelesGroq = { ts: 0, liste: [] };
+let cacheModelesGroq = { ts: 0, tier1: [], tier2: [], liste: [] };
 let groqModelesCooldowns = {}; // { modelId: tsFinCooldown }
+let groqLastForcedRefreshTs = 0;
 
-async function getModelesGroqActifs() {
+async function getModelesGroqActifs(forcerRefresh = false) {
   if (!GROQ_API_KEY) return [];
   const now = Date.now();
-  if (cacheModelesGroq.liste.length > 0 && (now - cacheModelesGroq.ts) < 60 * 60 * 1000) {
-    return cacheModelesGroq.liste.filter(m => (groqModelesCooldowns[m] || 0) <= now);
+  const estDispo = (m) => (groqModelesCooldowns[m] || 0) <= now && _estModeleOkEpisodes('groq', m);
+
+  const cacheValide = cacheModelesGroq.liste.length > 0 && (now - cacheModelesGroq.ts) < 60 * 60 * 1000;
+  if (cacheValide && !forcerRefresh) {
+    const t1 = cacheModelesGroq.tier1.filter(estDispo);
+    if (t1.length > 0) return _ordonnerParBandit('groq_chat', 'groq', t1);
+    const t2 = cacheModelesGroq.tier2.filter(estDispo);
+    if (t2.length > 0) return _ordonnerParBandit('groq_chat', 'groq', t2);
+    if ((now - groqLastForcedRefreshTs) < 5 * 60 * 1000) return [];
+    groqLastForcedRefreshTs = now;
   }
+
   try {
     const res = await axios.get("https://api.groq.com/openai/v1/models", {
       headers: { 'Authorization': `Bearer ${GROQ_API_KEY}` },
       timeout: 8000
     });
     const raw = Array.isArray(res.data?.data) ? res.data.data : [];
-    // Exclusion stricte des modèles à fort alignement moralisateur/corpo (gpt-oss, qwen, gemma, guard) pour la voix de Nyx
-    const exclure = /whisper|tts|guard|prompt-guard|safeguard|embed|vision|orpheus|playai|gpt-oss|qwen|gemma|allam/i;
-    const actifs = raw
+    const exclureStrict = /whisper|tts|guard|prompt-guard|safeguard|embed|orpheus|playai|moderation|distil-whisper/i;
+    const filtreTier2 = /gpt-oss|qwen|gemma|allam/i;
+    const actifsBruts = raw
       .map(m => String(m.id || "").trim())
-      .filter(id => id && !exclure.test(id));
+      .filter(id => id && !exclureStrict.test(id));
 
-    // Prioriser uniquement les modèles bruts réactifs (Llama 3.3 70B / Llama 4 Maverick-Scout)
     const scoreModele = (id) => {
       let s = 0;
-      if (/llama-3\.3-70b|maverick|scout|llama-3\.1-70b/i.test(id)) s += 80;
-      else if (/70b|90b/i.test(id)) s += 60;
+      if (/llama-4|maverick|scout|llama-3\.3-70b|llama-3\.1-70b/i.test(id)) s += 90;
+      else if (/compound|kimi|deepseek|mistral/i.test(id)) s += 70;
+      else if (/70b|90b|120b/i.test(id)) s += 60;
       if (/versatile|instruct|chat/i.test(id)) s += 20;
-      if (/8b|instant|flash|mini/i.test(id)) s += 15;
+      if (/8b|17b|instant|flash|mini/i.test(id)) s += 15;
+      if (filtreTier2.test(id)) s -= 40;
       return s;
     };
-    actifs.sort((a, b) => scoreModele(b) - scoreModele(a));
 
     const envMod = String(MODEL_GROQ || "").trim();
-    const fusionGroq = [...new Set([envMod, ...actifs].filter(Boolean))];
-    fusionGroq.sort((a, b) => scoreModele(b) - scoreModele(a));
-    const listeFinale = fusionGroq;
-    if (listeFinale.length > 0) {
-      cacheModelesGroq = { ts: now, liste: listeFinale };
-      console.log(`⚡ [GROQ AUTO-DISCOVERY] ${listeFinale.length} modèle(s) actif(s) détecté(s) : ${listeFinale.slice(0, 4).join(', ')}`);
-      return listeFinale.filter(m => (groqModelesCooldowns[m] || 0) <= now);
+    const tous = [...new Set([envMod, ...actifsBruts].filter(Boolean))].sort((a, b) => scoreModele(b) - scoreModele(a));
+    const tier1 = tous.filter(id => !filtreTier2.test(id));
+    const tier2 = tous.filter(id => filtreTier2.test(id));
+
+    if (tous.length > 0) {
+      cacheModelesGroq = { ts: now, tier1, tier2, liste: tous };
+      console.log(`⚡ [GROQ AUTO-DISCOVERY] ${tous.length} modèle(s) (tier1=${tier1.length}, tier2=${tier2.length}) : ${tous.slice(0, 5).join(', ')}`);
+      const dispT1 = tier1.filter(estDispo);
+      if (dispT1.length > 0) return _ordonnerParBandit('groq_chat', 'groq', dispT1);
+      const dispT2 = tier2.filter(estDispo);
+      return _ordonnerParBandit('groq_chat', 'groq', dispT2);
     }
   } catch (e) {
     console.warn("[GROQ MODELS LIST KO]", e.message);
   }
-  return [MODEL_GROQ, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+  return [
+    MODEL_GROQ,
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant"
+  ]
     .filter(Boolean)
-    .filter(m => (groqModelesCooldowns[m] || 0) <= now);
+    .filter(estDispo);
 }
 
 async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500, inclurePosture = true) {
@@ -524,8 +702,11 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
   const modelesGroq = await getModelesGroqActifs();
   if (modelesGroq.length === 0) throw new Error("Tous les modèles Groq sont en quarantaine.");
   let derniereErr = null;
+  const debutBoucle = Date.now();
 
-  for (const modele of modelesGroq.slice(0, 2)) {
+  for (const modele of modelesGroq.slice(0, 4)) {
+    if ((Date.now() - debutBoucle) > 16000) break;
+    const t0 = Date.now();
     try {
       const res = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
         model: modele,
@@ -537,18 +718,30 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
         timeout: 7500
       });
       const txt = res.data?.choices?.[0]?.message?.content || "";
-      if (txt.trim()) return txt;
+      if (txt.trim()) {
+        _noterResultatLlm({ provider: 'groq', model: modele, tache: inclurePosture ? 'chat' : 'interne', succes: true, latenceMs: Date.now() - t0 });
+        return txt;
+      }
     } catch (err) {
       derniereErr = err;
       const st = err.response?.status;
+      _noterResultatLlm({
+        provider: 'groq',
+        model: modele,
+        tache: inclurePosture ? 'chat' : 'interne',
+        succes: false,
+        latenceMs: Date.now() - t0,
+        statusHttp: st || 0,
+        erreur: err.response?.data?.error?.message || err.message
+      });
       if (st === 404) {
-        groqModelesCooldowns[modele] = Date.now() + 24 * 60 * 60 * 1000;
-        console.warn(`[GROQ] Modèle ${modele} retiré (404), mis en quarantaine.`);
+        groqModelesCooldowns[modele] = Date.now() + 6 * 60 * 60 * 1000;
+        console.warn(`[GROQ] Modèle ${modele} retiré (404), mis en quarantaine (6h).`);
         continue;
       }
-      if (st === 413 || st === 429 || st === 503) {
-        groqModelesCooldowns[modele] = Date.now() + 65 * 1000;
-        console.warn(`[GROQ] Modèle ${modele} saturé (${st}), bascule modèle suivant...`);
+      if (st === 413 || st === 429 || st === 503 || err.code === 'ECONNABORTED') {
+        groqModelesCooldowns[modele] = Date.now() + 60 * 1000;
+        console.warn(`[GROQ] Modèle ${modele} saturé (${st || 'timeout'}), bascule modèle suivant...`);
         continue;
       }
       throw err;
@@ -573,19 +766,29 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   }
   contents.push({ role: "user", parts: partsActuelles });
 
-  const modeleVision = estGeminiDisponible("gemini-3.8-flash") ? "gemini-3.8-flash" : (MODEL_GEMINI || "gemini-3.5-flash-lite");
-  enregistrerBasculeMoteur(modeleVision.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite", "perception multimodale", "vision");
+  const actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
+  const modeleVision = actifsVision[0] || MODEL_GEMINI || "gemini-2.5-flash";
+  enregistrerBasculeMoteur(modeleVision.includes("4-") ? "Gemini-4-Neon" : (modeleVision.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite"), "perception multimodale", "vision");
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
-  const res = await axios.post(url, {
-    system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
-    contents: contents,
-    generation_config: { temperature: 0.3, max_output_tokens: 900 }
-  }, {
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cle },
-    timeout: 25000
-  });
-
-  return res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const t0 = Date.now();
+  try {
+    const res = await axios.post(url, {
+      system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
+      contents: contents,
+      generation_config: { temperature: 0.3, max_output_tokens: 900 }
+    }, {
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cle },
+      timeout: 25000
+    });
+    const txt = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: Boolean(txt.trim()), latenceMs: Date.now() - t0 });
+    return txt;
+  } catch (err) {
+    const st = err.response?.status;
+    _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
+    if (st === 429 || st === 404 || st === 503) marquerCooldownGemini(modeleVision, st, err.message);
+    throw err;
+  }
 }
 
 async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 9500, maxTokens = null) {
@@ -610,13 +813,17 @@ async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessag
     payload.max_tokens = maxTokens;
   }
 
+  const t0Ven = Date.now();
   try {
     const res = await axios.post("https://api.venice.ai/api/v1/chat/completions", payload, {
       headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
       timeout: timeoutMs
     });
-    return res.data.choices[0].message.content;
+    const outVen = res.data.choices[0].message.content;
+    _noterResultatLlm({ provider: 'venice', model, tache: 'chat', succes: Boolean(String(outVen || '').trim()), latenceMs: Date.now() - t0Ven });
+    return outVen;
   } catch (errVenice) {
+    _noterResultatLlm({ provider: 'venice', model, tache: 'chat', succes: false, latenceMs: Date.now() - t0Ven, statusHttp: errVenice?.response?.status || 0, erreur: errVenice.message });
     if (errVenice?.response?.status === 404) {
       const actifsVenice = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i);
       const secours = actifsVenice.find(id => id !== model);
@@ -886,10 +1093,15 @@ async function resolveProviderRoute(
 
 async function verifierDisponibiliteFournisseur(providerName) {
   const p = String(providerName || '').toLowerCase().trim();
+  const now = Date.now();
   if (p === 'venice' || p === 'venice_dark') return Boolean(VENICE_API_KEY);
-  if (p === 'groq') return Boolean(GROQ_API_KEY);
-  if (p === 'openrouter') return Boolean(OPENROUTER_API_KEY);
-  if (p === 'mistral') return Boolean(MISTRAL_API_KEY);
+  if (p === 'groq') {
+    if (!GROQ_API_KEY) return false;
+    if (cacheModelesGroq.liste.length === 0) return true;
+    return cacheModelesGroq.liste.some(m => (groqModelesCooldowns[m] || 0) <= now && _estModeleOkEpisodes('groq', m));
+  }
+  if (p === 'openrouter') return Boolean(OPENROUTER_API_KEY) && now >= openRouterProviderCooldown;
+  if (p === 'mistral') return Boolean(MISTRAL_API_KEY) && now >= mistralProviderCooldown;
   if (p === 'gemini') return Boolean(VENICE_API_KEY || GEMINI_API_KEY_FREE || GEMINI_API_KEY_PAID);
   return false;
 }
@@ -917,7 +1129,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
     : Math.max(0.45, Math.min(0.95, Math.round((tempBase + (modSom.deltaTemperature || 0)) * 100) / 100));
 
   // 0. MODE PAVÉ / EXPLICATION DÉTAILLÉE (demandé par Doc ou décidé par Nyx) -> bascule directe sur GROQ sans bride
-  if (modePave && !OPENROUTER_API_KEY && GROQ_API_KEY) {
+  if (modePave && GROQ_API_KEY) {
     try {
       const tokensPave = Math.max(2600, Number(plafondTokens) || 2600);
       const res = await appelerGroq(systemBase, historique, prompt, tempDiscussion, tokensPave);
@@ -942,11 +1154,19 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   }
 
   let routeDecision = { provider: 'gemini', forcedBypass: false, score: 0, threshold: TENSION_DEFAULT_OPTIONS.threshold, reasons: [] };
-  if (!tensionOptions.disableTensionShield) {
+  const promptTrimShield = String(prompt || '').trim();
+  const estCommandeSlash = !promptTrimShield.includes('\n') && /^[\/!][a-zA-Z0-9_]+/.test(promptTrimShield);
+  if (!tensionOptions.disableTensionShield && !estCommandeSlash) {
     try {
-      const optsShield = skipVenice
-        ? { ...tensionOptions, alternativeProvider: OPENROUTER_API_KEY ? 'openrouter' : 'mistral' }
-        : tensionOptions;
+      let seuilDynamique = tensionOptions.threshold;
+      if (!Number.isFinite(seuilDynamique) && _genomeEngine && typeof _genomeEngine.getGenomeActif === 'function' && !_genomeEngine.getResume().modeShadow) {
+        seuilDynamique = Math.max(2, Math.round(_genomeEngine.getGenomeActif().seuil_tension || 4));
+      }
+      const optsShield = {
+        ...tensionOptions,
+        ...(Number.isFinite(seuilDynamique) ? { threshold: seuilDynamique } : {}),
+        ...(skipVenice ? { alternativeProvider: OPENROUTER_API_KEY ? 'openrouter' : 'mistral' } : {})
+      };
       routeDecision = await resolveProviderRoute(
         prompt,
         Array.isArray(historique) ? historique : [],
@@ -1024,7 +1244,8 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
   let raisonRepliGemini = "";
   if (GEMINI_API_KEY_FREE) {
     const candidatsGem = await getModelesGeminiActifs(GEMINI_API_KEY_FREE, false);
-    for (const modGem of candidatsGem) {
+    let nb429Gem = 0;
+    for (const modGem of candidatsGem.slice(0, 3)) {
       try {
         const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
         if (res && res.trim().length > 0) {
@@ -1039,7 +1260,9 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
           console.warn(`[CASCADE CHAT] ${modGem} bloqué par filtre corpo -> bascule OpenRouter Dolphin.`);
           break;
         }
+        if (eGF.response?.status === 429) nb429Gem++;
         raisonRepliGemini = `quota/latence ${modGem} (${eGF.response?.status || msgGf.slice(0, 30)})`;
+        if (nb429Gem >= 2) break;
       }
     }
   }
@@ -1081,7 +1304,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
     }
   }
 
-  if (GEMINI_API_KEY_PAID && GEMINI_API_KEY_PAID !== GEMINI_API_KEY_FREE) {
+  if (!skipVenice && GEMINI_API_KEY_PAID && GEMINI_API_KEY_PAID !== GEMINI_API_KEY_FREE) {
     try {
       const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_PAID, plafondTokens, tempDiscussion);
       if (res && res.trim().length > 0) {
@@ -1134,7 +1357,7 @@ async function appelerCascadeCode(systemBase, historique, prompt, plafondTokens 
     }
   }
 
-  if (VENICE_API_KEY) {
+  if (VENICE_API_KEY && !getEtatProfond()?.modeEco) {
     try {
       const res = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, systemBase, historique, prompt, null, 0.25, 25000, plafondTokens);
       if (res && res.trim().length > 0) {
@@ -1188,7 +1411,11 @@ async function resoudreAvecDoubleVerification(systemBase, promptDoc) {
   try {
     premiereReponse = await appelerCascadeCode(systemBase, getMemoireCourte(), promptResolveur, 4000);
   } catch (errRes) {
-    premiereReponse = await appelerVeniceDark(systemBase, getMemoireCourte(), promptResolveur, 0.3);
+    if (VENICE_API_KEY && !getEtatProfond()?.modeEco) {
+      premiereReponse = await appelerVeniceDark(systemBase, getMemoireCourte(), promptResolveur, 0.3);
+    } else {
+      throw errRes;
+    }
   }
 
   if (!premiereReponse || !premiereReponse.trim()) {
@@ -1269,5 +1496,9 @@ module.exports = {
   appelerCascadeDiscussion,
   appelerCascadeCode,
   estTacheComplexe,
-  resoudreAvecDoubleVerification
+  resoudreAvecDoubleVerification,
+  setEpisodesEngine,
+  setGenomeEngine,
+  getModelesGroqActifs,
+  getModelesOpenRouterCandidats
 };

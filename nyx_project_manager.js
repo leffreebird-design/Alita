@@ -10,17 +10,28 @@
  */
 
 const MATRICE_COMPETENCES = `
-MATRICE STRICTE DES CAPACITÉS SYSTÈME :
-- NYX (serveur cloud) exécute TOUTES les étapes elle-même :
-  * Génération d'images IA via son API Venice (Flux), livrées directement sur Telegram.
-  * Réflexion logique, rédaction de scénario, découpage de projet, textes.
-  * Rédaction de code complet (Python, etc.), livré sous forme de fichier sur Telegram.
-- AUCUN worker local : il n'existe plus de machine pour exécuter un script ou écrire sur un disque.
-- INTERDICTIONS ABSOLUES :
-  * Ne jamais prétendre avoir exécuté, testé ou installé du code : Nyx le rédige et le livre, c'est tout.
-  * Ne jamais prévoir d'étape « écrire sur le disque », « lancer un script » ou « exécuter en local ».
-  * Aucune contrainte imaginaire (pas de shaders, pas de VRAM 3 Go, pas de C#).
+MATRICE RÉELLE DES CAPACITÉS SYSTÈME (2026) :
+- NYX (Cortex/Worker cloud Render) dispose de :
+  * Sandbox isolée /tmp/nyx_workspace (nyx_terminal.js) pour écrire et exécuter Node/Python/Shell.
+  * Moteur CAO pur JS CSG (.stl + .3mf + .scad via nyx_cao_formats.js) et plans SVG vectoriels sécurisés.
+  * File de validation humaine GitHub HITL (nyx_github.js) et pont temps réel Godot 4 (/api/godot/tick).
+  * Génération d'images via Venice (Flux) uniquement hors mode /eco.
+  * Cascades LLM gratuites (OpenRouter, Groq, Mistral, Gemini Free) pour l'analyse, la rédaction et le code.
+- Contrainte matérielle si un livrable vise la machine locale de Doc : rester sobre (ex. ~3 Go VRAM max pour tout traitement GPU local éventuel, pas de gros modèles lourds non quantisés).
+- RÈGLES D'HONNÊTETÉ :
+  * Ne prétends avoir exécuté ou testé un script que si la sandbox l'a réellement exécuté avec code de sortie 0.
+  * En mode /eco, ne prévois aucun appel payant Venice (livrer la description/prompt ou le code à la place).
 `;
+
+function extraireJsonPropre(texteBrut) {
+  const propre = String(texteBrut || '')
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  const match = propre.match(/\{[\s\S]*\}/);
+  return match ? match[0] : null;
+}
 
 
 const GRILLE_LUCIDITE_PROJET = `
@@ -64,9 +75,9 @@ class ProjectManager {
     this.livrerImage = services.livrerImage;       // (b64, nomFichier, legende) => Promise
     this.livrerFichier = services.livrerFichier;   // (nomFichier, texte, legende) => Promise
     this.nettoyerMission = services.nettoyerMission || (() => {});
-    // Hérités de l'époque de Ben : conservés pour compatibilité, plus utilisés
-    this.validerEtSecuriserMission = services.validerEtSecuriserMission;
-    this.setMission = services.setMission;
+    this.getModeEco = typeof services.getModeEco === 'function' ? services.getModeEco : (() => false);
+    this.onError = typeof services.onError === 'function' ? services.onError : null;
+    this.onEpisode = typeof services.onEpisode === 'function' ? services.onEpisode : null;
 
     this.watchdogMs = Number(services.watchdogMs) > 0 ? Number(services.watchdogMs) : 10 * 60 * 1000;
     this.generationProjet = 0;
@@ -164,10 +175,10 @@ Réponds STRICTEMENT avec un JSON valide :
 }`;
 
     const rep = await this.appelLLM("Auditrice stratégique impitoyable de Nyx.", promptAudit);
-    const match = String(rep || "").match(/\{[\s\S]*\}/);
-    if (!match) throw new Error("Audit de lucidité illisible.");
+    const jsonTxt = extraireJsonPropre(rep);
+    if (!jsonTxt) throw new Error("Audit de lucidité illisible.");
 
-    const raw = JSON.parse(match[0]);
+    const raw = JSON.parse(jsonTxt);
     const s = raw.scores || {};
     const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
     const scores = {
@@ -285,10 +296,10 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
 
     try {
       const rep = await this.appelLLM("Analyste projet stricte.", promptPlanification);
-      const match = String(rep || "").match(/\{[\s\S]*\}/);
-      if (!match) throw new Error("Planification JSON introuvable.");
+      const jsonTxt = extraireJsonPropre(rep);
+      if (!jsonTxt) throw new Error("Planification JSON introuvable.");
 
-      const plan = JSON.parse(match[0]);
+      const plan = JSON.parse(jsonTxt);
       if (!plan || typeof plan.analyse !== "string" || !Array.isArray(plan.etapes) ||
           plan.etapes.length < 2 || plan.etapes.length > 4) {
         throw new Error("Plan invalide : 2 à 4 étapes structurées sont requises.");
@@ -352,7 +363,8 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
     );
 
     try {
-      const estDemandeImage = /image|visuel|dessin|illustration/i.test(etape.action) && this.genererImageVenice;
+      const modeEco = Boolean(this.getModeEco());
+      const estDemandeImage = /image|visuel|dessin|illustration/i.test(etape.action) && this.genererImageVenice && !modeEco;
       let resume;
 
       if (estDemandeImage) {
@@ -402,6 +414,17 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
     const rep = await this.appelLLM("Exécutante technique Nyx.", prompt, 3500);
     const texte = String(rep || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
     if (texte.length < 20) throw new Error("Livrable vide ou trop court.");
+    if (this.onEpisode) {
+      try {
+        this.onEpisode({
+          source: 'project_manager',
+          action: `etape_${etape.id}`,
+          succes: true,
+          scoreImmediat: 0.8,
+          resultatResume: etape.action.slice(0, 140)
+        });
+      } catch (eEp) {}
+    }
     return texte;
   }
 
@@ -418,39 +441,6 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
     const nomFichier = `etape_${etape.id}.md`;
     await this.livrerFichier(nomFichier, texte, `Livrable étape ${etape.id} : ${etape.action}`.slice(0, 900));
     return `Fichier livré (${nomFichier}) : ${etape.action}`;
-  }
-
-  /**
-   * [Hérité] Ben étant retiré, plus aucun appel n'est attendu ici.
-   * Conservé au cas où un retour externe serait un jour réinjecté.
-   */
-  async traiterRetourBen(titre, contenu) {
-    if (!this.estProjetActif()) return;
-
-    const texte = (contenu || "").toLowerCase();
-    const estErreur = (
-      texte.includes("erreur [code") ||
-      texte.includes("n'est pas reconnu") ||
-      texte.includes("syntaxerror") ||
-      texte.includes("valueerror") ||
-      texte.includes("traceback") ||
-      texte.includes("syntaxe du nom de fichier") ||
-      texte.includes("fichier créé mais **vide**")
-    );
-
-    const estSucces = !estErreur && (
-      texte.includes("succès") ||
-      texte.includes("succes") ||
-      /\bok\b/.test(texte) ||
-      texte.includes("validé") ||
-      texte.includes("créé")
-    );
-
-    if (estSucces) {
-      await this.validerEtapeCourante();
-    } else {
-      await this.gererEchecEtape(String(contenu || "").slice(0, 300));
-    }
   }
 
   async validerEtapeCourante() {
@@ -481,6 +471,9 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
     if (!etape) return;
     const extrait = String(messageErreur || "").replace(/\r?\n/g, " ").slice(0, 160);
     this.projet.historiqueErreurs.push(`Essai ${this.projet.tentatives} : ${extrait}`);
+    if (this.onError) {
+      try { this.onError({ source: 'project_manager', etape: etape.action, message: extrait }); } catch (e) {}
+    }
 
     // Coupe-circuit strict après 3 essais
     if (this.projet.tentatives >= this.projet.maxTentatives) {
@@ -519,9 +512,9 @@ Réponds STRICTEMENT par un JSON valide : {"cause": "explication courte", "ordre
 
     try {
       const rep = await this.appelLLM("Correctrice technique.", promptAdaptation);
-      const match = String(rep || "").match(/\{[\s\S]*\}/);
-      if (match) {
-        const correction = JSON.parse(match[0]);
+      const jsonTxt = extraireJsonPropre(rep);
+      if (jsonTxt) {
+        const correction = JSON.parse(jsonTxt);
         if (typeof correction.ordre_corrige === "string" && correction.ordre_corrige.trim()) {
           etape.detail = correction.ordre_corrige;
           await this.notifier(

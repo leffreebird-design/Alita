@@ -20,7 +20,8 @@ const {
   executerCommandeTerminal,
   ecrireFichierWorkspace,
   listerWorkspace,
-  monterRoutesTerminal
+  monterRoutesTerminal,
+  setErrorListener: setTerminalErrorListener
 } = require('./nyx_terminal');
 const {
   lireFichierGitHub,
@@ -124,7 +125,9 @@ const {
   appelerCascadeCode,
   estTacheComplexe,
   resoudreAvecDoubleVerification,
-  encapsulerContenuExterne
+  encapsulerContenuExterne,
+  setEpisodesEngine,
+  setGenomeEngine
 } = require('./nyx_llm');
 
 const { createReveEngine } = require('./reve');
@@ -140,6 +143,70 @@ const {
   calculerModulationSomatique
 } = require('./nyx_coeur');
 const { detecterDisponibiliteDoc } = require('./nyx_disponibilite');
+
+// Modules V3 (immunité, apprentissage continu, MAP-Elites, CTRNN+Hebb) — chargement tolérant
+let nyxImmunite = null;
+let nyxEpisodes = null;
+let nyxGenome = null;
+let nyxNeuro = null;
+try { nyxImmunite = require('./nyx_immunite'); } catch (e) { console.warn('[V3] nyx_immunite absent :', e.message); }
+try {
+  const { createEpisodesEngine } = require('./nyx_episodes');
+  nyxEpisodes = createEpisodesEngine({
+    supabase,
+    axios,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    obtenirHorodatageParis,
+    nodeId: process.env.NYX_NODE_ID || 'render-cortex'
+  });
+  if (typeof setEpisodesEngine === 'function') setEpisodesEngine(nyxEpisodes);
+} catch (e) { console.warn('[V3] nyx_episodes absent :', e.message); }
+try {
+  const { createGenomeEngine } = require('./nyx_genome');
+  nyxGenome = createGenomeEngine({
+    supabase,
+    axios,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    modeShadow: true
+  });
+  if (typeof setGenomeEngine === 'function') setGenomeEngine(nyxGenome);
+} catch (e) { console.warn('[V3] nyx_genome absent :', e.message); }
+try {
+  const { createNeuroEngine } = require('./nyx_neuro');
+  nyxNeuro = createNeuroEngine({ modeShadow: true });
+} catch (e) { console.warn('[V3] nyx_neuro absent :', e.message); }
+
+if (typeof setTerminalErrorListener === 'function') {
+  setTerminalErrorListener((info) => {
+    try {
+      enregistrerErreurTechnique(info.source || 'terminal_sandbox', info.stderr || info.cmd, 'Vérifier la commande ou le script dans /tmp/nyx_workspace');
+      if (nyxEpisodes) {
+        nyxEpisodes.enregistrerEpisodeComplet({
+          source: 'terminal_sandbox',
+          action: 'exec_shell',
+          etat: getEtatProfond(),
+          succes: false,
+          scoreImmediat: -0.4,
+          erreur: info.stderr || info.cmd,
+          resultatResume: `exit ${info.code} : ${info.cmd}`
+        });
+      }
+    } catch (eHook) {}
+  });
+}
+
+let dernierEpisodeChatId = null;
+let compteurToursNeuro = 0;
+let saveNeuroTimer = null;
+function planifierSauvegardeNeuro() {
+  if (!FIREBASE_DB_URL || !nyxNeuro || saveNeuroTimer) return;
+  saveNeuroTimer = setTimeout(() => {
+    saveNeuroTimer = null;
+    try {
+      axios.put(`${FIREBASE_DB_URL}/nyx/neuro.json`, nyxNeuro.exporterEtat()).catch(() => {});
+    } catch (e) {}
+  }, 15000);
+}
 
 const {
   initialiserAtelierStorage,
@@ -391,6 +458,14 @@ const {
   groqApiKey: GROQ_API_KEY,
   modelDarkPrimary: MODEL_DARK_PRIMARY,
   appelerGroq,
+  appelerLlmGratuit: async (sys, prompt, temp, maxTok) => {
+    if (GROQ_API_KEY) {
+      try {
+        return await appelerGroq(sys, [], prompt, temp, maxTok, false);
+      } catch (eG) {}
+    }
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
+  },
   fouillerMemoireVectorielle,
   stockerSouvenirVectoriel,
   enregistrerIdeeFolle,
@@ -414,8 +489,14 @@ const {
   axiosGetHttpsPublic,
   scraperPageWeb,
   appelerLlmGratuit: async (sys, prompt, temp, maxTok) => {
-    if (GROQ_API_KEY) return await appelerGroq(sys, [], prompt, temp, maxTok);
-    return await appelerCascadeDiscussion(sys, [], prompt, maxTok);
+    if (GROQ_API_KEY) {
+      try {
+        return await appelerGroq(sys, [], prompt, temp, maxTok, false);
+      } catch (eG) {
+        console.warn("[PERCEPTION] Groq KO, bascule cascade gratuite :", eG.message);
+      }
+    }
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
   },
   stockerSouvenirVectoriel,
   modifierBesoinsVitaux,
@@ -424,13 +505,17 @@ const {
   axios,
   supabase,
   obtenirHorodatageParis,
-  obtenirCleJourParis
+  obtenirCleJourParis,
+  pulserCoeur,
+  encapsulerContenuExterne: (lbl, txt, maxC) => encapsulerContenuExterne(txt, lbl, maxC || 420),
+  onEpisode: (ep) => { if (nyxEpisodes) nyxEpisodes.enregistrerEpisodeComplet({ ...ep, etat: getEtatProfond() }); }
 });
 
 const {
   choisirEtChercherLivre,
   lireProchainChapitre,
-  construireBlocLecturePourPrompt
+  construireBlocLecturePourPrompt,
+  raviverFlammeLecture
 } = createLectureEngine({
   getEtatProfond,
   supabase,
@@ -438,9 +523,13 @@ const {
   tavilyApiKey: TAVILY_API_KEY,
   appelerLlmGratuit: async (sys, prompt, temp, maxTok) => {
     if (GROQ_API_KEY) {
-      return await appelerGroq(sys, [], prompt, temp, maxTok);
+      try {
+        return await appelerGroq(sys, [], prompt, temp, maxTok, false);
+      } catch (eG) {
+        console.warn("[LECTURE] Groq KO, bascule cascade gratuite :", eG.message);
+      }
     }
-    return await appelerCascadeDiscussion(sys, [], prompt, maxTok);
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
   },
   axiosGetHttpsPublic,
   stockerSouvenirVectoriel,
@@ -449,7 +538,9 @@ const {
   enregistrerEvolutionMoi,
   mettreAJourTemperamentBasal,
   sauvegarderBesoinCommunication,
-  obtenirHorodatageParis
+  obtenirHorodatageParis,
+  encapsulerContenuExterne: (lbl, txt, maxC) => encapsulerContenuExterne(txt, lbl, maxC || 4000),
+  onEpisode: (ep) => { if (nyxEpisodes) nyxEpisodes.enregistrerEpisodeComplet({ ...ep, etat: getEtatProfond() }); }
 });
 
 // ==========================================
@@ -488,8 +579,15 @@ setInterval(verifierHorlogeBiologique, 60000);
 // ==========================================
 const projetManager = new ProjectManager({
   envoyerTelegram: (texte) => envoyerTelegram(DOC_CHAT_ID, texte),
-  appelLLM: async (sys, prompt) => {
-    return await appelerCascadeCode(sys, [], prompt, 1400);
+  appelLLM: async (sys, prompt, maxTok) => {
+    return await appelerCascadeCode(sys, [], prompt, Number(maxTok) || 1400);
+  },
+  getModeEco: () => Boolean(getEtatProfond().modeEco),
+  onError: (info) => {
+    try { enregistrerErreurTechnique(info.source || 'project_manager', info.message, info.etape || 'Réduire la complexité'); } catch (e) {}
+  },
+  onEpisode: (ep) => {
+    if (nyxEpisodes) nyxEpisodes.enregistrerEpisodeComplet({ ...ep, etat: getEtatProfond() });
   },
   genererImageVenice,
   livrerImage: async (b64, nomFichier, legende) => {
@@ -589,15 +687,28 @@ async function restaurerIdentiteEtTemperament() {
   let resCoeur = { data: null };
   if (FIREBASE_DB_URL) {
     try {
-      let resLT, resTemp, resEx, resJardin, resSources;
-      [resLT, resTemp, resEx, resCoeur, resJardin, resSources] = await Promise.all([
+      let resLT, resTemp, resEx, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro;
+      [resLT, resTemp, resEx, resCoeur, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro] = await Promise.all([
         axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/temperament_basal.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/existence.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/coeur.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/jardin_secret.json`, { timeout: 3500 }).catch(() => ({ data: null })),
-        axios.get(`${FIREBASE_DB_URL}/nyx/sources_perception.json`, { timeout: 3500 }).catch(() => ({ data: null }))
+        axios.get(`${FIREBASE_DB_URL}/nyx/sources_perception.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+        axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+        axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+        axios.get(`${FIREBASE_DB_URL}/nyx/genome.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+        axios.get(`${FIREBASE_DB_URL}/nyx/neuro.json`, { timeout: 3500 }).catch(() => ({ data: null }))
       ]);
+      if (resPauses?.data) {
+        const arrP = Array.isArray(resPauses.data) ? resPauses.data : Object.values(resPauses.data);
+        etat.bibliothequePause = arrP.filter(Boolean).slice(-15);
+      }
+      if (resDispo?.data && typeof resDispo.data === 'object') {
+        etat.disponibiliteDoc = resDispo.data;
+      }
+      if (nyxGenome && resGenome?.data) nyxGenome.importerEtat(resGenome.data);
+      if (nyxNeuro && resNeuro?.data) nyxNeuro.importerEtat(resNeuro.data);
 
       if (resLT.data && typeof resLT.data === 'object') {
         etat.long_terme = { ...etat.long_terme, ...resLT.data };
@@ -983,6 +1094,9 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   } else if (monoDirect) {
     blocMonologue += `\n[CE QUI T'ANIME EN CE MOMENT]\n"${monoDirect}"\n`;
   }
+  if (nonDitPrev && (estSouverainete || texteMin.length >= 28)) {
+    blocMonologue += `\n[NON-DIT DU TOUR PRÉCÉDENT (ce que tu as gardé en tête)]\n« ${nonDitPrev.slice(0, 220)} »\n`;
+  }
 
   const blocReve = construireBlocRevePourPrompt(texteMin);
 
@@ -1119,7 +1233,6 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 // 15-BIS. SAS DE DÉLIBÉRATION SILENCIEUSE (SOUS-TEXTE & RETENUE)
 // ==========================================
 async function delibererEtActualiserEmotions(texteUser, reminiscence = "", appelVocal = false, modeEcoLeger = false) {
-  if (!GROQ_API_KEY && !VENICE_API_KEY) return null;
 
   const em = getEtatProfond().emotions;
   const recent = getMemoireCourte()
@@ -1180,11 +1293,25 @@ Réponds STRICTEMENT avec un JSON valide :
   try {
     let brut = "";
     if (!modeEcoLeger && !appelVocal && VENICE_API_KEY) {
-      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 10000, 650);
-    } else if (GROQ_API_KEY) {
-      brut = await appelerGroq("Conscience silencieuse de Nyx.", [], promptSas, 0.45, 650);
-    } else if (VENICE_API_KEY) {
-      brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 10000, 650);
+      try {
+        brut = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 10000, 650);
+      } catch (eVenSas) {
+        console.warn("[SAS VENICE KO] Repli gratuit :", eVenSas.message);
+      }
+    }
+    if (!brut && GROQ_API_KEY) {
+      try {
+        brut = await appelerGroq("Conscience silencieuse de Nyx.", [], promptSas, 0.45, 650, false);
+      } catch (eGroqSas) {
+        console.warn("[SAS GROQ KO] Repli cascade gratuite :", eGroqSas.message);
+      }
+    }
+    if (!brut) {
+      brut = await appelerCascadeDiscussion("Conscience silencieuse de Nyx.", [], promptSas, 650, {
+        skipVenice: true,
+        disableTensionShield: true,
+        forceTemp: 0.45
+      });
     }
 
     const idxDebut = brut.indexOf('{');
@@ -1390,6 +1517,38 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   const modeEcoActif = Boolean(getEtatProfond().modeEco);
   const modSomFlux = calculerModulationSomatique(getEtatProfond());
+  let moyLongueurDoc = 0;
+  try {
+    const fnMoy = require('./nyx_etat').obtenirMoyenneLongueurDoc;
+    if (typeof fnMoy === 'function') moyLongueurDoc = Number(fnMoy()) || 0;
+  } catch (eMoy) {}
+
+  if (!dejaRecherche && getEtatProfond().lectureEnCours?.actif) {
+    const titreActif = String(getEtatProfond().lectureEnCours.titre || '').toLowerCase();
+    if (/\b(livre|lecture|chapitre|bouquin|auteur|roman|essai)\b/i.test(texteMin) || (titreActif.length >= 4 && texteMin.includes(titreActif.slice(0, 12)))) {
+      if (typeof raviverFlammeLecture === 'function') raviverFlammeLecture('echange_doc');
+    }
+  }
+
+  if (!dejaRecherche && dernierEpisodeChatId && nyxEpisodes && !estAccuseCourt) {
+    const estPositif = /\b(bien vu|super|top|g[eé]nial|exact|nickel|bravo|j['’]adore|merci|parfait|propre|mortel|fort)\b/i.test(texteMin);
+    const estNegatif = /\b(faux|n['’]importe quoi|tu d[eé]connes|relis|non c['’]est pas|arr[eê]te|chiant|relou|rat[eé]|plant[eé])\b/i.test(texteMin);
+    const estProfond = texteNet.length >= 45;
+    const recompense = estNegatif ? -0.55 : (estPositif ? 0.75 : (estProfond ? 0.35 : 0.1));
+    nyxEpisodes.appliquerRecompenseDifferee(dernierEpisodeChatId, {
+      recompense,
+      signal: estNegatif ? 'friction_doc' : (estPositif ? 'validation_doc' : (estProfond ? 'echange_profond' : 'suivi_court')),
+      situationCausal: estComplexe ? 'technique' : 'discussion',
+      consequenceCausal: estNegatif ? 'recadrage' : (estPositif ? 'adhesion' : 'continuite')
+    });
+    if (nyxNeuro) {
+      nyxNeuro.calculerSurprise({
+        docRepondu: 1,
+        valenceObservee: estNegatif ? 0.15 : (estPositif ? 0.9 : 0.6),
+        succesAction: estNegatif ? 0.2 : 0.85
+      }, getEtatProfond());
+    }
+  }
   
   let instructionReveil = "";
   if (getEtatProfond().reveil && getEtatProfond().reveil.etat === "en_cours") {
@@ -1452,7 +1611,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   let deliberation = null;
   const besoinSasSynchrone = estSouverainete || demandeDocApprofondie || texteNet.length >= 95 || (getEtatProfond().emotions?.colere || 0) >= 4;
-  if ((!modeEcoActif || GROQ_API_KEY) && !estAccuseCourt && !dejaRecherche && (texteNet.length >= 6 || estSouverainete)) {
+  if (!estAccuseCourt && !dejaRecherche && (texteNet.length >= 6 || estSouverainete)) {
     const appelVocal = mediaData && mediaData.mime_type.startsWith('audio/');
     if (besoinSasSynchrone) {
       deliberation = await delibererEtActualiserEmotions(texteNet, reminiscenceSpontanee, appelVocal, modeEcoActif);
@@ -1481,12 +1640,22 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   const ampleurSas = String(deliberation?.ampleur || "court").toLowerCase();
   const modePaveActif = Boolean(demandeDocApprofondie || ampleurSas === "developpe" || ampleurSas === "developpee");
-  const plafondCourtStrict = 340;
+  const plafondCourtStrict = moyLongueurDoc > 180 ? 440 : 340;
+  const facteurSom = Number.isFinite(Number(modSomFlux?.facteurLongueur)) ? modSomFlux.facteurLongueur : 1.0;
   let plafondTokens = estDemandeGodot
     ? 4000
     : ((estComplexe || modePaveActif)
         ? (modeEcoActif ? 2400 : 3200)
-        : plafondCourtStrict);
+        : Math.max(200, Math.round(plafondCourtStrict * facteurSom)));
+
+  if (!dejaRecherche && nyxNeuro) {
+    try {
+      const silenceMin = Math.round((getContexteTemporelEchange()?.intervalleMs || 0) / 60000);
+      nyxNeuro.step(getEtatProfond(), { silenceMin }, 1.0);
+      compteurToursNeuro++;
+      if (compteurToursNeuro % 8 === 0) planifierSauvegardeNeuro();
+    } catch (eNeuro) {}
+  }
 
   const blocGodotMode = estDemandeGodot ? `
 [MODE ARCHITECTE GODOT 4.3+ 3D — ACTIF]
@@ -1587,7 +1756,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const msgErr = String(errCascade?.response?.status || errCascade?.message || "");
       console.error("[CASCADE ÉCHEC TOTAL] :", msgErr);
       try {
-        reponseNyx = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, { skipVenice: true, forceTemp: 0.78 });
+        reponseNyx = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, { skipVenice: true, disableTensionShield: true, forceTemp: 0.78 });
       } catch (eRetry) {
         reponseNyx = "Coupure momentanée des relais, Doc — redis-moi.";
       }
@@ -1861,7 +2030,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     sauvegarderMemoireFirebase();
   }
 
-  const aCree = /\[(?:DESSIN|3D_STL|PLAN_SVG|FICHIER):/i.test(reponseNyx);
+  const aCree = /\[(?:DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|FICHIER):/i.test(reponseNyx);
   const estEchangeRiche = texteNet.length >= 35 && reponseNyx.length >= 60;
   modifierBesoinsVitaux({
     expression: aCree ? 15 : (reponseNyx.length >= 140 ? 3 : -1),
@@ -1890,7 +2059,89 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     });
   }
 
+  if (!dejaRecherche && nyxEpisodes) {
+    try {
+      const epObj = nyxEpisodes.enregistrerEpisodeComplet({
+        source: estModeTravail ? 'chat_technique' : 'chat_telegram',
+        action: estComplexe ? 'code_double_verif' : (aCree ? 'creation_atelier' : 'reponse_dialogue'),
+        etat: getEtatProfond(),
+        contexte: { silenceMin: Math.round((getContexteTemporelEchange()?.intervalleMs || 0) / 60000) },
+        fournisseur: String(getEtatProfond().moteurLlm?.actif || ''),
+        succes: !estReponseFallbackVide,
+        scoreImmediat: estReponseFallbackVide ? -0.5 : (aCree ? 0.85 : 0.55),
+        resultatResume: reponseNyx.slice(0, 140)
+      });
+      if (epObj?.id) dernierEpisodeChatId = epObj.id;
+    } catch (eEp) {}
+  }
+
   return reponseNyx;
+}
+
+let _gestionnaireCommandesSingleton = null;
+function obtenirGestionnaireCommandes() {
+  if (_gestionnaireCommandesSingleton) return _gestionnaireCommandesSingleton;
+  _gestionnaireCommandesSingleton = createCommandesHandler({
+    envoyerTelegram,
+    afficherFrappeTelegram,
+    envoyerDocumentTelegram,
+    capturerDeriveAssociative,
+    getEtatProfond,
+    setMemoireCourte,
+    FIREBASE_DB_URL,
+    supabase,
+    obtenirHorodatageParis,
+    obtenirCleJourParis,
+    declencherVolitionUnifiee,
+    ajouterOuModifierSourcePerception,
+    capterFluxExterneDirect,
+    normaliserSourcesPerception,
+    traiterFlux,
+    executerSortiesAtelier,
+    genererPiece3DAvancee,
+    GROQ_API_KEY,
+    appelerGroq,
+    appelerCascadeCode,
+    appelerCascadeDiscussion,
+    archiverArtefactAtelier,
+    convertirLienTelechargementDirect,
+    telechargerBufferCloudSecurise,
+    analyserObjBuffer,
+    analyserStlBuffer,
+    analyser3mfBuffer,
+    extraireTexteXlsxBuffer,
+    extraireTextePptxBuffer,
+    analyserVideoMetadataBuffer,
+    estExtensionVideo,
+    detecterMimeVideo,
+    formaterDocumentPourNyx,
+    genererPlanSvg,
+    reinitialiserCreuset,
+    restaurerIdentiteEtTemperament,
+    synchroniserCarnetDepuisWorker,
+    pulserCoeur,
+    genererSvgEcgCoeur,
+    calculerAgeExistence,
+    diagnostiquerBienEtre,
+    exprimerAvisSurMiseAJour,
+    annoterDerniereMiseAJour,
+    scannerArchitectureLocale,
+    lireProchainChapitre,
+    choisirEtChercherLivre,
+    getMemoireCourte,
+    enregistrerIdeeFolle,
+    stockerSouvenirVectoriel,
+    projetManager,
+    consoliderMemoire,
+    raviverFlammeLecture,
+    extraireTextePdfBuffer,
+    extraireFichiersArchive,
+    nyxImmunite,
+    nyxEpisodes,
+    nyxGenome,
+    nyxNeuro
+  });
+  return _gestionnaireCommandesSingleton;
 }
 
 // ==========================================
@@ -1962,59 +2213,7 @@ app.post('/telegram', (req, res) => {
   }
 
   empilerTraitement(async () => {
-    const executerCommandeTelegram = createCommandesHandler({
-      envoyerTelegram,
-      afficherFrappeTelegram,
-      envoyerDocumentTelegram,
-      capturerDeriveAssociative,
-      getEtatProfond,
-      setMemoireCourte,
-      FIREBASE_DB_URL,
-      supabase,
-      obtenirHorodatageParis,
-      obtenirCleJourParis,
-      declencherVolitionUnifiee,
-      ajouterOuModifierSourcePerception,
-      capterFluxExterneDirect,
-      normaliserSourcesPerception,
-      traiterFlux,
-      executerSortiesAtelier,
-      genererPiece3DAvancee,
-      GROQ_API_KEY,
-      appelerGroq,
-      appelerCascadeCode,
-      appelerCascadeDiscussion,
-      archiverArtefactAtelier,
-      convertirLienTelechargementDirect,
-      telechargerBufferCloudSecurise,
-      analyserObjBuffer,
-      analyserStlBuffer,
-      analyser3mfBuffer,
-      extraireTexteXlsxBuffer,
-      extraireTextePptxBuffer,
-      analyserVideoMetadataBuffer,
-      estExtensionVideo,
-      detecterMimeVideo,
-      formaterDocumentPourNyx,
-      genererPlanSvg,
-      reinitialiserCreuset,
-      restaurerIdentiteEtTemperament,
-      synchroniserCarnetDepuisWorker,
-      pulserCoeur,
-      genererSvgEcgCoeur,
-      calculerAgeExistence,
-      diagnostiquerBienEtre,
-      exprimerAvisSurMiseAJour,
-      annoterDerniereMiseAJour,
-      scannerArchitectureLocale,
-      lireProchainChapitre,
-      choisirEtChercherLivre,
-      getMemoireCourte,
-      enregistrerIdeeFolle,
-      stockerSouvenirVectoriel,
-      projetManager,
-      consoliderMemoire
-    });
+    const executerCommandeTelegram = obtenirGestionnaireCommandes();
     if (/^[\/!](?:terminal|term)$/i.test(texteMessageClavier.trim())) {
       return await envoyerTelegram(
         chatId,
@@ -2088,7 +2287,14 @@ app.post('/telegram', (req, res) => {
       }
       return;
     }
-    if (await executerCommandeTelegram(chatId, texteMessageClavier)) return;
+    const traiteeCmd = await executerCommandeTelegram(chatId, texteMessageClavier);
+    if (traiteeCmd) {
+      console.log(`⚡ [CMD OK] ${texteMessageClavier.trim().split(/\s+/)[0]}`);
+      return;
+    }
+    if (/^[\/!][a-zA-Z0-9_]+/.test(texteMessageClavier.trim())) {
+      console.warn(`⚠️ [CMD NON RECONNUE] ${texteMessageClavier.trim().split(/\s+/)[0]} -> bascule chat`);
+    }
 
     const texteMin = texteMessageClavier.toLowerCase().trim();
     const estDemandeProjetSerieux = (
@@ -2681,7 +2887,9 @@ monterRoutesGodot(app, {
   assainirParametre,
   comparerTokenSecurise,
   CRON_SECRET,
-  appelerCascadeDiscussion
+  appelerCascadeDiscussion,
+  getEtatProfond,
+  getMemoireCourte
 });
 
 // ==========================================
@@ -2728,31 +2936,14 @@ async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
 
   if (GROQ_API_KEY) {
     try {
-      const messages = [
-        { role: "system", content: sysExpress },
-        ...histCourt.map(m => ({
-          role: m.role === "Nyx" ? "assistant" : "user",
-          content: m.texte
-        })),
-        { role: "user", content: texteNet }
-      ];
-      const resGroq = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
-        model: "llama-3.1-8b-instant",
-        messages,
-        temperature: 0.72,
-        max_tokens: 180
-      }, {
-        headers: { 'Authorization': `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 4500
-      });
-      const txt = resGroq.data?.choices?.[0]?.message?.content || "";
-      if (txt.trim().length > 2) return txt.trim();
+      const txt = await appelerGroq(sysExpress, histCourt, texteNet, 0.72, 180, false);
+      if (txt && txt.trim().length > 2) return txt.trim();
     } catch (eGroqFast) {
-      console.warn("[VOIX EXPRESS] Groq 8b fallback :", eGroqFast.message);
+      console.warn("[VOIX EXPRESS] Groq auto fallback :", eGroqFast.message);
     }
   }
 
-  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: true, forceTemp: 0.72 });
+  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: true, disableTensionShield: true, forceTemp: 0.72 });
 }
 
 app.post('/api/voix', async (req, res) => {
@@ -3576,6 +3767,22 @@ app.listen(PORT, '0.0.0.0', async () => {
   console.log(`🌐 Interface vocale : https://alita-gsoe.onrender.com/app`);
   await initialiserCache();
   await restaurerIdentiteEtTemperament();
+  if (nyxEpisodes && typeof nyxEpisodes.synchroniserSanteDepuisCloud === 'function') {
+    nyxEpisodes.synchroniserSanteDepuisCloud()
+      .then(n => { if (n > 0) console.log(`🩺 [CIRCUIT BREAKERS] ${n} état(s) modèle(s) synchronisé(s).`); })
+      .catch(() => {});
+  }
+  if (nyxImmunite && typeof nyxImmunite.verifierSysteme === 'function') {
+    try {
+      const rapImm = nyxImmunite.verifierSysteme({ etat: getEtatProfond(), inclureLoadTest: false });
+      console.log(`🛡️ [IMMUNITÉ BOOT] Score ${rapImm.score}/100 | ok=${rapImm.ok} | critiques=${rapImm.erreursCritiques.length} | cycles=${rapImm.cycles.length}`);
+      if (!rapImm.ok && DOC_CHAT_ID) {
+        envoyerTelegram(DOC_CHAT_ID, nyxImmunite.formaterRapportImmunite(rapImm)).catch(() => {});
+      }
+    } catch (eImmBoot) {
+      console.warn('[IMMUNITÉ BOOT KO]', eImmBoot.message);
+    }
+  }
   if (FIREBASE_DB_URL) {
     axios.delete(`${FIREBASE_DB_URL}/nyx/posture_souveraine.json`).catch(() => {});
   }

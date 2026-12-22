@@ -45,9 +45,14 @@ function lireEntreesZipBuffer(buffer) {
   }
   if (eocdOffset === -1) return [];
 
-  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const MAX_ZIP_ENTRIES = 120;
+  const MAX_ZIP_ENTRY_BYTES = 60 * 1024 * 1024;
+  const MAX_ZIP_TOTAL_BYTES = 120 * 1024 * 1024;
+
+  const totalEntries = Math.min(MAX_ZIP_ENTRIES, buffer.readUInt16LE(eocdOffset + 10));
   const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
   const entries = [];
+  let totalDecompresse = 0;
   let ptr = cdOffset;
 
   for (let i = 0; i < totalEntries && ptr + 46 <= buffer.length; i++) {
@@ -64,7 +69,9 @@ function lireEntreesZipBuffer(buffer) {
     ptr += 46 + nameLen + extraLen + commentLen;
 
     if (name.endsWith('/')) continue;
-    if (uncompressedSize > 60 * 1024 * 1024) continue; // Protection anti-zip-bomb (60 Mo max par entrée)
+    if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) continue; // Protection anti-zip-bomb (60 Mo max par entrée)
+    const budgetRestant = MAX_ZIP_TOTAL_BYTES - totalDecompresse;
+    if (budgetRestant <= 0) break;
     if (localHeaderOffset + 30 > buffer.length) continue;
     if (buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
 
@@ -77,11 +84,15 @@ function lireEntreesZipBuffer(buffer) {
     try {
       let data = null;
       if (compression === 0) {
+        if (compSlice.length > budgetRestant) break;
         data = Buffer.from(compSlice);
       } else if (compression === 8) {
-        data = zlib.inflateRawSync(compSlice, { maxOutputLength: 60 * 1024 * 1024 });
+        data = zlib.inflateRawSync(compSlice, { maxOutputLength: Math.min(MAX_ZIP_ENTRY_BYTES, budgetRestant) });
       }
       if (data) {
+        if (data.length > uncompressedSize + 1024) continue;
+        totalDecompresse += data.length;
+        if (totalDecompresse > MAX_ZIP_TOTAL_BYTES) break;
         entries.push({ name, data });
       }
     } catch (e) {}
@@ -1199,9 +1210,11 @@ OPÉRATIONS BOOLÉENNES CSG RÉELLES :
     .replace(/^_+|_+$/g, "")
     .slice(0, 60) || "atelier_3d";
 
-  // 1. Tente d'abord le binaire OpenSCAD CLI s'il est présent sur le serveur, sinon moteur CSG interne
+  // 1. Tente d'abord le binaire OpenSCAD CLI : ne lance le moteur CSG interne que si nécessaire (évite le double calcul)
   const cliResult = tenterCompilationOpenScadCli(spec.openscad, nomBase);
-  const csgResult = compilerSpecAvecCsg(spec);
+  const csgResult = (cliResult && cliResult.stlBuffer && cliResult.threemfBuffer)
+    ? null
+    : compilerSpecAvecCsg(spec);
 
   const stlBuffer = cliResult ? cliResult.stlBuffer : csgResult.stlBuffer;
   const threemfBuffer = (cliResult && cliResult.threemfBuffer) ? cliResult.threemfBuffer : csgResult.threemfBuffer;
@@ -1223,9 +1236,43 @@ OPÉRATIONS BOOLÉENNES CSG RÉELLES :
   };
 }
 
+function compresserDossierEnZipBuffer(dirAbs, options = {}) {
+  const maxFiles = Math.max(1, Math.min(300, Number(options.maxFiles) || 150));
+  const maxTotalBytes = Math.max(1024, Math.min(80 * 1024 * 1024, Number(options.maxTotalBytes) || 50 * 1024 * 1024));
+  const rootReal = fs.realpathSync(dirAbs);
+  const fichiers = [];
+  let totalBytes = 0;
+
+  function parcourir(curDir, profondeur = 0) {
+    if (profondeur > 6 || fichiers.length >= maxFiles || totalBytes >= maxTotalBytes) return;
+    const entries = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (fichiers.length >= maxFiles || totalBytes >= maxTotalBytes) break;
+      if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === '__pycache__') continue;
+      const full = path.join(curDir, ent.name);
+      if (ent.isSymbolicLink()) continue; // ignore symlinks pour éviter les boucles ou fuites
+      if (ent.isDirectory()) {
+        parcourir(full, profondeur + 1);
+      } else if (ent.isFile()) {
+        const st = fs.statSync(full);
+        if (totalBytes + st.size > maxTotalBytes) continue;
+        const rel = path.relative(rootReal, full).replace(/\\/g, '/');
+        if (rel.startsWith('..')) continue;
+        fichiers.push({ name: rel, data: fs.readFileSync(full) });
+        totalBytes += st.size;
+      }
+    }
+  }
+
+  parcourir(rootReal, 0);
+  const zipBuffer = creerArchiveZipBuffer(fichiers);
+  return { zipBuffer, fileCount: fichiers.length, totalBytes };
+}
+
 module.exports = {
   lireEntreesZipBuffer,
   creerArchiveZipBuffer,
+  compresserDossierEnZipBuffer,
   extraireTexteXlsxBuffer,
   extraireTextePptxBuffer,
   analyser3mfBuffer,

@@ -54,7 +54,6 @@ async function archiverArtefactAtelier({ projet = "general", type = "fichier", n
   if (supabase && buffer) {
     try {
       await initialiserAtelierStorage();
-  if (FIREBASE_DB_URL) axios.delete(`${FIREBASE_DB_URL}/nyx/mission.json`).catch(() => {});
       const { error: upErr } = await supabase.storage
         .from(BUCKET_ATELIER)
         .upload(storagePath, buffer, { contentType: mimeType, upsert: true });
@@ -701,8 +700,8 @@ function refermerBalisesAtelierTronquees(texte) {
   if (!texte) return texte;
   let t = String(texte).trim();
 
-  // Si une balise [DESSIN: ...], [3D_STL: ...] ou [PLAN_SVG: ...] a été coupée par max_tokens sans ']', on la referme proprement
-  const regexBaliseOuverte = /\[(DESSIN|3D_STL|PLAN_SVG):\s*([^\]]*)$/i;
+  // Si une balise [DESSIN: ...], [3D_STL: ...], [3D_3MF: ...], [CAO_3D: ...] ou [PLAN_SVG: ...] a été coupée sans ']', on la referme proprement
+  const regexBaliseOuverte = /\[(DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG):\s*([^\]]*)$/i;
   if (regexBaliseOuverte.test(t)) {
     t = t.replace(/[,;:\s-]+$/, '') + ']';
   }
@@ -750,15 +749,24 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
 
   texteNet = refermerBalisesAtelierTronquees(texteNet);
 
-  // 2. Extraction des pièces 3D [3D_STL: description]
-  const matchStl = texteNet.match(/\[3D_STL:\s*([\s\S]*?)(?:\]|$)/i);
+  // 2. Extraction des pièces 3D [3D_STL: ...] / [3D_3MF: ...] / [CAO_3D: ...] -> moteur CSG avancé avec secours legacy
+  const matchStl = texteNet.match(/\[(?:3D_STL|3D_3MF|CAO_3D):\s*([\s\S]*?)(?:\]|$)/i);
   let stlResult = null;
   if (matchStl) {
     const desc3D = matchStl[1].trim();
     texteNet = texteNet.replace(matchStl[0], '').trim();
     try {
       if (chatId) await afficherFrappeTelegram(chatId);
-      stlResult = await genererPiece3D(desc3D, contexteProjet);
+      try {
+        const { genererPiece3DAvancee } = require('./nyx_cao_formats');
+        stlResult = await genererPiece3DAvancee(desc3D, contexteProjet, async (sys, prompt, _temp, maxTok) => {
+          try { return await appelerCascadeCode(sys, [], prompt, maxTok); }
+          catch (e) { return await appelerCascadeDiscussion(sys, [], prompt, maxTok); }
+        });
+      } catch (eCsg) {
+        console.warn("[ATELIER CSG FALLBACK LEGACY]", eCsg.message);
+        stlResult = await genererPiece3D(desc3D, contexteProjet);
+      }
       const artStl = await archiverArtefactAtelier({
         projet: stlResult.projet,
         type: "stl_3d",
@@ -771,6 +779,21 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       artefactsProduits.push(artStl);
       if (chatId) {
         await envoyerDocumentTelegram(chatId, stlResult.stlBuffer, `${stlResult.nomBase}.stl`, "application/sla", `🧊 STL prêt à slicer : ${stlResult.resume}`);
+      }
+      if (stlResult.threemfBuffer) {
+        const art3mf = await archiverArtefactAtelier({
+          projet: stlResult.projet,
+          type: "3mf_3d",
+          nomFichier: `${stlResult.nomBase}.3mf`,
+          buffer: stlResult.threemfBuffer,
+          mimeType: "model/3mf",
+          resume: `3MF : ${stlResult.resume}`,
+          chatId
+        });
+        artefactsProduits.push(art3mf);
+        if (chatId) {
+          await envoyerDocumentTelegram(chatId, stlResult.threemfBuffer, `${stlResult.nomBase}.3mf`, "model/3mf", `📦 3MF prêt à slicer`);
+        }
       }
       if (stlResult.scadBuffer) {
         const artScad = await archiverArtefactAtelier({
@@ -788,7 +811,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
         }
       }
     } catch (errStl) {
-      if (chatId) await envoyerTelegram(chatId, `⚠️ Échec compilation 3D STL : ${errStl.message}`);
+      if (chatId) await envoyerTelegram(chatId, `⚠️ Échec compilation 3D : ${errStl.message}`);
     }
   }
 
@@ -827,25 +850,29 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
   if (matchDessin) {
     const promptDessin = (matchDessin[1] || "").trim();
     texteNet = texteNet.replace(matchDessin[0], '').trim();
-    try {
-      if (chatId) await afficherFrappeTelegram(chatId);
-      imageB64 = await genererImageVenice(promptDessin);
-      if (imageB64) {
-        const imgBuf = Buffer.from(imageB64, 'base64');
-        const artImg = await archiverArtefactAtelier({
-          projet: contexteProjet || "visuels_atelier",
-          type: "image",
-          nomFichier: `vision_${Date.now()}.jpg`,
-          buffer: imgBuf,
-          mimeType: "image/jpeg",
-          resume: promptDessin.slice(0, 160),
-          chatId
-        });
-        artefactsProduits.push(artImg);
-        if (chatId) await envoyerPhotoTelegram(chatId, imageB64);
+    if (getEtatProfond().modeEco) {
+      if (chatId) await envoyerTelegram(chatId, `🔋 _Mode /eco actif : génération d'image Venice ignorée._\nPrompt prêt : \`${promptDessin.slice(0, 300)}\``);
+    } else {
+      try {
+        if (chatId) await afficherFrappeTelegram(chatId);
+        imageB64 = await genererImageVenice(promptDessin);
+        if (imageB64) {
+          const imgBuf = Buffer.from(imageB64, 'base64');
+          const artImg = await archiverArtefactAtelier({
+            projet: contexteProjet || "visuels_atelier",
+            type: "image",
+            nomFichier: `vision_${Date.now()}.jpg`,
+            buffer: imgBuf,
+            mimeType: "image/jpeg",
+            resume: promptDessin.slice(0, 160),
+            chatId
+          });
+          artefactsProduits.push(artImg);
+          if (chatId) await envoyerPhotoTelegram(chatId, imageB64);
+        }
+      } catch (errImg) {
+        if (chatId) await envoyerTelegram(chatId, `[ÉCHEC IMAGE] : ${errImg.message}`);
       }
-    } catch (errImg) {
-      if (chatId) await envoyerTelegram(chatId, `[ÉCHEC IMAGE] : ${errImg.message}`);
     }
   }
 
@@ -902,20 +929,42 @@ async function extraireTextePdfBuffer(buffer) {
     throw new Error(`PDF scanné sans couche texte de ${tailleMo} Mo (secours OCR Gemini limité à 18 Mo).`);
   }
 
+  const modeEco = Boolean(getEtatProfond().modeEco);
   const geminiKey = process.env.GEMINI_API_KEY_FREE
-                 || process.env.GEMINI_API_KEY_PAID
-                 || process.env.GEMINI_API_KEY;
+                 || (!modeEco ? (process.env.GEMINI_API_KEY_PAID || process.env.GEMINI_API_KEY) : "");
 
   if (!geminiKey) {
-    throw new Error("Clé GEMINI_API_KEY_FREE ou GEMINI_API_KEY_PAID absente sur Render.");
+    throw new Error(modeEco
+      ? "Clé GEMINI_API_KEY_FREE absente (mode /eco actif : clé payante bloquée)."
+      : "Clé GEMINI_API_KEY_FREE ou GEMINI_API_KEY_PAID absente sur Render.");
   }
 
-  const modelesGamme3 = [
-    process.env.GEMINI_MODEL,
-    "gemini-3.5-flash",
-    "gemini-3-flash",
-    "gemini-3.6-flash"
-  ].filter(Boolean);
+  // Auto-découverte légère des modèles vision actifs + garde-fou quota si disponible dans nyx_etat
+  let quotaApi = {};
+  try { quotaApi = require('./nyx_etat'); } catch (e) {}
+  let modelesCandidats = [];
+  try {
+    const resList = await axios.get("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { 'x-goog-api-key': geminiKey },
+      timeout: 8000
+    });
+    modelesCandidats = (resList.data?.models || [])
+      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map(m => String(m.name || '').replace(/^models\//, ''))
+      .filter(n => /^gemini-.*flash/i.test(n) && !/embedding|tts|image|audio/i.test(n))
+      .slice(0, 5);
+  } catch (eList) {}
+
+  if (modelesCandidats.length === 0) {
+    modelesCandidats = [
+      process.env.GEMINI_MODEL,
+      "gemini-3.5-flash",
+      "gemini-3-flash",
+      "gemini-3.6-flash"
+    ].filter(Boolean);
+  } else if (process.env.GEMINI_MODEL && !modelesCandidats.includes(process.env.GEMINI_MODEL)) {
+    modelesCandidats.unshift(process.env.GEMINI_MODEL);
+  }
 
   const base64Data = buffer.toString('base64');
   const payload = {
@@ -934,26 +983,35 @@ async function extraireTextePdfBuffer(buffer) {
 
   let erreurRetour = null;
 
-  for (const model of modelesGamme3) {
+  for (const model of modelesCandidats) {
+    if (typeof quotaApi.peutAppelerModeleGemini === 'function' && !quotaApi.peutAppelerModeleGemini(model)) {
+      continue;
+    }
     try {
       const urlGemini = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const resGemini = await axios.post(urlGemini, payload, {
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-        timeout: 120000 
+        timeout: 120000
       });
 
       const texteExtrait = resGemini.data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (texteExtrait && texteExtrait.trim().length > 0) {
+        if (typeof quotaApi.enregistrerConsommationGemini === 'function') {
+          try { quotaApi.enregistrerConsommationGemini(model); } catch (eQ) {}
+        }
         console.log(`[PDF LECTURE] Succès avec : ${model}`);
         return texteExtrait.trim();
       }
     } catch (err) {
       erreurRetour = err;
+      if (err.response?.status === 429 && typeof quotaApi.signalerErreurQuotaGemini === 'function') {
+        try { quotaApi.signalerErreurQuotaGemini(model); } catch (eQ) {}
+      }
       console.warn(`[PDF LECTURE] Modèle ${model} non joignable (HTTP ${err.response?.status || 'ERR'})`);
     }
   }
 
-  throw new Error(`Échec de lecture visuelle : ${erreurRetour?.response?.data?.error?.message || erreurRetour?.message || "Modèles 3.x inaccessibles"}`);
+  throw new Error(`Échec de lecture visuelle : ${erreurRetour?.response?.data?.error?.message || erreurRetour?.message || "Aucun modèle vision Gemini joignable"}`);
 }
 
 async function lirePdfSecurise(fileId, fileSize = 0) {
@@ -986,8 +1044,16 @@ async function lireTexteSecurise(fileId, fileSize = 0) {
   return plafonnerTexteDocument(texte, 22000);
 }
 
+function exporterDossierWorkspaceZip(sousDossier = "") {
+  const { resoudreCheminWorkspace } = require('./nyx_terminal');
+  const { compresserDossierEnZipBuffer } = require('./nyx_cao_formats');
+  const dirAbs = resoudreCheminWorkspace(sousDossier);
+  return compresserDossierEnZipBuffer(dirAbs);
+}
+
 module.exports = {
   BUCKET_ATELIER,
+  exporterDossierWorkspaceZip,
   LIMITE_TELEGRAM_BOT_BYTES,
   initialiserAtelierStorage,
   archiverArtefactAtelier,
