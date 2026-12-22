@@ -76,6 +76,7 @@ function createReveEngine(deps) {
     groqApiKey,
     modelDarkPrimary,
     appelerGroq,
+    appelerLlmGratuit,
     fouillerMemoireVectorielle,
     stockerSouvenirVectoriel,
     enregistrerIdeeFolle,
@@ -117,8 +118,11 @@ function createReveEngine(deps) {
         const res = await appelerVeniceOniriqueBrut(systemPrompt, userPrompt, temperature, maxTokens);
         if (res && res.trim().length > 0) return res;
       } catch (eVenice) {
-        console.warn("[REVE VENICE KO, BASCULE GROQ]", eVenice.message);
+        console.warn("[REVE VENICE KO, BASCULE GRATUITE]", eVenice.message);
       }
+    }
+    if (typeof appelerLlmGratuit === 'function') {
+      return await appelerLlmGratuit(systemPrompt, userPrompt, temperature, maxTokens);
     }
     if (groqApiKey && typeof appelerGroq === 'function') {
       return await appelerGroq(systemPrompt, [], userPrompt, temperature, maxTokens);
@@ -272,7 +276,7 @@ RÈGLE : Aucun mot technique ou informatique. Évite les clichés oniriques (pas
       await synchroniserCarnetDepuisWorker();
     }
 
-    if (!veniceApiKey && !groqApiKey) return null;
+    if (!veniceApiKey && !groqApiKey && typeof appelerLlmGratuit !== 'function') return null;
 
     const etatProfond = getEtatProfond();
     const em = etatProfond.emotions;
