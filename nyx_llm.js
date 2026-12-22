@@ -318,11 +318,12 @@ async function getModelesOpenRouterCandidats(modelCible) {
   return pool.filter(m => (openRouterCooldowns[m] || 0) <= now);
 }
 
-async function appelerOpenRouter(systemInstruction, historiqueMessages, promptActuel, modelCible, temperature = 0.25, maxTokens = 850) {
+async function appelerOpenRouter(systemInstruction, historiqueMessages, promptActuel, modelCible, temperature = 0.25, maxTokens = 850, inclurePosture = true) {
   if (!OPENROUTER_API_KEY) throw new Error("Clé OPENROUTER_API_KEY absente.");
   if (Date.now() < openRouterProviderCooldown) throw new Error("OpenRouter en pause 429.");
 
-  const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
+  const sysFinal = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
+  const messages = [{ role: "system", content: sysFinal }];
   for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte && m.texte.trim().length > 0) {
       messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte.trim() });
@@ -371,11 +372,12 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
   throw derniereErr || new Error("Relais OpenRouter saturé.");
 }
 
-async function appelerMistral(systemInstruction, historiqueMessages, promptActuel, temperature = 0.25, maxTokens = 850) {
+async function appelerMistral(systemInstruction, historiqueMessages, promptActuel, temperature = 0.25, maxTokens = 850, inclurePosture = true) {
   if (!MISTRAL_API_KEY) throw new Error("Clé MISTRAL_API_KEY absente.");
   if (Date.now() < mistralProviderCooldown) throw new Error("Mistral en pause 429.");
 
-  const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
+  const sysFinal = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
+  const messages = [{ role: "system", content: sysFinal }];
   for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte && m.texte.trim().length > 0) {
       messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte.trim() });
@@ -403,7 +405,7 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   }
 }
 
-async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null, role = 'chat') {
+async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null, role = 'chat', inclurePosture = true) {
   if (!apiKey) throw new Error("Clé Gemini manquante.");
   const modeleCible = modelOverride || MODEL_GEMINI || "gemini-2.5-flash";
 
@@ -415,7 +417,8 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   }
   contents.push({ role: "user", parts: [{ text: promptActuel }] });
 
-  const estPromptTok = Math.ceil((String(systemInstruction).length + String(promptActuel).length) / 3.5);
+  const sysFinal = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
+  const estPromptTok = Math.ceil((sysFinal.length + String(promptActuel).length) / 3.5);
   const checkQuota = peutAppelerModeleGemini(modeleCible, estPromptTok + (Number(maxTokens) || 400), role);
   if (!checkQuota.autorise) {
     throw new Error(`GEMINI_QUOTA_SKIP:${checkQuota.raison}`);
@@ -423,14 +426,16 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
 
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleCible) + ":generateContent";
   try {
-    const outTok = Math.max(Number(maxTokens) || 600, 1200);
+    const outTok = (role === 'subconscient')
+      ? Math.max(80, Number(maxTokens) || 220)
+      : Math.max(Number(maxTokens) || 600, 1200);
     const genConfig = { temperature: temp, max_output_tokens: outTok };
     if (/3\.|4-/.test(modeleCible)) {
       genConfig.thinking_config = { thinking_budget: 0 };
     }
 
     const res = await axios.post(url, {
-      system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
+      system_instruction: { parts: [{ text: sysFinal }] },
       contents: contents,
       generation_config: genConfig
     }, {
@@ -506,10 +511,11 @@ async function getModelesGroqActifs() {
     .filter(m => (groqModelesCooldowns[m] || 0) <= now);
 }
 
-async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500) {
+async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500, inclurePosture = true) {
   if (!GROQ_API_KEY) throw new Error("Clé GROQ_API_KEY absente.");
 
-  const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
+  const sysFinal = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
+  const messages = [{ role: "system", content: sysFinal }];
   for (const m of (historiqueMessages || []).slice(-16)) {
     if (m && m.texte) messages.push({ role: m.role === "Doc" ? "user" : "assistant", content: m.texte });
   }
