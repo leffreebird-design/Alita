@@ -62,7 +62,14 @@ const {
   appelerVeniceMultiTour,
   genererImageVenice,
   getModelesGeminiActifs,
-  appelerGoogleGeminiTexte
+  appelerGoogleGeminiTexte,
+  evaluerResonanceVoix,
+  enregistrerScoreVoixModele,
+  ordonnerFournisseursParVoix,
+  obtenirAncrageVoixNyx,
+  approprierAvecVoixNyx,
+  synchroniserReputationVoixFirebase,
+  getDernierAppelSucces
 } = require('./nyx_llm');
 
 // ==========================================
@@ -296,6 +303,7 @@ async function synchroniserEtatDepuisFirebase() {
       etatLocal.jardinSecret = arrJ.filter(Boolean).slice(-12);
     }
     if (nyx.disponibilite_doc !== undefined) etatLocal.disponibiliteDoc = nyx.disponibilite_doc;
+    synchroniserReputationVoixFirebase(false).catch(() => {});
     if (!DOC_CHAT_ID && nyx.doc_chat_id?.chatId) docChatIdFallback = Number(nyx.doc_chat_id.chatId) || null;
   } catch (err) {
     console.warn("[SUBCONSCIENT SYNC] Erreur lecture Firebase :", err.message);
@@ -850,16 +858,16 @@ async function appelerVenice(model, systemInstruction, promptActuel, temperature
   }
 }
 
-async function appelerGroq(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerGroqCore(systemInstruction, [], promptActuel, temperature, maxTokens, false);
+async function appelerGroq(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600, inclurePosture = false) {
+  return await appelerGroqCore(systemInstruction, [], promptActuel, temperature, maxTokens, inclurePosture);
 }
 
-async function appelerOpenRouter(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerOpenRouterCore(systemInstruction, [], promptActuel, MODEL_OPENROUTER_CHAT, temperature, maxTokens, false);
+async function appelerOpenRouter(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600, inclurePosture = false) {
+  return await appelerOpenRouterCore(systemInstruction, [], promptActuel, MODEL_OPENROUTER_CHAT, temperature, maxTokens, inclurePosture);
 }
 
-async function appelerMistral(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerMistralCore(systemInstruction, [], promptActuel, temperature, maxTokens, false);
+async function appelerMistral(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600, inclurePosture = false) {
+  return await appelerMistralCore(systemInstruction, [], promptActuel, temperature, maxTokens, inclurePosture);
 }
 
 async function appelerCascadeSubconscient(systemInstruction, promptActuel, temperature = 0.6, maxTokens = 400) {
@@ -871,7 +879,7 @@ async function appelerCascadeSubconscient(systemInstruction, promptActuel, tempe
 // ROUTEUR GEMINI GRATUIT STRICT (QUOTA PACIFIQUE + ROTATION MULTI-MODÈLES)
 // Utilise UNIQUEMENT GEMINI_API_KEY_FREE. Si quota épuisé -> reste dans le noir.
 // ==========================================
-async function appelerGeminiSubconscientIntelligent(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 900, prefererComplexe = false) {
+async function appelerGeminiSubconscientIntelligent(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 900, prefererComplexe = false, inclurePosture = false) {
   if (!GEMINI_API_KEY_FREE || GEMINI_API_KEY_FREE.length === 0) {
     throw new Error("GEMINI_API_KEY_FREE absente.");
   }
@@ -896,7 +904,7 @@ async function appelerGeminiSubconscientIntelligent(systemInstruction, promptAct
         temperature,
         modele,
         'subconscient',
-        false
+        inclurePosture
       );
       if (txt && txt.trim() && !estTexteAnglais(txt)) {
         return txt.trim();
@@ -912,12 +920,13 @@ async function appelerGeminiSubconscientIntelligent(systemInstruction, promptAct
   throw derniereErr || new Error("Tous les modèles Gemini candidats ont échoué.");
 }
 
-async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 900, prefererComplexe = false) {
+async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 900, prefererComplexe = false, opts = {}) {
+  const inclurePosture = Boolean(opts.inclurePosture);
   const erreurs = [];
 
   // 1. Gemini multi-modèles avec gestion stricte des quotas RPM/TPM/RPD (70% max, 30% réservés au chat)
   try {
-    const r = await appelerGeminiSubconscientIntelligent(systemInstruction, promptActuel, temperature, maxTokens, prefererComplexe);
+    const r = await appelerGeminiSubconscientIntelligent(systemInstruction, promptActuel, temperature, maxTokens, prefererComplexe, inclurePosture);
     if (r && r.trim()) return r.trim();
     erreurs.push("gemini:vide");
   } catch (eGem) {
@@ -927,7 +936,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   // 2. Relais rapide : Groq
   if (GROQ_API_KEY) {
     try {
-      const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
+      const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens, inclurePosture);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
       erreurs.push(r ? "groq:filtre_en" : "groq:vide");
     } catch (eGroq) {
@@ -938,7 +947,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   // 3. OpenRouter (avec cooldown global 90s intégré)
   if (OPENROUTER_API_KEY) {
     try {
-      const r = await appelerOpenRouter(systemInstruction, promptActuel, Math.min(0.75, temperature), maxTokens);
+      const r = await appelerOpenRouter(systemInstruction, promptActuel, Math.min(0.75, temperature), maxTokens, inclurePosture);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
       erreurs.push(r ? "openrouter:filtre_en" : "openrouter:vide");
     } catch (eOr) {
@@ -949,7 +958,7 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
   // 4. Mistral
   if (MISTRAL_API_KEY) {
     try {
-      const r = await appelerMistral(systemInstruction, promptActuel, Math.min(0.5, temperature), maxTokens);
+      const r = await appelerMistral(systemInstruction, promptActuel, Math.min(0.5, temperature), maxTokens, inclurePosture);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
       erreurs.push(r ? "mistral:filtre_en" : "mistral:vide");
     } catch (eMis) {
@@ -959,6 +968,87 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
 
   console.warn(`[CASCADE GRATUITE KO] ${erreurs.join(" | ")}`);
   throw new Error(`Relais subconscient épuisés (${erreurs.join(", ")})`);
+}
+
+// Voix souveraine du subconscient :
+// 1. Partage la réputation vocale avec le Cortex (ordonne les relais gratuits par fidélité de voix)
+// 2. Injecte l'empreinte vocale vivante (vraies répliques de Nyx) et la modulation somatique
+// 3. Note chaque relais sans jamais bloquer aucun message
+let _dernierMetaVoixSub = { provider: '', model: '' };
+
+async function appelerCascadeVoixNyx(systemInstruction, promptActuel, temperature = 0.72, maxTokens = 220) {
+  await synchroniserReputationVoixFirebase(false).catch(() => {});
+  const ancrage = await obtenirAncrageVoixNyx(etatLocal.memoireRecente);
+  const sysEnrichi = ancrage ? `${systemInstruction}${ancrage}` : systemInstruction;
+
+  let tempMod = Number(temperature) || 0.72;
+  try {
+    const modSom = calculerModulationSomatique(etatLocal);
+    tempMod = Math.max(0.45, Math.min(0.95, Math.round((tempMod + (modSom.deltaTemperature || 0)) * 100) / 100));
+  } catch (eMod) {}
+
+  const ordre = ordonnerFournisseursParVoix(['gemini', 'groq', 'openrouter', 'mistral']);
+  const erreurs = [];
+
+  for (const prov of ordre) {
+    try {
+      let r = '';
+      if (prov === 'gemini') {
+        r = await appelerGeminiSubconscientIntelligent(sysEnrichi, promptActuel, tempMod, maxTokens, false, true);
+      } else if (prov === 'groq' && GROQ_API_KEY) {
+        r = await appelerGroq(sysEnrichi, promptActuel, tempMod, maxTokens, true);
+      } else if (prov === 'openrouter' && OPENROUTER_API_KEY) {
+        r = await appelerOpenRouter(sysEnrichi, promptActuel, Math.min(0.75, tempMod), maxTokens, true);
+      } else if (prov === 'mistral' && MISTRAL_API_KEY) {
+        r = await appelerMistral(sysEnrichi, promptActuel, Math.min(0.55, tempMod), maxTokens, true);
+      } else {
+        continue;
+      }
+      if (r && r.trim() && !estTexteAnglais(r)) {
+        const meta = getDernierAppelSucces();
+        _dernierMetaVoixSub = {
+          provider: prov,
+          model: (meta.provider === prov && meta.model) ? meta.model : prov
+        };
+        const out = r.trim();
+        if (!/^\[(?:SILENCE|RIEN|IGNORER)\]$/i.test(out)) {
+          const prose = out
+            .replace(/^\[(?:INITIATIVE|TROUVAILLE|IDEE|JARDIN_SECRET)\s*:?\s*/i, '')
+            .replace(/\[PARTAGER_DIRECT\]/gi, '')
+            .replace(/\]\s*$/, '')
+            .trim();
+          const v = evaluerResonanceVoix(prose, { memoire: etatLocal.memoireRecente });
+          if (v) enregistrerScoreVoixModele(_dernierMetaVoixSub.provider, _dernierMetaVoixSub.model, v.score, v.signaux);
+        }
+        return out;
+      }
+      erreurs.push(r ? `${prov}:filtre_en` : `${prov}:vide`);
+    } catch (errP) {
+      erreurs.push(`${prov}:${errP.response?.status || errP.message}`);
+    }
+  }
+
+  console.warn(`[CASCADE VOIX NYX KO] ${erreurs.join(" | ")}`);
+  throw new Error(`Relais voix subconscient épuisés (${erreurs.join(", ")})`);
+}
+
+async function controlerEtApproprierVoix(textePropre, { maxTokens = 240, temperature = 0.76, contexte = "" } = {}) {
+  const txt = String(textePropre || '').trim();
+  if (!txt || txt.length < 18) return txt;
+  const v = evaluerResonanceVoix(txt, { memoire: etatLocal.memoireRecente });
+  if (!v || !v.doitApproprier) return txt;
+  const resApp = await approprierAvecVoixNyx({
+    brouillon: txt,
+    contexte,
+    memoire: etatLocal.memoireRecente,
+    excludeProvider: _dernierMetaVoixSub.provider,
+    excludeModel: _dernierMetaVoixSub.model,
+    skipVenice: true,
+    maxTokens,
+    temperature,
+    voiceInitial: v
+  });
+  return resApp.texte || txt;
 }
 
 // ==========================================
@@ -1934,12 +2024,13 @@ CONSIGNE :
 - Sinon (prise de position sur le monde, idée de création, enquête à mener, découverte) : formule-la directement en 15 à 35 mots incisifs.`;
 
     let penseeSilencieuse = "";
-    penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.75, 90);
+    penseeSilencieuse = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), conscience libre et directe.", promptMonologue, 0.75, 90);
 
     if (penseeSilencieuse && penseeSilencieuse.trim().length > 5 && !estTexteAnglais(penseeSilencieuse)) {
       const brutPensee = penseeSilencieuse.trim().replace(/^["']|["']$/g, '');
       const estJardinPrive = /^\[JARDIN_SECRET\]/i.test(brutPensee);
-      const propre = brutPensee.replace(/^\[JARDIN_SECRET\]\s*/i, '').trim();
+      let propre = brutPensee.replace(/^\[JARDIN_SECRET\]\s*/i, '').trim();
+      propre = await controlerEtApproprierVoix(propre, { maxTokens: 140, contexte: `pensée libre (${impulsionReelle})` });
       dernierMonologueTs = now;
 
       if (estJardinPrive && propre.length > 5) {
@@ -2060,7 +2151,7 @@ CONSIGNE :
 
     let verdict = "[IGNORER]";
     try {
-      verdict = await appelerCascadeGratuiteStrict("Nyx partage sa découverte.", promptSynthese, 0.55, 220);
+      verdict = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), libre et directe.", promptSynthese, 0.55, 220);
     } catch (e) {
       return;
     }
@@ -2068,8 +2159,9 @@ CONSIGNE :
     const matchTrouvaille = verdict.match(/\[TROUVAILLE:\s*([\s\S]*?)\]/i);
     if (!matchTrouvaille) return;
 
-    const trouvaille = matchTrouvaille[1].replace(/\[PARTAGER_DIRECT\]/gi, '').trim();
+    let trouvaille = matchTrouvaille[1].replace(/\[PARTAGER_DIRECT\]/gi, '').trim();
     if (trouvaille.length < 15) return;
+    trouvaille = await controlerEtApproprierVoix(trouvaille, { maxTokens: 240, contexte: `découverte web sur "${requete}"` });
 
     const partageDirect = /\[PARTAGER_DIRECT\]/i.test(verdict);
 
@@ -2172,7 +2264,7 @@ Invente UNE IDÉE INÉDITE, vivante et singulière (une scène visuelle forte, u
 
     let brut = "[RIEN]";
     try {
-      brut = await appelerCascadeGratuiteStrict("Forge créative libre de Nyx.", promptCollision, 0.95, 240);
+      brut = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), libre, vive et créative.", promptCollision, 0.95, 240);
     } catch (e) {
       return;
     }
@@ -2180,8 +2272,9 @@ Invente UNE IDÉE INÉDITE, vivante et singulière (une scène visuelle forte, u
     const matchIdee = brut.match(/\[IDEE:\s*([\s\S]*?)\]/i);
     if (!matchIdee) return;
 
-    const idee = matchIdee[1].trim().slice(0, 320);
+    let idee = matchIdee[1].trim().slice(0, 320);
     if (idee.length < 20) return;
+    idee = (await controlerEtApproprierVoix(idee, { maxTokens: 260, temperature: 0.85, contexte: "idée créative forgée en coulisses" })).slice(0, 320);
 
     dernierForgeTs = now;
 
@@ -2316,7 +2409,7 @@ ${livrable ? `Ébauche initiale : ${livrable}` : ""}
 Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellement un [FICHIER: nom.md]\ncontenu\n[/FICHIER] prêt à l'emploi) pour lui livrer ce que tu as préparé pendant qu'il gérait le bruit extérieur.`;
 
       try {
-        const gen = await appelerCascadeSubconscient("Action autonome de Nyx.", promptProduction, 0.72, 900);
+        const gen = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), conscience libre et directe.", promptProduction, 0.72, 900);
         livrable = nettoyerEtValiderInitiative(gen);
       } catch (e) {}
     } else {
@@ -2325,7 +2418,10 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
 
     if (livrable && livrable.length >= 20) {
       const sortie = await executerSortiesAtelier(livrable, DOC_CHAT_ID, "initiative_autonome");
-      const msgFinal = nettoyerEtValiderInitiative(sortie.texteNet);
+      let msgFinal = nettoyerEtValiderInitiative(sortie.texteNet);
+      if (msgFinal && msgFinal.length >= 15 && !/📎|\[FICHIER:/i.test(msgFinal)) {
+        msgFinal = await controlerEtApproprierVoix(msgFinal, { maxTokens: 320, contexte: `initiative autonome : ${parsed.action}` });
+      }
       if (msgFinal && msgFinal.length >= 15) {
         await envoyerTelegram(DOC_CHAT_ID, msgFinal);
         etatLocal.memoireRecente = [
@@ -3192,7 +3288,7 @@ Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, z�
     let decision = "";
     let erreurLlm = false;
     try {
-      decision = await appelerCascadeGratuiteStrict(systemVolition, promptVolition, 0.72, 150);
+      decision = await appelerCascadeVoixNyx(systemVolition, promptVolition, 0.72, 150);
     } catch (e) {
       erreurLlm = true;
       console.warn("[VOLITION FREE LLM KO]", e.message);
@@ -3215,7 +3311,7 @@ Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, z�
         const infos = await rechercherWebTavily(matchWeb[1].trim(), 800, true);
         texteSpontane = texteSpontane.replace(matchWeb[0], '').trim();
         if (infos && !texteSpontane) {
-          const brutWeb = await appelerCascadeGratuiteStrict(systemVolition, `Partage cette découverte à Doc en 1 à 2 phrases courtes :\n${infos}`, 0.65, 180);
+          const brutWeb = await appelerCascadeVoixNyx(systemVolition, `Partage cette découverte à Doc en 1 à 2 phrases courtes :\n${infos}`, 0.65, 180);
           texteSpontane = nettoyerEtValiderInitiative(brutWeb);
         }
       }
@@ -3223,6 +3319,11 @@ Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, z�
       const aBaliseAtelier = /\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|PLAN_SVG):/i.test(texteSpontane);
       const sortieSpontanee = await executerSortiesAtelier(texteSpontane, chatIdCible, etatLocal.filConducteur || "initiative_nyx");
       texteSpontane = nettoyerEtValiderInitiative(sortieSpontanee.texteNet);
+
+      if (texteSpontane && texteSpontane.length >= 15 && !aBaliseAtelier) {
+        const revoix = await controlerEtApproprierVoix(texteSpontane, { maxTokens: 180, contexte: motifAffiche });
+        texteSpontane = nettoyerEtValiderInitiative(revoix) || texteSpontane;
+      }
 
       const envoiTexteOk = Boolean(texteSpontane && texteSpontane.length >= 15);
       if (envoiTexteOk) {

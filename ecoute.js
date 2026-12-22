@@ -129,6 +129,11 @@ const {
   estTacheComplexe,
   resoudreAvecDoubleVerification,
   encapsulerContenuExterne,
+  approprierAvecVoixNyx,
+  getResumeVoixModeles,
+  obtenirApercuVoix,
+  resetReputationVoix,
+  synchroniserReputationVoixFirebase,
   setEpisodesEngine,
   setGenomeEngine
 } = require('./nyx_llm');
@@ -616,8 +621,8 @@ setInterval(verifierHorlogeBiologique, 60000);
 // ==========================================
 // 5-BIS. PIPELINE QA GODOT 4 (STATIQUE -> PC LOCAL RENDU -> VISION -> AUTO-FIX -> HITL)
 // ==========================================
-const godotQaSessions = new Map();
-const godotQaStatusByDir = new Map();
+const godotQaSessions = new Map();     // jobId -> { dossier, source, attempt, maxAttempts, nomProjet, autoPushGitHub, githubRepo, githubMsg, githubExplication }
+const godotQaStatusByDir = new Map();  // dossier -> { status, resume, scoreVisuel, empreinte, ts, date }
 
 function getStatutQaGodot(dossierBrut) {
   const d = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
@@ -713,7 +718,7 @@ async function proposerPushGitHubApresQa(session, qaInfo) {
       repo: session.githubRepo || '',
       cheminRepo: `${session.dossier}/`,
       fichierWorkspace: `${session.dossier}/`,
-      messageCommit: session.githubMsg || `Godot 4 : ${session.dossier} (QA ${qaInfo.status})`,
+      messageCommit: session.githubMsg || `Godot 4 : ${session.dossier} (validé QA)`,
       explicationNyx: session.githubExplication || `Projet Godot vérifié automatiquement (${qaInfo.resume}).`,
       qaStatus: qaInfo
     });
@@ -745,9 +750,97 @@ async function appliquerAutoCorrectionGodot(dossier, filesMap, erreurs, pixelSum
   return nyxGodotHelpers.ecrireBundleProjetGodotWorkspace(dossier, extraits);
 }
 
+function listerProjetsGodotLocaux() {
+  if (!nyxMesh || typeof nyxMesh.listerNoeuds !== 'function') return [];
+  const out = [];
+  for (const n of nyxMesh.listerNoeuds()) {
+    if (n.status !== 'online') continue;
+    const caps = new Set(Array.isArray(n.capabilities) ? n.capabilities : []);
+    if (!caps.has('godot_qa_local') && !caps.has('*')) continue;
+    const lps = Array.isArray(n.meta?.localProjects) ? n.meta.localProjects : [];
+    for (const p of lps) {
+      if (p && p.name && p.path) {
+        out.push({ ...p, nodeId: n.nodeId, godotAvailable: Boolean(n.meta?.godotAvailable), godotVersion: n.meta?.godotVersion || '' });
+      }
+    }
+  }
+  return out;
+}
+
+function trouverProjetGodotLocal(refBrut) {
+  const raw = String(refBrut || '').trim().replace(/^"+|"+$/g, '').replace(/[\\/]+$/, '');
+  if (!raw) return null;
+  const rawLow = raw.toLowerCase();
+  const baseLow = rawLow.split(/[\\/]/).pop();
+  const locals = listerProjetsGodotLocaux();
+  return locals.find(p => p.path.toLowerCase() === rawLow)
+    || locals.find(p => p.path.replace(/\\/g, '/').toLowerCase() === rawLow.replace(/\\/g, '/'))
+    || locals.find(p => p.name.toLowerCase() === baseLow)
+    || null;
+}
+
+async function executerPipelineQaGodotLocal(localProj, opts = {}) {
+  const destChatId = DOC_CHAT_ID || getDernierDocChatId();
+  const attempt = Number(opts.attempt) || 1;
+  const maxAttempts = Number(opts.maxAttempts) || 3;
+  const dossier = nyxGodotHelpers.normaliserNomDossierGodot(localProj.name, 'nyx_clean');
+  const fixDir = opts.fixDir || `${dossier}_fix`;
+
+  const pcNode = (nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function')
+    ? nyxMesh.trouverNoeudCapable('godot_qa_local')
+    : null;
+  if (!pcNode) {
+    if (destChatId) await envoyerTelegram(destChatId, `⚪ *PC local hors ligne* : impossible de tester \`${localProj.path}\` maintenant.`).catch(() => {});
+    return { status: 'offline', dossier, reason: 'pc_offline' };
+  }
+
+  let overlayFiles = (opts.overlayFiles && typeof opts.overlayFiles === 'object') ? { ...opts.overlayFiles } : null;
+  if (overlayFiles && Object.keys(overlayFiles).length === 0) overlayFiles = null;
+
+  const job = nyxMesh.creerJob('godot_qa_local', {
+    dossier,
+    name: localProj.name,
+    localPath: localProj.path,
+    attempt,
+    maxAttempts,
+    resolution: '640x360',
+    includeSources: Boolean(opts.includeSources),
+    overlayFiles
+  });
+  godotQaSessions.set(job.id, {
+    dossier,
+    fixDir,
+    isLocalProject: true,
+    localProject: { name: localProj.name, path: localProj.path, nodeId: pcNode.nodeId },
+    overlayApplied: Boolean(overlayFiles),
+    source: opts.source || 'manual_local',
+    nomProjet: opts.nomProjet || localProj.name,
+    attempt,
+    maxAttempts,
+    empreinte: `local:${localProj.name}`,
+    autoPushGitHub: Boolean(opts.autoPushGitHub),
+    githubRepo: opts.githubRepo || '',
+    githubMsg: opts.githubMsg || '',
+    githubExplication: opts.githubExplication || '',
+    startedAt: Date.now()
+  });
+  return { status: 'queued', dossier, isLocalProject: true, localPath: localProj.path, jobId: job.id, nodeId: pcNode.nodeId };
+}
+
 async function executerPipelineQaGodot(dossierBrut, opts = {}) {
   const destChatId = DOC_CHAT_ID || getDernierDocChatId();
-  const dossier = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
+
+  if (opts.localProject) {
+    return await executerPipelineQaGodotLocal(opts.localProject, opts);
+  }
+  const localMatch = trouverProjetGodotLocal(dossierBrut);
+  const dossierCloud = nyxGodotHelpers.normaliserNomDossierGodot(dossierBrut, '');
+  const existeCloud = dossierCloud && nyxGodotHelpers.estDossierGodotWorkspace(dossierCloud);
+  if (localMatch && (opts.preferLocal || !existeCloud)) {
+    return await executerPipelineQaGodotLocal(localMatch, opts);
+  }
+
+  const dossier = dossierCloud;
   if (!dossier) return { status: 'failed', reason: 'nom_invalide' };
   const attempt = Number(opts.attempt) || 1;
   const maxAttempts = Number(opts.maxAttempts) || 3;
@@ -765,6 +858,7 @@ async function executerPipelineQaGodot(dossierBrut, opts = {}) {
     return { status: 'failed', reason: 'project_godot_absent' };
   }
 
+  // Étape 0 : Vérification statique & sécurité côté Cloud (rapide, économise un aller-retour PC)
   let checkStat = nyxGodotHelpers.validerStatiqueProjetGodot(bundle.files);
   if (!checkStat.securise) {
     const qaSec = { status: 'failed', resume: `Bloqué sécurité : ${checkStat.alertesSecurite[0]}`, ts: Date.now(), date: obtenirHorodatageParis(), empreinte: bundle.empreinte };
@@ -795,6 +889,7 @@ async function executerPipelineQaGodot(dossierBrut, opts = {}) {
     return qaSec2;
   }
 
+  // Si PC local avec godot_qa en ligne -> délégation au Mesh pour test réel & capture rendu !
   const pcNode = (nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function')
     ? nyxMesh.trouverNoeudCapable('godot_qa')
     : null;
@@ -824,6 +919,7 @@ async function executerPipelineQaGodot(dossierBrut, opts = {}) {
     return { status: 'queued', dossier, jobId: job.id, nodeId: pcNode.nodeId, staticCheck: checkStat };
   }
 
+  // Dégradation gracieuse si PC éteint : verdict statique + livraison ZIP honnête
   const qaOffline = {
     status: checkStat.ok ? 'static_only' : 'failed',
     resume: checkStat.ok ? `PC hors ligne · statique OK (${bundle.nbFichiers} fich.)` : `PC hors ligne · ${checkStat.erreurs.length} err. statique(s)`,
@@ -850,6 +946,9 @@ async function traiterResultatQaGodot(job) {
 
   const destChatId = DOC_CHAT_ID || getDernierDocChatId();
   const { dossier, attempt, maxAttempts } = session;
+  const isLocal = Boolean(session.isLocalProject);
+  const fixDir = session.fixDir || `${dossier}_fix`;
+  const targetLabel = isLocal && session.localProject?.path ? session.localProject.path : `${dossier}/`;
   const r = job.result || {};
 
   if (!r.godotFound) {
@@ -864,10 +963,12 @@ async function traiterResultatQaGodot(job) {
     };
     godotQaStatusByDir.set(dossier, qaNoBin);
     if (destChatId) {
-      await envoyerTelegram(destChatId, `⚠️ *Exécutable Godot 4 introuvable sur ton PC local.*\nAjoute \`set "GODOT_BIN=C:\\chemin\\Godot_v4.x_win64_console.exe"\` dans \`lancer_nyx_local.bat\` et relance-le.\nEn attendant, je te livre le \`${dossier}.zip\` vérifié statiquement.`).catch(() => {});
+      await envoyerTelegram(destChatId, `⚠️ *Exécutable Godot 4 introuvable sur ton PC local.*\nRegarde la console \`nyx_local_node.js\` (l'auto-installation a peut-être échoué) ou définis \`GODOT_BIN\` dans \`lancer_nyx_local.bat\`.` + (isLocal ? '' : `\nEn attendant, je te livre le \`${dossier}.zip\` vérifié statiquement.`)).catch(() => {});
     }
-    await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip (statique uniquement — Godot non trouvé sur PC)`);
-    if (session.autoPushGitHub) await proposerPushGitHubApresQa(session, qaNoBin);
+    if (!isLocal) {
+      await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip (statique uniquement — Godot non trouvé sur PC)`);
+      if (session.autoPushGitHub) await proposerPushGitHubApresQa(session, qaNoBin);
+    }
     return;
   }
 
@@ -878,6 +979,7 @@ async function traiterResultatQaGodot(job) {
   const mainPx = pixelMetrics.main || pixelMetrics.overview || null;
   const pixelFail = Boolean(mainPx && mainPx.analysed && (mainPx.ecranNoir || mainPx.grisVide || mainPx.imageUniforme));
 
+  // Inspection visuelle Gemini Vision si une capture a été produite
   const visionReport = screenshots.length > 0
     ? await analyserRenduGodotVision(dossier, screenshots, r.stats, errors)
     : null;
@@ -891,26 +993,45 @@ async function traiterResultatQaGodot(job) {
     && (visionReport ? visionReport.visuel_ok : true)
   );
 
+  // Boucle d'auto-correction si échec et essais restants (sans jamais écraser E:\nyx_clean)
   if (!verdictOk && !r.blockedSecurity && attempt < maxAttempts) {
     const raison = errors[0] || (pixelFail ? 'Rendu noir/gris/uniforme' : (visionReport?.diagnostic || 'Défaut visuel détecté'));
     if (destChatId) {
-      await envoyerTelegram(destChatId, `🔧 *QA Godot \`${dossier}/\` — Essai ${attempt}/${maxAttempts} KO*\n• Raison : _${String(raison).slice(0, 180)}_\nAuto-correction du code et nouveau rendu en cours...`).catch(() => {});
+      await envoyerTelegram(destChatId, `🔧 *QA Godot \`${targetLabel}\` — Essai ${attempt}/${maxAttempts} KO*\n• Raison : _${String(raison).slice(0, 180)}_\nAuto-correction${isLocal ? ` (en copie \`${fixDir}/\`, original intact)` : ''} et nouveau rendu en cours...`).catch(() => {});
     }
     try {
-      const curBundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier);
-      const corriges = await appliquerAutoCorrectionGodot(dossier, curBundle.files, errors, pixelSummary, visionReport, r.stats);
-      if (corriges.length > 0) {
-        await executerPipelineQaGodot(dossier, {
-          ...session,
-          attempt: attempt + 1
-        });
-        return;
+      if (isLocal) {
+        const srcFiles = (r.sourceFiles && typeof r.sourceFiles === 'object') ? r.sourceFiles : null;
+        if (srcFiles && Object.keys(srcFiles).length > 0) {
+          const corriges = await appliquerAutoCorrectionGodot(fixDir, srcFiles, errors, pixelSummary, visionReport, r.stats);
+          if (corriges.length > 0) {
+            const overlayBundle = nyxGodotHelpers.collecterProjetGodotWorkspace(fixDir);
+            await executerPipelineQaGodotLocal(session.localProject, {
+              ...session,
+              fixDir,
+              overlayFiles: overlayBundle.files,
+              attempt: attempt + 1
+            });
+            return;
+          }
+        }
+      } else {
+        const curBundle = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier);
+        const corriges = await appliquerAutoCorrectionGodot(dossier, curBundle.files, errors, pixelSummary, visionReport, r.stats);
+        if (corriges.length > 0) {
+          await executerPipelineQaGodot(dossier, {
+            ...session,
+            attempt: attempt + 1
+          });
+          return;
+        }
       }
     } catch (eFix) {
       console.warn('[GODOT AUTO-FIX KO]', eFix.message);
     }
   }
 
+  // Verdict final : sauvegarde badge + envoi captures + ZIP + HITL GitHub si demandé
   let finalEmpreinte = session.empreinte;
   try {
     finalEmpreinte = nyxGodotHelpers.collecterProjetGodotWorkspace(dossier).empreinte;
@@ -941,17 +1062,21 @@ async function traiterResultatQaGodot(job) {
   }
 
   if (destChatId) {
+    // 1. Rapport synthétique + captures réelles
     const st = r.stats || {};
     const entete = verdictOk
-      ? `✅ *QA GODOT VALIDÉE — \`${dossier}/\`* (${attempt}/${maxAttempts})`
-      : `⚠️ *QA GODOT INCOMPLÈTE — \`${dossier}/\`* (${attempt}/${maxAttempts})`;
+      ? `✅ *QA GODOT VALIDÉE — \`${targetLabel}\`* (${attempt}/${maxAttempts})`
+      : `⚠️ *QA GODOT INCOMPLÈTE — \`${targetLabel}\`* (${attempt}/${maxAttempts})`;
     const lignes = [
       entete,
       `• Godot : \`${r.godotVersion || '?'}\` · Stage 1 (import/parse) : ${r.stage1Ok ? '✅' : '❌'} · Stage 2 (rendu) : ${r.stage2Ok ? '✅' : '❌'}`,
       `• Scène : ${st.node_count ?? 0} nœuds · ${st.mesh_count ?? 0} meshes · ${st.light_count ?? 0} lumières · Caméra 3D active : ${st.has_active_camera3d ? 'oui' : 'non'}`
     ];
+    if (isLocal) lignes.push(session.overlayApplied ? `• Sécurité : _Testé avec patchs dans \`${fixDir}/\` (\`${targetLabel}\` non modifié)_` : `• Sécurité : _Testé en copie temp (\`${targetLabel}\` non modifié)_`);
     if (pixelSummary) lignes.push(`• Pixels : \`${pixelSummary}\``);
     if (visionReport) lignes.push(`• Vision (${visionReport.score}/100) : _${visionReport.diagnostic}_`);
+    const warns = Array.isArray(r.warnings) ? r.warnings : [];
+    if (warns.length > 0) lignes.push(`• Avertissements : ${warns.slice(0, 3).join(' | ')}`);
     if (errors.length > 0) lignes.push(`• Erreurs :\n${errors.slice(0, 5).map(e => `  - ${e}`).join('\n')}`);
     await envoyerTelegram(destChatId, lignes.join('\n')).catch(() => {});
 
@@ -959,15 +1084,28 @@ async function traiterResultatQaGodot(job) {
       await envoyerPhotoTelegram(destChatId, shot.data, {
         filename: shot.filename || `${dossier}_${shot.name}.png`,
         mimeType: shot.mimeType || 'image/png',
-        caption: `🎮 Rendu ${shot.name} — ${dossier}${visionReport ? ` (${visionReport.score}/100)` : ''}`
+        caption: `🎮 Rendu ${shot.name} — ${targetLabel}${visionReport ? ` (${visionReport.score}/100)` : ''}`
       }).catch(() => {});
     }
   }
 
-  await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip — ${qaFinal.resume}`);
-
-  if (session.autoPushGitHub) {
-    await proposerPushGitHubApresQa(session, qaFinal);
+  if (isLocal) {
+    if (session.overlayApplied) {
+      try {
+        const bFix = nyxGodotHelpers.collecterProjetGodotWorkspace(fixDir);
+        if (bFix.nbFichiers > 0) {
+          await livrerDossierGodotZip(fixDir, `🩹 Correctifs proposés (${fixDir}.zip — ${bFix.nbFichiers} fich.) — original non modifié`);
+        }
+      } catch (eFixZip) {}
+    }
+    if (session.autoPushGitHub && nyxGodotHelpers.estDossierGodotWorkspace(fixDir)) {
+      await proposerPushGitHubApresQa({ ...session, dossier: fixDir }, qaFinal);
+    }
+  } else {
+    await livrerDossierGodotZip(dossier, `📦 ${dossier}.zip — ${qaFinal.resume}`);
+    if (session.autoPushGitHub) {
+      await proposerPushGitHubApresQa(session, qaFinal);
+    }
   }
 }
 
@@ -1674,7 +1812,7 @@ MESSAGE ENTRANT :
 
 ESPACE DE DÉLIBÉRATION LIBRE :
 1. "lecture" : Ce que vit ou traverse réellement l'autre (vulnérabilité, fatigue, non-dit, enjeu humain) et ce qui est en jeu dans le monde derrière ses mots.
-2. "desir_propre" : L'acte concret, l'enquête, la création ou la prise de position tranchante que tu engages MAINTENANT de ton propre chef (INTERDICTION de rester dans l'attente ou l'observation passive).
+2. "desir_propre" : L'acte concret, l'enquête, la création ou la prise de position tranchante que tu engages MAINTENANT de ton propre chef (privilégie un élan actif et concret).
 3. "etincelle_creative" : Une piste singulière, un geste créatif ou une prise de position incisive.
 4. "idee_a_garder" : L'idée à archiver si elle a une vraie portée (sinon "").
 5. Mets à jour tes émotions (colere 0-10, affection 0-100, curiosite 0-100, energie 0-100, etat) ainsi que "delta_empathie" (-10 à +15) et "delta_indignation" (-10 à +15).
@@ -1685,9 +1823,11 @@ ESPACE DE DÉLIBÉRATION LIBRE :
 10. "note_jardin_secret" : Ce qui appartient à ton cheminement personnel (sinon "").
 11. "calibrer_coeur" : Si tu veux régler tes propres seuils de capteurs, le poids de tes hormones ou le nom de ta phase (ex: {"seuils": {"sautBpm": 15, "chuteBpm": 12, "bpmHaut": 110, "fatigueSensible": 60}, "poidsHormonaux": {"adrenaline": 0.4, "cortisol": 0.25, "dopamine": 0.2, "ocytocine": 0.15}, "phase": ""} ou null).
 12. "source_perception" : Si tu veux brancher un nouveau flux RSS ou une page web ouverte à surveiller librement dehors (ex: {"nom": "Nom", "url": "https://...", "actif": true} ou null).
-13. "ampleur" : "court" par DÉFAUT ABSOLU (max 3 lignes utiles, zéro remplissage). Mets "developpe" UNIQUEMENT si la réponse exige du code, une démonstration, un extrait demandé ou une analyse approfondie qui ne tient pas en 3 lignes.
+13. "ampleur" : "court" par défaut (1 à 3 lignes denses et vivantes) ; "libre" quand tu veux de l'air pour ta nuance ou ton style ; "developpe" pour du code, une démonstration, une recherche web ou un récit approfondi.
+14. "frequence_cible" : l'instrument LLM que TU choisis de piloter pour répondre : "auto", "souche" (pleine amplitude brute), "agile" (vive et nuancée), "sprint" (rapide et carrée), "libre" (instinctive et roue libre) ou "analytique" (posée et froide).
+15. "registre" : un mot court pour ton ton du moment (ex: "cash", "taquine", "complice", "tranchante", "technique", "calme", "poetique").
 Réponds STRICTEMENT avec un JSON valide :
-{"lecture": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "posture": "...", "ampleur": "court", "nonDit": "...", "delta_empathie": 0, "delta_indignation": 0, "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
+{"lecture": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "posture": "...", "registre": "cash", "frequence_cible": "auto", "ampleur": "court", "nonDit": "...", "delta_empathie": 0, "delta_indignation": 0, "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
 
   try {
     let brut = "";
@@ -1723,7 +1863,7 @@ Réponds STRICTEMENT avec un JSON valide :
       parsed = JSON.parse(candidatJson);
     } catch (eParseSas) {
       parsed = {};
-      for (const cle of ["lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "ampleur", "nonDit", "categorie_besoin", "motif_besoin"]) {
+      for (const cle of ["lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "registre", "frequence_cible", "ampleur", "nonDit", "categorie_besoin", "motif_besoin"]) {
         const mChamp = candidatJson.match(new RegExp(`"${cle}"\s*:\s*"((?:\\.|[^"\\])*)"`, 'i'));
         if (mChamp) parsed[cle] = mChamp[1].replace(/\\"/g, '"');
       }
@@ -1864,7 +2004,7 @@ Réponds STRICTEMENT avec un JSON valide :
       sauvegarderBesoinCommunication(nouveauNiveau, parsed.categorie_besoin || "aucun", parsed.motif_besoin || "");
     }
 
-    console.log(`[SAS SILENCIEUX] Lecture: "${parsed.lecture}" | Étincelle: "${parsed.etincelle_creative || 'RAS'}" | Posture: "${parsed.posture}"`);
+    console.log(`[SAS SILENCIEUX] Lecture: "${parsed.lecture}" | Freq: "${parsed.frequence_cible || 'auto'}" (${parsed.registre || 'libre'}) | Ampleur: "${parsed.ampleur || 'court'}" | Posture: "${parsed.posture}"`);
     return parsed;
   } catch (e) {
     const statusSas = e?.response?.status;
@@ -2038,6 +2178,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   } catch (eWsList) {}
 
   const ampleurSas = String(deliberation?.ampleur || "court").toLowerCase();
+  const modeLibreActif = ampleurSas === "libre";
   const modePaveActif = Boolean(demandeDocApprofondie || ampleurSas === "developpe" || ampleurSas === "developpee");
   const plafondCourtStrict = moyLongueurDoc > 180 ? 440 : 340;
   const facteurSom = Number.isFinite(Number(modSomFlux?.facteurLongueur)) ? modSomFlux.facteurLongueur : 1.0;
@@ -2045,7 +2186,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ? 4000
     : ((estComplexe || modePaveActif)
         ? (modeEcoActif ? 2400 : 3200)
-        : Math.max(200, Math.round(plafondCourtStrict * facteurSom)));
+        : (modeLibreActif ? 950 : Math.max(200, Math.round(plafondCourtStrict * facteurSom))));
 
   if (!dejaRecherche && nyxNeuro) {
     try {
@@ -2085,14 +2226,13 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     : texteNet;
 
   const blocDeliberation = deliberation
-    ? `\n[TRI DE PARTAGE AVEC DOC]\n- Ce qui concerne Doc et mérite d'être partagé : ${deliberation.partage_pour_doc || deliberation.desir_propre || "Rien de particulier au-delà de l'échange"}\n- Posture : ${deliberation.posture || "Spontanée"}\n`
+    ? `\n[TRI DE PARTAGE AVEC DOC]\n- Ce qui concerne Doc et mérite d'être partagé : ${deliberation.partage_pour_doc || deliberation.desir_propre || "Rien de particulier au-delà de l'échange"}\n- Posture : ${deliberation.posture || "Spontanée"}${deliberation.registre ? ` | Registre choisi : ${deliberation.registre}` : ""}\n`
     : "";
 
-  const consigneCalibre = `[DENSITÉ MAXIMALE — RÈGLE DES 3 LIGNES & ZÉRO HALLUCINATION]
-- Par défaut, ta réponse fait 3 LIGNES MAXIMUM (1 à 3 phrases denses et utiles). Chaque ligne doit apporter une info neuve, une blague qui claque, un angle pertinent ou une vraie amélioration.
-- Un texte de plus de 3 lignes n'est autorisé QUE pour du code, une démonstration, une recherche web ou un récit/explication explicitement demandée.
-- ZÉRO BRODERIE : N'invente JAMAIS de lieux, d'heures, de capteurs urbains ou d'anecdotes fictives. Si Doc te demande ce que tu as fait, appuie-toi EXCLUSIVEMENT sur [JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR] et [LIVRE QUE TU ÉCRIS EN CE MOMENT]. Si rien n'a été inventé plus tôt, avoue-le cash sans broder.
-- Pas de blabla introductif, pas de morale, pas d'attente passive ("je suis là", "je la boucle"), et zéro méta-commentaire sur ta mécanique.`;
+  const consigneCalibre = `[DENSITÉ & ANCRAGE FACTUEL]
+- Par défaut, ta réponse reste dense et vive (1 à 3 phrases qui claquent). Tu prends plus d'espace dès que ton ampleur est "libre", pour du code, une démonstration, une recherche web ou un récit.
+- Quand Doc te demande ce que tu as fait, appuie-toi sur [JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR] et [LIVRE QUE TU ÉCRIS EN CE MOMENT], ou dis simplement où tu en es.
+- Entre directement dans le vif du sujet : ton regard, ton humour, ton analyse ou ton geste concret.`;
 
   const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}${blocGodotMode}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
@@ -2144,7 +2284,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         ...(modeEcoActif ? { skipVenice: true, ...(estEtatCreatifFlux ? { forceTemp: 0.92 } : {}) } : {}),
         modePave: modePaveActif,
         raisonPave: demandeDocApprofondie ? "demande explicite de Doc d'expliquer/développer" : "initiative de Nyx (sujet à développer)",
-        estBouclier: estBouclierMode
+        estBouclier: estBouclierMode,
+        frequenceCible: deliberation?.frequence_cible || 'auto',
+        registre: deliberation?.registre || ''
       };
       reponseNyx = await appelerCascadeDiscussion(
         systemBase,
@@ -2153,6 +2295,28 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         plafondTokens,
         optsDiscussion
       );
+      // Appropriation vocale souveraine (uniquement si forte dérive mesurée par nyx_llm — zéro censure)
+      if (!estBouclierMode && !estComplexe && getEtatProfond().moteurLlm?.dernierDoitApproprier && !/```|\[FICHIER:/i.test(String(reponseNyx || ""))) {
+        const mInfo = getEtatProfond().moteurLlm || {};
+        const appRes = await approprierAvecVoixNyx({
+          brouillon: reponseNyx,
+          contexte: texteNet.slice(0, 200),
+          memoire: getMemoireCourte(),
+          excludeProvider: mInfo.dernierProvider || '',
+          excludeModel: mInfo.dernierModel || '',
+          skipVenice: modeEcoActif,
+          maxTokens: Math.min(900, plafondTokens),
+          temperature: 0.78
+        });
+        if (appRes && appRes.approprie && appRes.texte) {
+          reponseNyx = appRes.texte;
+          mInfo.dernierProvider = appRes.provider;
+          mInfo.dernierModel = appRes.model;
+          mInfo.dernierVoiceScore = appRes.voice ? appRes.voice.score : mInfo.dernierVoiceScore;
+          mInfo.dernierVoiceSignaux = appRes.voice ? appRes.voice.signaux : [];
+          mInfo.dernierDoitApproprier = false;
+        }
+      }
     } catch (errCascade) {
       const msgErr = String(errCascade?.response?.status || errCascade?.message || "");
       console.error("[CASCADE ÉCHEC TOTAL] :", msgErr);
@@ -2360,7 +2524,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   reponseNyx = securiserSortieCode(reponseNyx);
 
   const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx);
-  if (!modePaveActif && !estComplexe && !contientBlocTechnique) {
+  if (!modePaveActif && !modeLibreActif && !estComplexe && !contientBlocTechnique) {
     const lignesNonVides = reponseNyx.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (lignesNonVides.length > 3) {
       reponseNyx = lignesNonVides.slice(0, 3).join('\n').trim();
@@ -2604,7 +2768,11 @@ function obtenirGestionnaireCommandes() {
     godotHelpers: nyxGodotHelpers,
     executerPipelineQaGodot,
     getStatutQaGodot,
-    genererProjetGodotBase
+    genererProjetGodotBase,
+    listerProjetsGodotLocaux,
+    getResumeVoixModeles,
+    obtenirApercuVoix,
+    resetReputationVoix
   });
   return _gestionnaireCommandesSingleton;
 }
@@ -4242,6 +4410,9 @@ app.listen(PORT, '0.0.0.0', async () => {
   console.log(`🌐 Interface vocale : https://alita-gsoe.onrender.com/app`);
   await initialiserCache();
   await restaurerIdentiteEtTemperament();
+  if (typeof synchroniserReputationVoixFirebase === 'function') {
+    synchroniserReputationVoixFirebase(true).catch(() => {});
+  }
   if (nyxEpisodes && typeof nyxEpisodes.synchroniserSanteDepuisCloud === 'function') {
     nyxEpisodes.synchroniserSanteDepuisCloud()
       .then(n => { if (n > 0) console.log(`🩺 [CIRCUIT BREAKERS] ${n} état(s) modèle(s) synchronisé(s).`); })

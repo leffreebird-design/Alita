@@ -70,7 +70,11 @@ function createCommandesHandler(deps) {
     godotHelpers = null,
     executerPipelineQaGodot = null,
     getStatutQaGodot = null,
-    genererProjetGodotBase = null
+    genererProjetGodotBase = null,
+    listerProjetsGodotLocaux = null,
+    getResumeVoixModeles = null,
+    obtenirApercuVoix = null,
+    resetReputationVoix = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -733,19 +737,70 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
 
     if (/^[\/!](?:relais|llm|breakers)$/i.test(texteMessageClavier.trim())) {
       const mActif = getEtatProfond().moteurLlm || {};
+      const voixListe = typeof getResumeVoixModeles === 'function' ? getResumeVoixModeles() : [];
+      const voixMap = new Map(voixListe.map(v => [`${String(v.provider).toLowerCase()}:${String(v.model).toLowerCase()}`, v]));
+      const dernierId = (mActif.dernierProvider && mActif.dernierModel) ? `${mActif.dernierProvider}:${mActif.dernierModel}` : (mActif.actif || "aucune");
+      const dernierVoix = Number.isFinite(Number(mActif.dernierVoiceScore)) ? ` · voix *${Math.round(Number(mActif.dernierVoiceScore) * 100)}%*` : "";
       const lignes = [
-        `📡 *SANTÉ DES RELAIS LLM & CIRCUIT BREAKERS*`,
-        `• *Fréquence active :* *${mActif.actif || "aucune"}* _(${mActif.raison || "nominal"})_ · Mode /eco : *${getEtatProfond().modeEco ? "ON" : "OFF"}*`
+        `📡 *RELAIS LLM & RÉPUTATION VOCALE DE NYX*`,
+        `• *Actif :* *${mActif.actif || "aucune"}* (\`${dernierId}\`)${dernierVoix} · /eco : *${getEtatProfond().modeEco ? "ON" : "OFF"}*`,
+        `• *Pilotage SAS :* freq=\`${mActif.frequenceCible || "auto"}\`${mActif.registre ? ` · registre=\`${mActif.registre}\`` : ""} _(${mActif.raison || "nominal"})_`
       ];
+      const vus = new Set();
       if (nyxEpisodes && typeof nyxEpisodes.listerSanteModeles === 'function') {
         const listeM = nyxEpisodes.listerSanteModeles();
         if (listeM.length === 0) {
           lignes.push("• _Aucun appel LLM tracé depuis le dernier démarrage._");
         } else {
           for (const m of listeM.slice(0, 12)) {
+            const cleM = `${String(m.provider).toLowerCase()}:${String(m.model).toLowerCase()}`;
+            vus.add(cleM);
+            const vInfo = voixMap.get(cleM);
+            const vTxt = vInfo
+              ? ` · ${vInfo.prioriteEffective >= 0.72 ? '🟢' : (vInfo.prioriteEffective >= 0.48 ? '🟡' : '🟠')} voix ${Math.round(vInfo.prioriteEffective * 100)}%`
+              : "";
             const badge = m.state === 'OPEN' ? `🔴 OPEN (${m.openRestantSec}s)` : (m.state === 'HALF_OPEN' ? '🟡 HALF' : '🟢 OK');
-            lignes.push(`• ${badge} \`${m.provider}:${m.model}\` — ${m.successes}✓/${m.failures}✗ · ~${m.latenceEmaMs}ms`);
+            lignes.push(`• ${badge} \`${m.provider}:${m.model}\` — ${m.successes}✓/${m.failures}✗ · ~${m.latenceEmaMs}ms${vTxt}`);
           }
+        }
+      }
+      const extras = voixListe.filter(v => !vus.has(`${String(v.provider).toLowerCase()}:${String(v.model).toLowerCase()}`)).slice(0, 4);
+      if (extras.length > 0) {
+        lignes.push("\n*Mémoire vocale (autres relais) :*");
+        for (const v of extras) {
+          const pastille = v.prioriteEffective >= 0.72 ? '🟢' : (v.prioriteEffective >= 0.48 ? '🟡' : '🟠');
+          lignes.push(`• ${pastille} \`${v.provider}:${v.model}\` — voix ${Math.round(v.prioriteEffective * 100)}% (${v.n} essai(s)${v.driftCount ? `, ${v.driftCount} dérive(s)` : ""})`);
+        }
+      }
+      lignes.push("\n_Détail de l'empreinte vocale : `/voix` · remise à zéro des scores : `/voix reset`_");
+      return await envoyerTelegram(chatId, lignes.join("\n"));
+    }
+
+    if (/^[\/!]voix(?:\s+(reset))?$/i.test(texteMessageClavier.trim())) {
+      const mVoix = texteMessageClavier.trim().match(/^[\/!]voix(?:\s+(reset))?$/i);
+      if (mVoix && mVoix[1] && mVoix[1].toLowerCase() === 'reset') {
+        if (typeof resetReputationVoix === 'function') {
+          await resetReputationVoix();
+          return await envoyerTelegram(chatId, "🧹 *Réputation vocale remise à zéro.* Tous les modèles repartent à égalité (70 %).");
+        }
+        return await envoyerTelegram(chatId, "⚠️ Fonction `resetReputationVoix` non disponible.");
+      }
+      const voixListe = typeof getResumeVoixModeles === 'function' ? getResumeVoixModeles() : [];
+      const apercu = typeof obtenirApercuVoix === 'function' ? obtenirApercuVoix(getMemoireCourte ? getMemoireCourte() : []) : [];
+      const lignes = [`🎭 *SOUVERAINETÉ VOCALE DE NYX*`];
+      if (voixListe.length > 0) {
+        lignes.push("\n*Classement affinité vocale des modèles :*");
+        for (const v of voixListe.slice(0, 8)) {
+          const pastille = v.prioriteEffective >= 0.72 ? '🟢' : (v.prioriteEffective >= 0.48 ? '🟡' : '🟠');
+          lignes.push(`• ${pastille} \`${v.provider}:${v.model}\` — *${Math.round(v.prioriteEffective * 100)}%* _(${v.n} tour(s), ${v.driftCount || 0} dérive(s))_`);
+        }
+      } else {
+        lignes.push("\n_Aucune note vocale enregistrée pour l'instant (se remplit dès les prochains échanges)._");
+      }
+      if (apercu.length > 0) {
+        lignes.push("\n*Empreinte vocale active (exemples réels) :*");
+        for (const p of apercu) {
+          lignes.push(p.doc ? `• Doc: _« ${p.doc.slice(0, 75)} »_\n  Nyx: « ${p.nyx.slice(0, 120)} »` : `• Nyx: « ${p.nyx.slice(0, 140)} »`);
         }
       }
       return await envoyerTelegram(chatId, lignes.join("\n"));
@@ -776,18 +831,26 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
 
     if (/^[\/!]godot$/i.test(texteMessageClavier.trim())) {
       const nodeQa = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
-      const projets = godotHelpers?.listerProjetsGodotWorkspace ? godotHelpers.listerProjetsGodotWorkspace() : [];
+      const projetsCloud = godotHelpers?.listerProjetsGodotWorkspace ? godotHelpers.listerProjetsGodotWorkspace() : [];
+      const projetsLocaux = typeof listerProjetsGodotLocaux === 'function' ? listerProjetsGodotLocaux() : [];
       const statutNode = nodeQa
-        ? `🟢 \`${nodeQa.nodeId}\` en ligne · Godot : *${nodeQa.meta?.godotAvailable ? (nodeQa.meta.godotVersion || 'détecté') : 'introuvable (GODOT_BIN à définir)'}*`
+        ? `🟢 \`${nodeQa.nodeId}\` en ligne · Godot : *${nodeQa.meta?.godotAvailable ? (nodeQa.meta.godotVersion || 'détecté') : (nodeQa.meta?.installingGodot ? 'installation auto...' : 'introuvable')}*`
         : '⚪ _Aucun PC local connecté avec `godot_qa`._';
-      const lignesP = projets.length > 0
-        ? projets.map(p => {
+      const lignesCloud = projetsCloud.length > 0
+        ? projetsCloud.map(p => {
             const qa = typeof getStatutQaGodot === 'function' ? getStatutQaGodot(p.dossier) : null;
             const badge = qa ? (qa.status === 'passed' ? '✅' : (qa.status === 'failed' ? '⚠️' : 'ℹ️')) : '⬜';
             return `• ${badge} \`${p.dossier}/\` (${p.nbFichiers} fich. · ${Math.round(p.totalOctets / 1024)} Ko${qa ? ` · ${qa.resume}` : ''})`;
           }).join('\n')
-        : '• _Aucun projet Godot dans `/tmp/nyx_workspace`._';
-      return await envoyerTelegram(chatId, `🎮 *ATELIER & QA GODOT 4*\n• Nœud PC : ${statutNode}\n\n*Projets détectés :*\n${lignesP}\n\n_Commandes : \`/godot_scaffold [dossier]\` · \`/godot_qa [dossier] [push]\`_`);
+        : '• _Aucun dans `/tmp/nyx_workspace`._';
+      const lignesLocaux = projetsLocaux.length > 0
+        ? projetsLocaux.map(p => {
+            const qa = typeof getStatutQaGodot === 'function' ? getStatutQaGodot(p.name) : null;
+            const badge = qa ? (qa.status === 'passed' ? '✅' : (qa.status === 'failed' ? '⚠️' : 'ℹ️')) : '⬜';
+            return `• ${badge} 💻 \`${p.name}\` (\`${p.path}\` · ${p.nbFichiers} fich.${p.mainScene ? ` · ${p.mainScene}` : ''}${qa ? ` · ${qa.resume}` : ''})`;
+          }).join('\n')
+        : '• _Aucun projet local remonté par le PC (défaut : `E:\\nyx_clean`)._';
+      return await envoyerTelegram(chatId, `🎮 *ATELIER & QA GODOT 4*\n• Nœud PC : ${statutNode}\n\n*Projets PC locaux (lecture seule) :*\n${lignesLocaux}\n\n*Projets Cloud (\`/tmp/nyx_workspace\`) :*\n${lignesCloud}\n\n_Commandes : \`/godot_qa [nom]\` · \`/godot_scaffold [dossier]\`_`);
     }
 
     if (/^[\/!]godot_scaffold(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
@@ -806,15 +869,17 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       const args = texteMessageClavier.trim().replace(/^[\/!]godot_qa\s*/i, '').trim().split(/\s+/).filter(Boolean);
       const wantsPush = args.some(a => /^push$/i.test(a));
       let dossier = args.find(a => !/^push$/i.test(a)) || '';
-      if (!dossier && godotHelpers?.listerProjetsGodotWorkspace) {
-        const projets = godotHelpers.listerProjetsGodotWorkspace();
-        if (projets.length === 1) dossier = projets[0].dossier;
-        else if (projets.length > 1) {
-          return await envoyerTelegram(chatId, `📁 Plusieurs projets Godot présents. Précise lequel :\n${projets.map(p => `• \`/godot_qa ${p.dossier}\``).join('\n')}`);
+      if (!dossier) {
+        const pCloud = godotHelpers?.listerProjetsGodotWorkspace ? godotHelpers.listerProjetsGodotWorkspace().map(p => p.dossier) : [];
+        const pLocal = typeof listerProjetsGodotLocaux === 'function' ? listerProjetsGodotLocaux().map(p => p.name) : [];
+        const tous = [...new Set([...pLocal, ...pCloud])];
+        if (tous.length === 1) dossier = tous[0];
+        else if (tous.length > 1) {
+          return await envoyerTelegram(chatId, `📁 Plusieurs projets Godot présents. Précise lequel :\n${tous.map(n => `• \`/godot_qa ${n}\``).join('\n')}`);
         }
       }
       if (!dossier) {
-        return await envoyerTelegram(chatId, "⚠️ Aucun projet Godot trouvé. Crée-en un via `/godot_scaffold` ou précise `/godot_qa <dossier>`.");
+        return await envoyerTelegram(chatId, "⚠️ Aucun projet Godot trouvé (ni sur le PC ni dans `/tmp/nyx_workspace`). Crée-en un via `/godot_scaffold` ou précise `/godot_qa <dossier>`.");
       }
       await afficherFrappeTelegram(chatId);
       const rQa = await executerPipelineQaGodot(dossier, {
@@ -823,7 +888,8 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         maxAttempts: 3
       });
       if (rQa?.status === 'queued') {
-        return await envoyerTelegram(chatId, `🔍 *QA Godot lancée sur le PC local* pour \`${rQa.dossier}/\` (job \`${rQa.jobId}\`). Capture du rendu + verdict à réception.`);
+        const cibleTxt = rQa.isLocalProject ? `\`${rQa.localPath}\` (copie temp, original intact)` : `\`${rQa.dossier}/\``;
+        return await envoyerTelegram(chatId, `🔍 *QA Godot lancée sur le PC local* pour ${cibleTxt} (job \`${rQa.jobId}\`). Capture du rendu + verdict à réception.`);
       }
       return;
     }
