@@ -677,7 +677,10 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
 
     if (/^[\/!](?:evol|evolution|neuro|genome)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
       const argEvol = texteMessageClavier.trim().replace(/^[\/!](?:evol|evolution|neuro|genome)\s*/i, '').trim().toLowerCase();
-      if (argEvol === 'step' && nyxGenome && nyxEpisodes) {
+      if (argEvol === 'step') {
+        if (!nyxGenome || !nyxEpisodes) {
+          return await envoyerTelegram(chatId, "⚠️ Moteurs V3 (`nyx_genome.js` / `nyx_episodes.js`) non chargés en mémoire.");
+        }
         const resGen = await nyxGenome.evoluerGeneration(nyxEpisodes.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }));
         return await envoyerTelegram(chatId, `🧬 *Génération MAP-Elites #${resGen.generation} exécutée*\n• Niches : ${resGen.cellulesActives}/${resGen.totalCellules} (+${resGen.ajouts} amélioration(s))\n• Fitness max : ${resGen.meilleureFitness} · Actuelle : ${resGen.fitnessActuelle} · Shadow : ${resGen.modeShadow ? 'oui' : 'non'}`);
       }

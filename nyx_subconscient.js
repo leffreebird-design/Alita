@@ -1052,7 +1052,7 @@ async function initialiserAtelierStorage() {
     const { data: buckets, error } = await supabase.storage.listBuckets();
     if (!error && Array.isArray(buckets)) {
       if (!buckets.some(b => b.name === BUCKET_ATELIER)) {
-        await supabase.storage.createBucket(BUCKET_ATELIER, { public: false }).catch(() => {});
+        try { await supabase.storage.createBucket(BUCKET_ATELIER, { public: false }); } catch (e) {}
       }
       bucketAtelierPret = true;
     }
@@ -2336,14 +2336,16 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
           await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
         }
         if (supabase) {
-          await supabase.from('nyx_flux_brut').insert({
-            date_paris: obtenirHorodatageParis(),
-            canal: 'action_proactive',
-            role: 'Nyx',
-            texte: `[Initiative autonome] : ${msgFinal}`,
-            traite: true,
-            traite_at: new Date().toISOString()
-          }).catch(() => {});
+          try {
+            await supabase.from('nyx_flux_brut').insert({
+              date_paris: obtenirHorodatageParis(),
+              canal: 'action_proactive',
+              role: 'Nyx',
+              texte: `[Initiative autonome] : ${msgFinal}`,
+              traite: true,
+              traite_at: new Date().toISOString()
+            });
+          } catch (e) {}
         }
         console.log(`🚀 [NYX ACTION PROACTIVE] "${parsed.action}" -> envoyé à Doc.`);
       }
@@ -3885,13 +3887,15 @@ Réponds STRICTEMENT avec un JSON valide :
     }
 
     if (supabase) {
-      await supabase.from('nyx_pensees_pretes').insert({
-        date_paris: objIntention.date,
-        impulsion: 'existence',
-        pensee: `Cap du matin : ${intentionTxt}`,
-        contexte_source: `eveil_${cleJour}`,
-        lu: false
-      }).catch(() => {});
+      try {
+        await supabase.from('nyx_pensees_pretes').insert({
+          date_paris: objIntention.date,
+          impulsion: 'existence',
+          pensee: `Cap du matin : ${intentionTxt}`,
+          contexte_source: `eveil_${cleJour}`,
+          lu: false
+        });
+      } catch (e) {}
     }
 
     const motifMatin = decouverteMatin

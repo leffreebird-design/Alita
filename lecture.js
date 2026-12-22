@@ -368,13 +368,15 @@ Réponds STRICTEMENT avec un JSON valide :
     await sauvegarderEtatLecture(etat, chapitres);
 
     if (supabase) {
-      await supabase.from('nyx_pensees_pretes').insert({
-        date_paris: obtenirHorodatageParis(),
-        impulsion: 'lecture',
-        pensee: `Je viens de commencer à lire "${nouvelleLecture.titre}" (${nouvelleLecture.auteur}) : ${nouvelleLecture.pourquoiEnvie}`,
-        contexte_source: nouvelleLecture.titre,
-        lu: false
-      }).catch(() => {});
+      try {
+        await supabase.from('nyx_pensees_pretes').insert({
+          date_paris: obtenirHorodatageParis(),
+          impulsion: 'lecture',
+          pensee: `Je viens de commencer à lire "${nouvelleLecture.titre}" (${nouvelleLecture.auteur}) : ${nouvelleLecture.pourquoiEnvie}`,
+          contexte_source: nouvelleLecture.titre,
+          lu: false
+        });
+      } catch (e) {}
     }
 
     console.log(`📖 [LECTURE DÉMARRÉE] "${nouvelleLecture.titre}" (${nouvelleLecture.auteur}) — ${chapitres.length} chapitre(s) extrait(s).`);
@@ -545,13 +547,15 @@ Réponds STRICTEMENT avec un JSON valide :
     const scoreParler = Number(parsed.envie_parler_score) || 0;
     if (scoreParler >= 58 && parsed.motif_parler) {
       if (supabase) {
-        await supabase.from('nyx_pensees_pretes').insert({
-          date_paris: obtenirHorodatageParis(),
-          impulsion: 'lecture',
-          pensee: `En lisant "${livre.titre}" (ch.${idx + 1}), ça m'a frappée : ${reflexion}`,
-          contexte_source: livre.titre,
-          lu: false
-        }).catch(() => {});
+        try {
+          await supabase.from('nyx_pensees_pretes').insert({
+            date_paris: obtenirHorodatageParis(),
+            impulsion: 'lecture',
+            pensee: `En lisant "${livre.titre}" (ch.${idx + 1}), ça m'a frappée : ${reflexion}`,
+            contexte_source: livre.titre,
+            lu: false
+          });
+        } catch (e) {}
       }
       if (typeof sauvegarderBesoinCommunication === 'function') {
         await sauvegarderBesoinCommunication(

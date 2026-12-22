@@ -2793,8 +2793,10 @@ app.post('/telegram', (req, res) => {
     }
   }).catch((errQueue) => {
     console.error("[TELEGRAM QUEUE ERR]", errQueue?.stack || errQueue?.message || errQueue);
+    const stackLines = String(errQueue?.stack || "").split("\n").slice(1, 3).map(l => l.trim()).join(" | ");
     const detailErr = String(errQueue?.message || "erreur inconnue").slice(0, 220);
-    return envoyerTelegram(chatId, `⚠️ Échec traitement commande : ${detailErr}`).catch(() => {});
+    const locTxt = stackLines ? `\n📍 ${stackLines.slice(0, 240)}` : "";
+    return envoyerTelegram(chatId, `⚠️ Échec traitement commande : ${detailErr}${locTxt}`).catch(() => {});
   });
 });
 

@@ -261,13 +261,15 @@ CONSIGNE (empathie lucide, tolérance et tranchant) :
       }
 
       if (supabase) {
-        await supabase.from('nyx_pensees_pretes').insert({
-          date_paris: horodatage,
-          impulsion: 'perception_monde',
-          pensee: `Capteurs externes : ${echo}`,
-          contexte_source: echantillon[0]?.source || "flux_externe",
-          lu: false
-        }).catch(() => {});
+        try {
+          await supabase.from('nyx_pensees_pretes').insert({
+            date_paris: horodatage,
+            impulsion: 'perception_monde',
+            pensee: `Capteurs externes : ${echo}`,
+            contexte_source: echantillon[0]?.source || "flux_externe",
+            lu: false
+          });
+        } catch (e) {}
       }
 
       if (stockerSouvenirVectoriel) {

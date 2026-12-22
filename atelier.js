@@ -35,7 +35,7 @@ async function initialiserAtelierStorage() {
     if (!error && Array.isArray(buckets)) {
       const existe = buckets.some(b => b.name === BUCKET_ATELIER);
       if (!existe) {
-        await supabase.storage.createBucket(BUCKET_ATELIER, { public: false }).catch(() => {});
+        try { await supabase.storage.createBucket(BUCKET_ATELIER, { public: false }); } catch (e) {}
       }
       bucketAtelierPret = true;
     }

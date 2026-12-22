@@ -948,8 +948,7 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
           .from('nyx_souvenirs')
           .update({ last_accessed_at: new Date().toISOString(), importance: nouvelleImp })
           .eq('id', s.id)
-          .then(() => {})
-          .catch(() => {});
+          .then(() => {}, () => {});
       }
     }
 
@@ -978,9 +977,10 @@ async function archiverDansJournalBrut(role, texte, canal = "telegram") {
         texte: contenu,
         traite: false
       })
-      .then(({ error }) => {
-        if (error) console.warn("[FLUX BRUT INSERT KO]", error.message);
-      });
+      .then(
+        (res) => { if (res && res.error) console.warn("[FLUX BRUT INSERT KO]", res.error.message); },
+        (err) => { console.warn("[FLUX BRUT INSERT NET KO]", err?.message || err); }
+      );
     return;
   }
 
