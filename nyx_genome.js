@@ -151,13 +151,11 @@ function croiserGenomes(a, b) {
 }
 
 function calculerCoordonneesNiche(genome) {
-  // Axe 0 (Audace vs Retenue) : seuil bas + exploration haute + nouveauté haute = audace
   const audaceRaw = (
     (78 - genome.seuil_standard) / 40 * 0.45
     + (genome.exploration_epsilon - 0.05) / 0.4 * 0.30
     + (genome.poids_nouveaute - 0.1) / 0.7 * 0.25
   );
-  // Axe 1 (Profondeur vs Fulgurance) : longueur haute + demi-vie longue + profondeur = profondeur
   const profondeurRaw = (
     (genome.facteur_longueur_repos - 0.7) / 0.65 * 0.40
     + (genome.demi_vie_jours - 15) / 105 * 0.30
@@ -165,6 +163,20 @@ function calculerCoordonneesNiche(genome) {
   );
   const bin = (x) => Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(clamp(x, 0, 0.999) * GRID_SIZE)));
   return { audace: bin(audaceRaw), profondeur: bin(profondeurRaw), cle: `${bin(audaceRaw)}_${bin(profondeurRaw)}` };
+}
+
+function executerEcritureSupabase(builder, etiquette) {
+  if (!builder || typeof builder.then !== 'function') return;
+  builder.then(
+    (res) => {
+      if (res && res.error) {
+        console.warn(`[V3 SUPABASE] ${etiquette}:`, res.error.message || res.error);
+      }
+    },
+    (err) => {
+      console.warn(`[V3 SUPABASE] ${etiquette} réseau:`, err?.message || err);
+    }
+  );
 }
 
 function createGenomeEngine(deps = {}) {
@@ -178,10 +190,9 @@ function createGenomeEngine(deps = {}) {
   let generation = 0;
   let actif = normaliserGenome(GENOME_DEFAUT);
   let lastKnownGood = { generation: 0, fitness: 0, genome: normaliserGenome(GENOME_DEFAUT), sceau: signerGenome(GENOME_DEFAUT) };
-  let archiveMapElites = {}; // { 'i_j': { fitness, generation, genome, sceau, updatedAt } }
+  let archiveMapElites = {};
   let shadowMode = Boolean(modeShadow);
 
-  // Co-évolution : petite population critique adversariale (6 profils)
   let critiques = Array.from({ length: 6 }, () => ({
     poidsFlatterie: clamp(0.4 + Math.random() * 0.4, 0.1, 1),
     poidsRedite: clamp(0.4 + Math.random() * 0.4, 0.1, 1),
@@ -190,14 +201,12 @@ function createGenomeEngine(deps = {}) {
     scoreDetection: 0
   }));
 
-  // Gènes textuels lents (island model pour mutation hebdo sur LLM gratuit)
   let genesPrompts = {
     volition: [{ id: 'v0', texte: '', wins: 0, uses: 0 }],
     introspection: [{ id: 'i0', texte: '', wins: 0, uses: 0 }],
     transposition_onirique: [{ id: 'r0', texte: '', wins: 0, uses: 0 }]
   };
 
-  // Seed cellule initiale
   const initCoord = calculerCoordonneesNiche(actif);
   archiveMapElites[initCoord.cle] = {
     fitness: 0.5,
@@ -218,7 +227,6 @@ function createGenomeEngine(deps = {}) {
       const rImm = ep.scoreImmediat !== null && ep.scoreImmediat !== undefined ? Number(ep.scoreImmediat) : 0.3;
       const signalBase = rDiff !== null ? (0.35 * rImm + 0.65 * rDiff) : rImm;
 
-      // Simulation contrefactuelle légère : mesure la compatibilité seuil/action du génome avec l'épisode
       const v = Array.isArray(ep.vecteurEtat) ? ep.vecteurEtat : null;
       let compat = 1.0;
       if (v && v.length >= 22) {
@@ -231,12 +239,10 @@ function createGenomeEngine(deps = {}) {
         const etaitInitiative = /volition|initiative|echo_partage/.test(ep.action || '');
         if (etaitInitiative) {
           compat = auraitEcrit ? 1.15 : 0.85;
-          // Pénalité critique si tension haute et seuil trop bas
           if (colere >= genome.seuil_tension / 10 && auraitEcrit) compat -= c.poidsBruit * 0.25;
         }
       }
 
-      // Pénalités anti-Goodhart pilotées par le critique co-évolutif
       let penalite = 0;
       if (ep.succes === false) penalite += c.poidsErreur * 0.35;
       if (/redite|boucle|repeat/i.test(ep.signalDiffere || '')) penalite += c.poidsRedite * 0.35;
@@ -248,13 +254,11 @@ function createGenomeEngine(deps = {}) {
     }
 
     const moyenne = totalPoids > 0 ? scoreTotal / totalPoids : 0;
-    // Bonus de diversité intrinsèque (évite de converger vers des seuils extrêmes)
     const equilibreSeuil = 1 - Math.abs(genome.seuil_standard - 58) / 60;
     return Math.round(clamp(0.5 + moyenne * 0.45 + equilibreSeuil * 0.08 * genome.poids_nouveaute, 0, 1) * 10000) / 10000;
   }
 
   function coEvoluerCritiques(episodes = []) {
-    // Récompense les critiques qui discriminent mieux les épisodes à récompense négative vs positive
     for (const c of critiques) {
       let separation = 0;
       for (const ep of episodes) {
@@ -316,7 +320,6 @@ function createGenomeEngine(deps = {}) {
     }
 
     generation += 1;
-    // Promotion prudente uniquement hors mode Shadow et si amélioration non régressive
     const fitActuel = evaluerFitnessMultiObjectif(actif, episodes, meilleurCritique);
     if (!shadowMode && meilleurCell && meilleurCell.fitness > fitActuel + 0.01) {
       lastKnownGood = { generation: generation - 1, fitness: fitActuel, genome: { ...actif }, sceau: signerGenome(actif) };
@@ -340,7 +343,6 @@ function createGenomeEngine(deps = {}) {
     if (cellules.length === 0) return actif;
     const h = etat?.coeur?.hormones || {};
     const fatigue = Number(etat?.coeur?.fatigueOrganique) || 15;
-    // Si fatiguée : privilégie les niches retenues / concises ; si curieuse/dopamine : audace
     const cibleAudace = fatigue >= 60 ? 0 : ((Number(h.dopamine) || 55) >= 72 ? 3 : 2);
     const cibleProf = (Number(etat?.emotions?.curiosite) || 70) >= 78 ? 3 : 1;
 
@@ -365,7 +367,7 @@ function createGenomeEngine(deps = {}) {
   async function persisterAsync() {
     const snap = exporterEtat();
     if (supabase) {
-      supabase.from('nyx_genome_versions').insert({
+      const req = supabase.from('nyx_genome_versions').insert({
         generation,
         kind: 'map_elites',
         fitness: getResume().meilleureFitness,
@@ -373,10 +375,12 @@ function createGenomeEngine(deps = {}) {
         is_shadow: shadowMode,
         payload: snap,
         hmac_seal: signerGenome(actif)
-      }).catch(() => {});
+      });
+      executerEcritureSupabase(req, 'nyx_genome_versions');
     }
     if (firebaseDbUrl && axios) {
-      axios.put(`${firebaseDbUrl}/nyx/genome.json`, snap).catch(() => {});
+      const reqFb = axios.put(`${firebaseDbUrl}/nyx/genome.json`, snap);
+      executerEcritureSupabase(reqFb, 'firebase/genome');
     }
   }
 

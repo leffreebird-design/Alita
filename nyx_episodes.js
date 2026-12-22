@@ -27,6 +27,20 @@ function normaliserCleSituation(str) {
     .slice(0, 80);
 }
 
+function executerEcritureSupabase(builder, etiquette) {
+  if (!builder || typeof builder.then !== 'function') return;
+  builder.then(
+    (res) => {
+      if (res && res.error) {
+        console.warn(`[V3 SUPABASE] ${etiquette}:`, res.error.message || res.error);
+      }
+    },
+    (err) => {
+      console.warn(`[V3 SUPABASE] ${etiquette} réseau:`, err?.message || err);
+    }
+  );
+}
+
 function extraireVecteurEtat22(etat, contexte = {}) {
   const c = etat?.coeur || {};
   const h = c.hormones || {};
@@ -82,8 +96,8 @@ function createEpisodesEngine(deps = {}) {
 
   const episodesRam = [];
   const episodesMap = new Map();
-  const santeModeles = new Map(); // key = `${provider}:${model}`
-  const causalEdges = new Map(); // key = `${situation}=>${action}=>${consequence}`
+  const santeModeles = new Map();
+  const causalEdges = new Map();
   const quotaGemini = { jour: '', parModele: {} };
   let totalSelectionsBandit = 0;
 
@@ -106,23 +120,20 @@ function createEpisodesEngine(deps = {}) {
         key,
         provider: String(provider || 'inconnu').toLowerCase(),
         model: String(model || 'default'),
-        state: 'CLOSED', // CLOSED | OPEN | HALF_OPEN
+        state: 'CLOSED',
         failures: 0,
         successes: 0,
         consecutiveFailures: 0,
         latenceEmaMs: 1200,
         openUntilTs: 0,
         lastError: '',
-        parTache: {}, // { [tache]: { s, f, latEma } }
+        parTache: {},
         updatedAt: Date.now()
       });
     }
     return santeModeles.get(key);
   }
 
-  // --------------------------------------------------------------------------
-  // 1. CIRCUIT BREAKERS PERSISTANTS + BANDIT CONTEXTUEL
-  // --------------------------------------------------------------------------
   function estModeleDisponible(provider, model) {
     const entry = santeModeles.get(cleModele(provider, model));
     if (!entry) return true;
@@ -163,11 +174,9 @@ function createEpisodesEngine(deps = {}) {
       statT.f += 1;
 
       if (statusHttp === 404) {
-        // Modèle retiré / inexistant : isolement 6h
         entry.state = 'OPEN';
         entry.openUntilTs = now + 6 * 60 * 60 * 1000;
       } else if (statusHttp === 429) {
-        // Backoff exponentiel doux plafonné à 30 min
         const dureeSec = Math.min(1800, 60 * Math.pow(2, Math.min(5, entry.consecutiveFailures - 1)));
         entry.state = 'OPEN';
         entry.openUntilTs = now + dureeSec * 1000;
@@ -183,7 +192,7 @@ function createEpisodesEngine(deps = {}) {
 
   function persisterSanteAsync(entry) {
     if (supabase) {
-      supabase.from('nyx_llm_health').upsert({
+      const req = supabase.from('nyx_llm_health').upsert({
         model_key: entry.key,
         provider: entry.provider,
         model: entry.model,
@@ -196,11 +205,12 @@ function createEpisodesEngine(deps = {}) {
         last_error: entry.lastError,
         task_stats: entry.parTache,
         updated_at: new Date(entry.updatedAt).toISOString()
-      }, { onConflict: 'model_key' }).catch(() => {});
+      }, { onConflict: 'model_key' });
+      executerEcritureSupabase(req, 'nyx_llm_health');
     }
     if (firebaseDbUrl && axios) {
       const cleSafe = entry.key.replace(/[^a-zA-Z0-9_-]/g, '_');
-      axios.put(`${firebaseDbUrl}/nyx/llm_health/${cleSafe}.json`, entry).catch(() => {});
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/llm_health/${cleSafe}.json`, entry), 'firebase/llm_health');
     }
   }
 
@@ -208,8 +218,10 @@ function createEpisodesEngine(deps = {}) {
     let charge = 0;
     if (supabase) {
       try {
-        const { data } = await supabase.from('nyx_llm_health').select('*').limit(MAX_HEALTH_MODELS);
-        if (Array.isArray(data)) {
+        const { data, error } = await supabase.from('nyx_llm_health').select('*').limit(MAX_HEALTH_MODELS);
+        if (error) {
+          console.warn('[V3 SUPABASE] sync nyx_llm_health:', error.message);
+        } else if (Array.isArray(data)) {
           for (const row of data) {
             const entry = getOrInitSante(row.provider, row.model);
             if ((new Date(row.updated_at).getTime() || 0) >= entry.updatedAt) {
@@ -227,7 +239,9 @@ function createEpisodesEngine(deps = {}) {
           }
           return charge;
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[V3 SUPABASE] sync nyx_llm_health exception:', e?.message || e);
+      }
     }
     if (firebaseDbUrl && axios) {
       try {
@@ -263,7 +277,7 @@ function createEpisodesEngine(deps = {}) {
       const s = (stat?.s ?? entry?.successes ?? 0);
       const f = (stat?.f ?? entry?.failures ?? 0);
       const n = s + f;
-      const tauxSucces = (s + 2) / (n + 4); // lissage Beta(2,2)
+      const tauxSucces = (s + 2) / (n + 4);
       const bonusExplore = 0.25 * Math.sqrt(lnN / (n + 1));
       const latMs = stat?.latEma ?? entry?.latenceEmaMs ?? 1200;
       const malusLatence = Math.min(0.25, latMs / 20000);
@@ -278,9 +292,6 @@ function createEpisodesEngine(deps = {}) {
     return meilleur;
   }
 
-  // --------------------------------------------------------------------------
-  // 2. JOURNAL D'ÉPISODES (STATE - ACTION - REWARD) & REPLAY 70/30
-  // --------------------------------------------------------------------------
   function pousserRam(ep) {
     episodesRam.push(ep);
     episodesMap.set(ep.id, ep);
@@ -319,7 +330,7 @@ function createEpisodesEngine(deps = {}) {
 
   function persisterEpisodeAsync(ep) {
     if (!supabase) return;
-    supabase.from('nyx_episodes').upsert({
+    const req = supabase.from('nyx_episodes').upsert({
       id: ep.id,
       node_id: ep.nodeId,
       date_paris: ep.dateParis,
@@ -339,7 +350,8 @@ function createEpisodesEngine(deps = {}) {
       result_summary: ep.resultatResume || null,
       metadata: ep.metadata || {},
       created_at: new Date(ep.createdAtTs).toISOString()
-    }, { onConflict: 'id' }).catch(() => {});
+    }, { onConflict: 'id' });
+    executerEcritureSupabase(req, 'nyx_episodes');
   }
 
   function cloturerEpisode(episodeId, { succes = true, latenceMs = 0, coutTokens = 0, scoreImmediat = 0.5, erreur = '', resultatResume = '' } = {}) {
@@ -364,7 +376,6 @@ function createEpisodesEngine(deps = {}) {
   function appliquerRecompenseDifferee(episodeId, { recompense = 0, signal = 'feedback', situationCausal = '', consequenceCausal = '' } = {}) {
     let ep = episodeId ? episodesMap.get(episodeId) : null;
     if (!ep && episodesRam.length > 0) {
-      // Si aucun ID fourni, attribue au dernier épisode non encore noté
       for (let i = episodesRam.length - 1; i >= 0; i--) {
         if (episodesRam[i].recompenseDifferee === null) { ep = episodesRam[i]; break; }
       }
@@ -404,9 +415,6 @@ function createEpisodesEngine(deps = {}) {
     return [...triesParSaillance, ...recents];
   }
 
-  // --------------------------------------------------------------------------
-  // 3. GRAPHE CAUSAL LÉGER (SITUATION -> ACTION -> CONSÉQUENCE)
-  // --------------------------------------------------------------------------
   function enregistrerLienCausal({ situation, action, consequence, valence = 0, confiance = 0.55 } = {}) {
     const sit = normaliserCleSituation(situation);
     const act = normaliserCleSituation(action);
@@ -435,7 +443,7 @@ function createEpisodesEngine(deps = {}) {
     }
 
     if (supabase) {
-      supabase.from('nyx_causal_edges').upsert({
+      const req = supabase.from('nyx_causal_edges').upsert({
         edge_key: edge.key,
         situation: edge.situation,
         action: edge.action,
@@ -444,7 +452,8 @@ function createEpisodesEngine(deps = {}) {
         confidence: edge.confiance,
         occurrences: edge.occurrences,
         updated_at: new Date(edge.updatedAt).toISOString()
-      }, { onConflict: 'edge_key' }).catch(() => {});
+      }, { onConflict: 'edge_key' });
+      executerEcritureSupabase(req, 'nyx_causal_edges');
     }
     return edge;
   }
@@ -464,9 +473,6 @@ function createEpisodesEngine(deps = {}) {
     return scores.sort((a, b) => b.score - a.score).slice(0, limite).map(x => x.edge);
   }
 
-  // --------------------------------------------------------------------------
-  // 4. SUIVI QUOTA GEMINI PARTAGÉ (SECOURS SI ABSENT DE nyx_etat.js)
-  // --------------------------------------------------------------------------
   function resetQuotaSiNouveauJour() {
     const j = cleJourParis();
     if (quotaGemini.jour !== j) {
@@ -486,7 +492,7 @@ function createEpisodesEngine(deps = {}) {
     if (!quotaGemini.parModele[modele]) quotaGemini.parModele[modele] = { count: 0, pauseUntil: 0 };
     quotaGemini.parModele[modele].count += 1;
     if (firebaseDbUrl && axios) {
-      axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini).catch(() => {});
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini), 'firebase/quota_gemini');
     }
   }
 
@@ -495,7 +501,7 @@ function createEpisodesEngine(deps = {}) {
     if (!quotaGemini.parModele[modele]) quotaGemini.parModele[modele] = { count: 0, pauseUntil: 0 };
     quotaGemini.parModele[modele].pauseUntil = Date.now() + dureePauseMs;
     if (firebaseDbUrl && axios) {
-      axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini).catch(() => {});
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini), 'firebase/quota_gemini_err');
     }
   }
 
