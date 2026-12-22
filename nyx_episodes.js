@@ -28,15 +28,17 @@ function normaliserCleSituation(str) {
 }
 
 function executerEcritureSupabase(builder, etiquette) {
-  if (!builder || typeof builder.then !== 'function') return;
-  builder.then(
+  if (!builder || typeof builder.then !== 'function') return Promise.resolve();
+  return builder.then(
     (res) => {
       if (res && res.error) {
         console.warn(`[V3 SUPABASE] ${etiquette}:`, res.error.message || res.error);
       }
+      return res;
     },
     (err) => {
       console.warn(`[V3 SUPABASE] ${etiquette} réseau:`, err?.message || err);
+      return null;
     }
   );
 }
@@ -210,7 +212,7 @@ function createEpisodesEngine(deps = {}) {
     }
     if (firebaseDbUrl && axios) {
       const cleSafe = entry.key.replace(/[^a-zA-Z0-9_-]/g, '_');
-      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/llm_health/${cleSafe}.json`, entry), 'firebase/llm_health');
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/llm_health/${cleSafe}.json`, entry, { timeout: 5000 }), 'firebase/llm_health');
     }
   }
 
@@ -492,7 +494,7 @@ function createEpisodesEngine(deps = {}) {
     if (!quotaGemini.parModele[modele]) quotaGemini.parModele[modele] = { count: 0, pauseUntil: 0 };
     quotaGemini.parModele[modele].count += 1;
     if (firebaseDbUrl && axios) {
-      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini), 'firebase/quota_gemini');
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini, { timeout: 5000 }), 'firebase/quota_gemini');
     }
   }
 
@@ -501,7 +503,7 @@ function createEpisodesEngine(deps = {}) {
     if (!quotaGemini.parModele[modele]) quotaGemini.parModele[modele] = { count: 0, pauseUntil: 0 };
     quotaGemini.parModele[modele].pauseUntil = Date.now() + dureePauseMs;
     if (firebaseDbUrl && axios) {
-      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini), 'firebase/quota_gemini_err');
+      executerEcritureSupabase(axios.put(`${firebaseDbUrl}/nyx/quota_gemini.json`, quotaGemini, { timeout: 5000 }), 'firebase/quota_gemini_err');
     }
   }
 

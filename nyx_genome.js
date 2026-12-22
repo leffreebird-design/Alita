@@ -9,7 +9,6 @@
 const crypto = require('crypto');
 
 const BORNES_GENES = {
-  // Poids de volition par source
   poids_reve_vif: [5, 45],
   poids_reve_secret: [2, 30],
   poids_idee: [4, 35],
@@ -17,7 +16,6 @@ const BORNES_GENES = {
   poids_monde: [4, 35],
   poids_livre_nyx: [2, 30],
   poids_reprise_doc: [6, 40],
-  // Seuils & modulation cardiaque
   seuil_standard: [38, 78],
   seuil_urgent: [68, 96],
   bonus_bpm_haut: [0, 18],
@@ -25,18 +23,15 @@ const BORNES_GENES = {
   bonus_ocytocine: [0, 16],
   malus_fatigue: [-28, -4],
   malus_silence_court: [-32, -6],
-  // Mémoire & oubli exponentiel
   demi_vie_jours: [15, 120],
   boost_rappel: [0.01, 0.12],
   ratio_derive: [0.05, 0.65],
   ratio_antipodal: [0.05, 0.55],
-  // Tension Shield & style expressif
   seuil_tension: [2.5, 6.5],
   facteur_longueur_repos: [0.7, 1.35],
   facteur_longueur_fatigue: [0.45, 0.9],
   temp_base_calme: [0.5, 0.85],
   temp_base_creatif: [0.72, 0.98],
-  // Exploration & critique anti-Goodhart
   exploration_epsilon: [0.05, 0.45],
   poids_nouveaute: [0.1, 0.8],
   poids_profondeur: [0.1, 0.8],
@@ -75,7 +70,7 @@ const GENOME_DEFAUT = {
   seuil_anti_redite: 0.6
 };
 
-const GRID_SIZE = 4; // 4x4 = 16 niches MAP-Elites
+const GRID_SIZE = 4;
 
 function clamp(v, min, max) {
   const n = Number(v);
@@ -166,15 +161,17 @@ function calculerCoordonneesNiche(genome) {
 }
 
 function executerEcritureSupabase(builder, etiquette) {
-  if (!builder || typeof builder.then !== 'function') return;
-  builder.then(
+  if (!builder || typeof builder.then !== 'function') return Promise.resolve();
+  return builder.then(
     (res) => {
       if (res && res.error) {
         console.warn(`[V3 SUPABASE] ${etiquette}:`, res.error.message || res.error);
       }
+      return res;
     },
     (err) => {
       console.warn(`[V3 SUPABASE] ${etiquette} réseau:`, err?.message || err);
+      return null;
     }
   );
 }
@@ -192,6 +189,7 @@ function createGenomeEngine(deps = {}) {
   let lastKnownGood = { generation: 0, fitness: 0, genome: normaliserGenome(GENOME_DEFAUT), sceau: signerGenome(GENOME_DEFAUT) };
   let archiveMapElites = {};
   let shadowMode = Boolean(modeShadow);
+  let evolutionEnCours = null;
 
   let critiques = Array.from({ length: 6 }, () => ({
     poidsFlatterie: clamp(0.4 + Math.random() * 0.4, 0.1, 1),
@@ -287,55 +285,66 @@ function createGenomeEngine(deps = {}) {
   }
 
   async function evoluerGeneration(episodes = [], opts = {}) {
-    const nbCandidats = Math.max(4, Math.min(24, Number(opts.candidats) || 12));
-    const sigma = Math.max(0.02, Math.min(0.25, Number(opts.sigma) || 0.09));
-    const meilleurCritique = coEvoluerCritiques(episodes);
-    const cellules = Object.values(archiveMapElites);
+    if (evolutionEnCours) return evolutionEnCours;
 
-    let ajouts = 0;
-    let meilleurCell = null;
+    evolutionEnCours = (async () => {
+      try {
+        const nbCandidats = Math.max(4, Math.min(24, Number(opts.candidats) || 12));
+        const sigma = Math.max(0.02, Math.min(0.25, Number(opts.sigma) || 0.09));
+        const listeEpisodes = Array.isArray(episodes) ? episodes : [];
+        const meilleurCritique = coEvoluerCritiques(listeEpisodes);
+        const cellules = Object.values(archiveMapElites);
 
-    for (let i = 0; i < nbCandidats; i++) {
-      const parentA = cellules.length > 0 ? cellules[Math.floor(Math.random() * cellules.length)].genome : actif;
-      const parentB = cellules.length > 1 ? cellules[Math.floor(Math.random() * cellules.length)].genome : actif;
-      const base = Math.random() < 0.5 ? parentA : croiserGenomes(parentA, parentB);
-      const candidat = muterGenome(base, sigma);
-      const fitness = evaluerFitnessMultiObjectif(candidat, episodes, meilleurCritique);
-      const coord = calculerCoordonneesNiche(candidat);
+        let ajouts = 0;
+        let meilleurCell = null;
 
-      const existant = archiveMapElites[coord.cle];
-      if (!existant || fitness > existant.fitness) {
-        archiveMapElites[coord.cle] = {
-          fitness,
-          generation: generation + 1,
-          genome: candidat,
-          sceau: signerGenome(candidat),
-          updatedAt: Date.now()
+        for (let i = 0; i < nbCandidats; i++) {
+          const parentA = cellules.length > 0 ? cellules[Math.floor(Math.random() * cellules.length)].genome : actif;
+          const parentB = cellules.length > 1 ? cellules[Math.floor(Math.random() * cellules.length)].genome : actif;
+          const base = Math.random() < 0.5 ? parentA : croiserGenomes(parentA, parentB);
+          const candidat = muterGenome(base, sigma);
+          const fitness = evaluerFitnessMultiObjectif(candidat, listeEpisodes, meilleurCritique);
+          const coord = calculerCoordonneesNiche(candidat);
+
+          const existant = archiveMapElites[coord.cle];
+          if (!existant || fitness > existant.fitness) {
+            archiveMapElites[coord.cle] = {
+              fitness,
+              generation: generation + 1,
+              genome: candidat,
+              sceau: signerGenome(candidat),
+              updatedAt: Date.now()
+            };
+            ajouts += 1;
+          }
+          if (!meilleurCell || fitness > meilleurCell.fitness) {
+            meilleurCell = { fitness, genome: candidat, niche: coord.cle };
+          }
+        }
+
+        generation += 1;
+        const fitActuel = evaluerFitnessMultiObjectif(actif, listeEpisodes, meilleurCritique);
+        if (!shadowMode && meilleurCell && meilleurCell.fitness > fitActuel + 0.01) {
+          lastKnownGood = { generation: generation - 1, fitness: fitActuel, genome: { ...actif }, sceau: signerGenome(actif) };
+          actif = { ...meilleurCell.genome };
+        }
+
+        await persisterAsync();
+        return {
+          generation,
+          ajouts,
+          cellulesActives: Object.keys(archiveMapElites).length,
+          totalCellules: GRID_SIZE * GRID_SIZE,
+          meilleureFitness: meilleurCell ? meilleurCell.fitness : fitActuel,
+          fitnessActuelle: fitActuel,
+          modeShadow: shadowMode
         };
-        ajouts += 1;
+      } finally {
+        evolutionEnCours = null;
       }
-      if (!meilleurCell || fitness > meilleurCell.fitness) {
-        meilleurCell = { fitness, genome: candidat, niche: coord.cle };
-      }
-    }
+    })();
 
-    generation += 1;
-    const fitActuel = evaluerFitnessMultiObjectif(actif, episodes, meilleurCritique);
-    if (!shadowMode && meilleurCell && meilleurCell.fitness > fitActuel + 0.01) {
-      lastKnownGood = { generation: generation - 1, fitness: fitActuel, genome: { ...actif }, sceau: signerGenome(actif) };
-      actif = { ...meilleurCell.genome };
-    }
-
-    await persisterAsync();
-    return {
-      generation,
-      ajouts,
-      cellulesActives: Object.keys(archiveMapElites).length,
-      totalCellules: GRID_SIZE * GRID_SIZE,
-      meilleureFitness: meilleurCell ? meilleurCell.fitness : fitActuel,
-      fitnessActuelle: fitActuel,
-      modeShadow: shadowMode
-    };
+    return evolutionEnCours;
   }
 
   function selectionnerNichePourContexte(etat) {
@@ -366,6 +375,7 @@ function createGenomeEngine(deps = {}) {
 
   async function persisterAsync() {
     const snap = exporterEtat();
+    const taches = [];
     if (supabase) {
       const req = supabase.from('nyx_genome_versions').insert({
         generation,
@@ -376,12 +386,13 @@ function createGenomeEngine(deps = {}) {
         payload: snap,
         hmac_seal: signerGenome(actif)
       });
-      executerEcritureSupabase(req, 'nyx_genome_versions');
+      taches.push(executerEcritureSupabase(req, 'nyx_genome_versions'));
     }
     if (firebaseDbUrl && axios) {
-      const reqFb = axios.put(`${firebaseDbUrl}/nyx/genome.json`, snap);
-      executerEcritureSupabase(reqFb, 'firebase/genome');
+      const reqFb = axios.put(`${firebaseDbUrl}/nyx/genome.json`, snap, { timeout: 5000 });
+      taches.push(executerEcritureSupabase(reqFb, 'firebase/genome'));
     }
+    if (taches.length) await Promise.allSettled(taches);
   }
 
   function exporterEtat() {
