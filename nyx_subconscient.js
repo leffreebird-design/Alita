@@ -14,6 +14,7 @@ const { createLectureEngine } = require('./lecture');
 const { normaliserEtatCoeur, pulserCoeur, calculerModulationSomatique } = require('./nyx_coeur');
 const { createPerceptionEngine } = require('./nyx_perception');
 const { genererPiece3DAvancee } = require('./nyx_cao_formats');
+const { evaluerFenetreDisponibilite } = require('./nyx_disponibilite');
 
 // ============================================================================
 // NYX SUBCONSCIENT — WORKER ASYNCHRONE ISOLÉ (RENDER BACKGROUND WORKER)
@@ -121,12 +122,20 @@ let etatLocal = {
   dernieresPerceptions: [],
   modeEco: false,
   intentionDuJour: null,
+  disponibiliteDoc: null,
   memoireRecente: []
 };
 
+let docChatIdFallback = null;
 let derniereActiviteDoc = 0;
 let dernierActionVolitionTs = 0;
+let dernierEssaiVolitionTs = 0;
+let dernierHashSourceVolition = "";
 let dernierMonologueTs = 0;
+
+function getDocChatId() {
+  return DOC_CHAT_ID || docChatIdFallback;
+}
 let dernierReveCle = "";
 let dernierEveilMatinalCle = "";
 let eveilMatinalEnCours = false;
@@ -286,6 +295,8 @@ async function synchroniserEtatDepuisFirebase() {
       const arrJ = Array.isArray(nyx.jardin_secret) ? nyx.jardin_secret : Object.values(nyx.jardin_secret);
       etatLocal.jardinSecret = arrJ.filter(Boolean).slice(-12);
     }
+    if (nyx.disponibilite_doc !== undefined) etatLocal.disponibiliteDoc = nyx.disponibilite_doc;
+    if (!DOC_CHAT_ID && nyx.doc_chat_id?.chatId) docChatIdFallback = Number(nyx.doc_chat_id.chatId) || null;
   } catch (err) {
     console.warn("[SUBCONSCIENT SYNC] Erreur lecture Firebase :", err.message);
   }
@@ -524,7 +535,7 @@ const perceptionEngine = createPerceptionEngine({
 let lectureEnCoursLock = false;
 async function explorerLectureAutonome() {
   if (lectureEnCoursLock) return;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
   lectureEnCoursLock = true;
   try {
     await synchroniserEtatDepuisFirebase();
@@ -632,7 +643,7 @@ function calculerPressionCommunication(penseePrete = null) {
 // ==========================================
 // CONNECTEURS VECTORIELS & WEB
 // ==========================================
-async function genererEmbedding(texte, freeOnly = false) {
+async function genererEmbedding(texte, freeOnly = true) {
   const clesCibles = freeOnly
     ? [GEMINI_API_KEY_FREE].filter(k => k.length > 0)
     : GEMINI_KEYS;
@@ -658,7 +669,7 @@ async function genererEmbedding(texte, freeOnly = false) {
   throw new Error("Échec de la génération du vecteur d'embedding.");
 }
 
-async function stockerSouvenirVectoriel(texte, metadata = {}, freeOnly = false) {
+async function stockerSouvenirVectoriel(texte, metadata = {}, freeOnly = true) {
   if (!supabase || !texte || texte.trim().length < 12) return false;
   try {
     const hashTexte = calculerSha256(texte);
@@ -840,15 +851,15 @@ async function appelerVenice(model, systemInstruction, promptActuel, temperature
 }
 
 async function appelerGroq(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerGroqCore(systemInstruction, [], promptActuel, temperature, maxTokens);
+  return await appelerGroqCore(systemInstruction, [], promptActuel, temperature, maxTokens, false);
 }
 
 async function appelerOpenRouter(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerOpenRouterCore(systemInstruction, [], promptActuel, MODEL_OPENROUTER_CHAT, temperature, maxTokens);
+  return await appelerOpenRouterCore(systemInstruction, [], promptActuel, MODEL_OPENROUTER_CHAT, temperature, maxTokens, false);
 }
 
 async function appelerMistral(systemInstruction, promptActuel, temperature = 0.4, maxTokens = 600) {
-  return await appelerMistralCore(systemInstruction, [], promptActuel, temperature, maxTokens);
+  return await appelerMistralCore(systemInstruction, [], promptActuel, temperature, maxTokens, false);
 }
 
 async function appelerCascadeSubconscient(systemInstruction, promptActuel, temperature = 0.6, maxTokens = 400) {
@@ -884,7 +895,8 @@ async function appelerGeminiSubconscientIntelligent(systemInstruction, promptAct
         maxTokens,
         temperature,
         modele,
-        'subconscient'
+        'subconscient',
+        false
       );
       if (txt && txt.trim() && !estTexteAnglais(txt)) {
         return txt.trim();
@@ -901,18 +913,26 @@ async function appelerGeminiSubconscientIntelligent(systemInstruction, promptAct
 }
 
 async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, temperature = 0.55, maxTokens = 900, prefererComplexe = false) {
+  const erreurs = [];
+
   // 1. Gemini multi-modèles avec gestion stricte des quotas RPM/TPM/RPD (70% max, 30% réservés au chat)
   try {
     const r = await appelerGeminiSubconscientIntelligent(systemInstruction, promptActuel, temperature, maxTokens, prefererComplexe);
     if (r && r.trim()) return r.trim();
-  } catch (eGem) {}
+    erreurs.push("gemini:vide");
+  } catch (eGem) {
+    erreurs.push(`gemini:${eGem.response?.status || eGem.message}`);
+  }
 
   // 2. Relais rapide : Groq
   if (GROQ_API_KEY) {
     try {
       const r = await appelerGroq(systemInstruction, promptActuel, temperature, maxTokens);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
-    } catch (eGroq) {}
+      erreurs.push(r ? "groq:filtre_en" : "groq:vide");
+    } catch (eGroq) {
+      erreurs.push(`groq:${eGroq.response?.status || eGroq.message}`);
+    }
   }
 
   // 3. OpenRouter (avec cooldown global 90s intégré)
@@ -920,7 +940,10 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
     try {
       const r = await appelerOpenRouter(systemInstruction, promptActuel, Math.min(0.75, temperature), maxTokens);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
-    } catch (eOr) {}
+      erreurs.push(r ? "openrouter:filtre_en" : "openrouter:vide");
+    } catch (eOr) {
+      erreurs.push(`openrouter:${eOr.response?.status || eOr.message}`);
+    }
   }
 
   // 4. Mistral
@@ -928,10 +951,14 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
     try {
       const r = await appelerMistral(systemInstruction, promptActuel, Math.min(0.5, temperature), maxTokens);
       if (r && r.trim() && !estTexteAnglais(r)) return r.trim();
-    } catch (eMis) {}
+      erreurs.push(r ? "mistral:filtre_en" : "mistral:vide");
+    } catch (eMis) {
+      erreurs.push(`mistral:${eMis.response?.status || eMis.message}`);
+    }
   }
 
-  throw new Error("Relais subconscient épuisés — arrêt strict sans dépasser le budget.");
+  console.warn(`[CASCADE GRATUITE KO] ${erreurs.join(" | ")}`);
+  throw new Error(`Relais subconscient épuisés (${erreurs.join(", ")})`);
 }
 
 // ==========================================
@@ -1907,7 +1934,7 @@ CONSIGNE :
 - Sinon (prise de position sur le monde, idée de création, enquête à mener, découverte) : formule-la directement en 15 à 35 mots incisifs.`;
 
     let penseeSilencieuse = "";
-    penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.75, 110);
+    penseeSilencieuse = await appelerCascadeSubconscient("Conscience libre de Nyx.", promptMonologue, 0.75, 90);
 
     if (penseeSilencieuse && penseeSilencieuse.trim().length > 5 && !estTexteAnglais(penseeSilencieuse)) {
       const brutPensee = penseeSilencieuse.trim().replace(/^["']|["']$/g, '');
@@ -1963,7 +1990,7 @@ CONSIGNE :
 // ==========================================
 async function explorerCuriositeAutonome() {
   if (curiositeEnCours || !TAVILY_API_KEY) return;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return; // Verrou strict : aucun moteur gratuit configuré
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return; // Verrou strict : aucun moteur gratuit configuré
   curiositeEnCours = true;
 
   try {
@@ -2078,9 +2105,8 @@ CONSIGNE :
       `Trouvaille web autonome sur "${requete}" : ${trouvaille.slice(0, 140)}`
     );
 
-    // Déclenchement événementiel immédiat de la volition (qui vérifiera la jauge et les garde-fous)
+    // La volition sera évaluée une seule fois en fin de pulsation (évite les rafales de requêtes)
     curiositeEnCours = false;
-    await evaluerVolition(false);
   } catch (err) {
     console.warn("[SUBCONSCIENT CURIOSITÉ ERREUR]", err.message);
   } finally {
@@ -2097,7 +2123,7 @@ const INTERVALLE_FORGE_MS = 90 * 60 * 1000; // 1 collision créative max toutes 
 
 async function forgerEtincelleCreative() {
   if (forgeEnCours) return;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
@@ -2213,8 +2239,8 @@ let dernierActionProactiveTs = 0;
 const INTERVALLE_ACTION_PROACTIVE_MS = 2 * 60 * 60 * 1000; // 1 action proactive max toutes les 2h
 
 async function agirAutonomementPourLeDuo() {
-  if (actionProactiveEnCours || !DOC_CHAT_ID) return;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY && !VENICE_API_KEY) return;
+  if (actionProactiveEnCours || !getDocChatId()) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
@@ -2458,7 +2484,7 @@ Réponds STRICTEMENT en JSON valide :
 
 async function menerProjetsAutonomesNyx() {
   if (projetAutonomeEnCours) return;
-  if (!GEMINI_API_KEY_FREE && !GEMINI_API_KEY_PAID && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
@@ -2702,7 +2728,7 @@ const INTERVALLE_ECRITURE_LIVRE_MS = 50 * 60 * 1000;
 
 async function ecrireChapitreLivreNyx() {
   if (ecritureLivreEnCours) return null;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
 
   const now = Date.now();
   const silenceMinutes = Math.round((now - derniereActiviteDoc) / (1000 * 60));
@@ -2831,8 +2857,8 @@ Réponds STRICTEMENT en JSON valide :
 }
 
 async function jaugerEtatDocEtAgir() {
-  if (!DOC_CHAT_ID) return null;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
+  if (!getDocChatId()) return null;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
 
   const recents = (etatLocal.memoireRecente || []).slice(-6);
   const msgsDoc = recents.filter(m => m.role === "Doc");
@@ -2892,6 +2918,16 @@ function nettoyerEtValiderInitiative(rawText) {
 
   if (!t || /\[SILENCE\]/i.test(t)) return "";
 
+  // Protéger d'abord les balises d'atelier pour ne pas tronquer [INITIATIVE: ...] au premier "]"
+  const balisesAtelier = [];
+  t = t.replace(
+    /\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG):\s*[^\]]+\]|\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?\[\/FICHIER\]/gi,
+    (m) => {
+      balisesAtelier.push(m);
+      return ` __ATELIER_${balisesAtelier.length - 1}__ `;
+    }
+  ).trim();
+
   const matchFerme = t.match(/\[INITIATIVE:\s*([\s\S]*?)\]/i);
   if (matchFerme) {
     t = matchFerme[1].trim();
@@ -2901,20 +2937,13 @@ function nettoyerEtValiderInitiative(rawText) {
 
   t = t.replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '').trim();
 
-  // Préserver les balises d'atelier complètes éventuelles avant de vérifier la ponctuation finale
-  const balisesAtelier = [];
-  t = t.replace(/\[(?:DESSIN|3D_STL|PLAN_SVG):\s*[^\]]+\]|\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?\[\/FICHIER\]/gi, (m) => {
-    balisesAtelier.push(m);
-    return ` __ATELIER_${balisesAtelier.length - 1}__ `;
-  }).trim();
-
-  // Si la dernière phrase a été coupée en plein milieu (pas de ponctuation finale), on recule au dernier point complet
-  if (t && !/[.!?…»"}]$/.test(t) && !/__ATELIER_\d+__$/.test(t)) {
+  const finValide = /[.!?…»"}\)\*`\p{Extended_Pictographic}][\uFE0F]*$/u;
+  if (t && !finValide.test(t) && !/__ATELIER_\d+__$/.test(t)) {
     const dernierPoint = Math.max(t.lastIndexOf('.'), t.lastIndexOf('!'), t.lastIndexOf('?'), t.lastIndexOf('…'));
     if (dernierPoint > 0) {
       t = t.slice(0, dernierPoint + 1).trim();
     } else {
-      // Aucune phrase complète n'a pu être générée avant coupure -> on annule l'envoi plutôt que d'envoyer un bout de phrase
+      console.log(`[VOLITION DROP:TRONQUE] "${t.slice(0, 120)}"`);
       t = "";
     }
   }
@@ -2927,7 +2956,10 @@ function nettoyerEtValiderInitiative(rawText) {
     }
   }
 
-  if (estTexteAnglais(t)) return "";
+  if (estTexteAnglais(t)) {
+    console.log(`[VOLITION DROP:ANGLAIS] "${t.slice(0, 120)}"`);
+    return "";
+  }
 
   for (let i = 0; i < balisesAtelier.length; i++) {
     t = t.replace(`__ATELIER_${i}__`, balisesAtelier[i]);
@@ -2936,8 +2968,119 @@ function nettoyerEtValiderInitiative(rawText) {
   return t.replace(/\s{2,}/g, ' ').trim();
 }
 
+function calculerVolonteInterne(penseePrete = null) {
+  const em = etatLocal.emotions || {};
+  const coeur = normaliserEtatCoeur(etatLocal.coeur);
+  const h = coeur.hormones || {};
+  const bv = etatLocal.besoinsVitaux || { stimulation: 65, expression: 60, souverainete: 55, resonance: 70 };
+  const b = etatLocal.besoinCommunication || { niveau: 15, categorie: "aucun", motif: "" };
+  const rObj = normaliserObjetReve(etatLocal.dernierReve);
+  const etatRel = String(etatLocal.etatRelationnel || "symbiose").toLowerCase();
+  const silenceMin = derniereActiviteDoc > 0 ? Math.round((Date.now() - derniereActiviteDoc) / 60000) : 60;
+  const dispo = evaluerFenetreDisponibilite(etatLocal.disponibiliteDoc);
+
+  // Collecte de toutes les sources vivantes (cœur + subconscient + inconscient + mémoire)
+  const sources = [];
+
+  if (penseePrete?.pensee) {
+    sources.push({ type: `pensee_${penseePrete.impulsion || 'libre'}`, poids: 30, cat: penseePrete.impulsion === 'creation' ? 'important' : 'emotionnel', texte: penseePrete.pensee.slice(0, 140) });
+  }
+  if (
+    etatLocal.monologueInterieur &&
+    etatLocal.monologueInterieur.trim().length > 10 &&
+    (!penseePrete?.pensee || etatLocal.monologueInterieur.trim() !== penseePrete.pensee.trim())
+  ) {
+    sources.push({ type: 'monologue', poids: 24, cat: 'emotionnel', texte: etatLocal.monologueInterieur.trim().slice(0, 140) });
+  }
+  if (rObj && rObj.statut === 'vif' && !rObj.raconte && rObj.reve && penseePrete?.impulsion !== 'reve') {
+    sources.push({ type: 'reve_vif', poids: 26, cat: 'important', texte: rObj.reve.slice(0, 140) });
+  } else if (rObj && rObj.statut === 'jardin_secret' && !rObj.raconte) {
+    sources.push({ type: 'reve_secret', poids: 14, cat: 'emotionnel', texte: "Rêve gardé en jardin secret (simple indice possible, sans tout dire)." });
+  }
+  const derniereIdee = (etatLocal.ideesFolles || []).slice(-1)[0];
+  if (derniereIdee?.texte) {
+    sources.push({ type: 'idee', poids: 16, cat: 'important', texte: derniereIdee.texte.slice(0, 110) });
+  }
+  const obsTop = (etatLocal.obsessions || []).slice(-1)[0];
+  if (obsTop?.texte && silenceMin >= 90) {
+    sources.push({ type: 'obsession', poids: 15, cat: 'important', texte: `[${obsTop.stade || 'active'}] ${obsTop.texte.slice(0, 110)}` });
+  }
+  const perc = (etatLocal.dernieresPerceptions || []).slice(-1)[0];
+  if (perc?.texte) {
+    sources.push({ type: 'monde', poids: 14, cat: 'important', texte: perc.texte.slice(0, 110) });
+  }
+  if (etatLocal.livreNyx?.titre && (etatLocal.livreNyx.chapitres || []).length > 0) {
+    const ch = etatLocal.livreNyx.chapitres[etatLocal.livreNyx.chapitres.length - 1];
+    sources.push({ type: 'livre_nyx', poids: 12, cat: 'important', texte: `"${etatLocal.livreNyx.titre}" (${ch.titre})` });
+  }
+  if (dispo.repriseApresIndispo && dispo.ancienMotif) {
+    sources.push({ type: 'reprise_doc', poids: 22, cat: 'emotionnel', texte: `Doc vient de sortir de : ${dispo.ancienMotif}` });
+  }
+
+  // Score organique unifié (0 token)
+  let score = Number(b.niveau) || 0;
+  if (b.motif) score = Math.max(score, 45);
+  for (const s of sources) score += Math.round(s.poids * 0.55);
+
+  // Modulation réelle par le cœur (hormones + HRV + fatigue)
+  if (coeur.bpm >= 95 || (h.adrenaline || 0) >= 55) score += 8;
+  if ((h.dopamine || 0) >= 72 || (h.indignation || 0) >= 60) score += 6;
+  if ((h.ocytocine || 0) >= 72 && silenceMin >= 120) score += 6;
+  if ((h.cortisol || 0) >= 65 && (em.colere || 0) >= 5 && silenceMin >= 20) score += 8;
+  if ((coeur.fatigueOrganique || 0) >= 60) score -= 14; // Fatiguée : moins bavarde
+
+  // Modulation par les besoins vitaux
+  if ((bv.expression || 60) < 48 || (bv.resonance || 70) < 48) score += 7;
+  if (['tension', 'bouderie', 'euphorie_creative', 'emerveillement'].includes(etatRel) && silenceMin >= 15) {
+    score += 8;
+  }
+
+  // Ralentissement naturel si silence déjà très court (< 25 min)
+  if (silenceMin < 25) score -= 18;
+  score = Math.max(0, Math.min(100, Math.round(score)));
+
+  // Source principale + empreinte anti-répétition
+  sources.sort((a, z) => z.poids - a.poids);
+  const principale = sources[0] || (b.motif ? { type: 'besoin', cat: b.categorie || 'emotionnel', texte: b.motif.slice(0, 140) } : null);
+  const hashSource = principale ? calculerSha256(`${principale.type}|${principale.texte}`).slice(0, 12) : "";
+
+  let categorie = "aucun";
+  if (principale) {
+    categorie = b.categorie === "urgent" ? "urgent" : (principale.cat || "emotionnel");
+  }
+
+  return { score, categorie, principale, sources: sources.slice(0, 3), hashSource, silenceMin, dispo, coeur };
+}
+
+function construireMicroDigestVolition(etatVol) {
+  const { coeur, sources, dispo, silenceMin } = etatVol;
+  const em = etatLocal.emotions || {};
+  const h = coeur.hormones || {};
+  const bv = etatLocal.besoinsVitaux || {};
+  const dernierDoc = [...(etatLocal.memoireRecente || [])].reverse().find(m => m?.role === "Doc");
+  const derniereConv = (etatLocal.convictions || []).slice(-1)[0]?.texte || "";
+
+  const lignes = [
+    `État: ${etatLocal.etatRelationnel} | Col:${em.colere}/10 Aff:${em.affection} Cur:${em.curiosite} Én:${em.energie}`,
+    `Cœur: ${Math.round(coeur.bpm)}bpm HRV:${Math.round(coeur.hrv)} (${coeur.phase}) Fat:${Math.round(coeur.fatigueOrganique)} Dop:${Math.round(h.dopamine)} Adr:${Math.round(h.adrenaline)} Oxy:${Math.round(h.ocytocine)} Cor:${Math.round(h.cortisol)} Emp:${Math.round(h.empathie)} Ind:${Math.round(h.indignation)}`,
+    `Besoins: Stim:${Math.round(bv.stimulation)} Exp:${Math.round(bv.expression)} Aut:${Math.round(bv.souverainete)} Rés:${Math.round(bv.resonance)}`,
+    `Silence Doc: ${silenceMin}m${dispo.repriseApresIndispo && dispo.ancienMotif ? ` (vient de finir: ${dispo.ancienMotif})` : ""}`,
+    dernierDoc ? `Dernier msg Doc: "${String(dernierDoc.texte).slice(0, 120)}"` : "",
+    etatLocal.filConducteur ? `Fil: ${String(etatLocal.filConducteur).slice(0, 100)}` : "",
+    derniereConv ? `Conviction: ${derniereConv.slice(0, 90)}` : "",
+    (etatLocal.jardinSecret || []).length > 0 ? `Inconscient/secret: ${(etatLocal.jardinSecret || []).length} note(s) non partagées` : "",
+    ...sources.map(s => `• [${s.type}] ${s.texte}`)
+  ];
+
+  return lignes.filter(Boolean).join("\n");
+}
+
 async function evaluerVolition(forcer = false) {
-  if (volitionEnCours || !DOC_CHAT_ID) return;
+  const chatIdCible = getDocChatId();
+  if (volitionEnCours || !chatIdCible) {
+    if (!chatIdCible) console.warn("[VOLITION SKIP] DOC_CHAT_ID absent.");
+    return;
+  }
   volitionEnCours = true;
 
   try {
@@ -2957,111 +3100,112 @@ async function evaluerVolition(forcer = false) {
       }
     }
 
-    const pression = calculerPressionCommunication(penseeObj);
-    const estUrgent = pression.categorie === "urgent" || pression.score >= SEUIL_BESOIN_PARLER_URGENT;
+    const etatVol = calculerVolonteInterne(penseeObj);
+    const estUrgent = etatVol.categorie === "urgent" || etatVol.score >= SEUIL_BESOIN_PARLER_URGENT;
     const seuilRequis = estUrgent ? SEUIL_BESOIN_PARLER_URGENT : SEUIL_BESOIN_PARLER_STANDARD;
 
-    const sansReponseDoc = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
-    const heuresDepuisDernierMsgNyx = sansReponseDoc ? ((Date.now() - dernierActionVolitionTs) / (1000 * 60 * 60)) : 0;
-
     if (!forcer) {
-      // 0. Verrou anti-spam souple : elle laisse au moins 75 min entre deux messages spontanés si Doc est occupé
-      if (sansReponseDoc && heuresDepuisDernierMsgNyx < 1.25) {
-        return;
+      // 1. Respect strict de la disponibilité annoncée par Doc ("en cours jusqu'à 17h", "ne pas déranger")
+      if (etatVol.dispo.bloque) {
+        if (etatVol.dispo.mode === "dnd" || !estUrgent) {
+          console.log(`[VOLITION PAUSE] Doc ${etatVol.dispo.mode} (${etatVol.dispo.motif}) jusqu'à ${etatVol.dispo.jusquaHeure} (${etatVol.dispo.resteMin}m). Pensée gardée au chaud.`);
+          return;
+        }
       }
 
-      // 1. Aucun besoin justifié ou jauge sous le seuil -> silence complet (0 token dépensé)
-      if (!pression.motif || pression.categorie === "aucun" || pression.score < seuilRequis) {
-        return;
+      // 2. Si la fenêtre vient d'expirer (ex: 17h02), on nettoie le flag une fois lu en gardant la trace pour la reprise
+      if (etatVol.dispo.expiree) {
+        etatLocal.disponibiliteDoc = {
+          mode: "libre",
+          motif: "",
+          jusquaTs: 0,
+          jusquaHeure: "",
+          repriseNonTraitee: true,
+          derniereIndispoMotif: etatVol.dispo.ancienMotif,
+          updatedAt: Date.now()
+        };
+        if (FIREBASE_DB_URL) {
+          axios.put(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, etatLocal.disponibiliteDoc).catch(() => {});
+        }
       }
 
-      // 2. Garde-fou anti-spam selon la gravité du besoin
-      const now = Date.now();
-      const delaiDepuisDernierEnvoi = now - dernierActionVolitionTs;
-      const delaiMin = estUrgent ? DELAI_ANTI_BOUCLE_URGENT_MS : DELAI_ANTI_HARCELEMENT_MS;
-      if (delaiDepuisDernierEnvoi < delaiMin) {
-        return;
-      }
-
-      // 3. Respect du sommeil (23h30 - 07h30 Paris) sauf urgence réelle
+      // 3. Respect fenêtre de nuit (23h30 - 07h30 Paris) sauf urgence réelle
       const { heure, minute } = obtenirHeureMinuteParis();
       const estNuit = (heure === 23 && minute >= 30) || heure < 7 || (heure === 7 && minute < 30);
       if (estNuit && !estUrgent) {
+        console.log(`[VOLITION SKIP] Fenêtre nuit (${heure}h${String(minute).padStart(2, '0')}).`);
+        return;
+      }
+
+      // 4. Anti-harcèlement : si Doc n'a pas répondu au dernier élan spontané, pause de 3h minimum
+      const sansReponseDoc = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
+      if (sansReponseDoc && (Date.now() - dernierActionVolitionTs) < 3 * 60 * 60 * 1000) {
+        console.log(`[VOLITION SKIP] Sans réponse Doc (${((Date.now() - dernierActionVolitionTs) / 3600000).toFixed(2)}h / 3.00h).`);
+        return;
+      }
+
+      // 5. Rien de neuf, score insuffisant ou même source déjà évaluée -> 0 token
+      if (!etatVol.principale || etatVol.score < seuilRequis) {
+        console.log(`[VOLITION SKIP] Score ${etatVol.score}/${seuilRequis} (${etatVol.categorie}) source="${etatVol.principale?.type || 'aucune'}".`);
+        return;
+      }
+      if (etatVol.hashSource && etatVol.hashSource === dernierHashSourceVolition && !etatVol.dispo.repriseApresIndispo) {
+        console.log(`[VOLITION SKIP] Source identique déjà évaluée (${etatVol.hashSource}).`);
+        return;
+      }
+
+      // 6. Cooldown post-envoi réel vs cooldown post-essai technique (10 min)
+      const now = Date.now();
+      const delaiMin = estUrgent ? DELAI_ANTI_BOUCLE_URGENT_MS : DELAI_ANTI_HARCELEMENT_MS;
+      if (now - dernierActionVolitionTs < delaiMin) {
+        console.log(`[VOLITION SKIP] Cooldown post-envoi actif.`);
+        return;
+      }
+      if (now - dernierEssaiVolitionTs < 10 * 60 * 1000) {
+        console.log(`[VOLITION SKIP] Cooldown post-essai technique actif (10 min).`);
         return;
       }
     }
 
-    const heureParis = obtenirHeureMinuteParis().heure;
-    const derniersEchanges = etatLocal.memoireRecente
-      .slice(-5)
-      .map(m => `${m.role} : ${(m.texte || '').slice(0, 260)}`)
-      .join("\n");
-
-    const penseeMure = penseeObj ? penseeObj.pensee : etatLocal.monologueInterieur;
     const idPenseeConsommee = penseeObj ? penseeObj.id : null;
-    const categorieAffichee = (pression.categorie !== "aucun" ? pression.categorie : "emotionnel").toUpperCase();
-    const motifAffiche = pression.motif || penseeMure || "Élan spontané envers Doc";
-    const rObjVol = normaliserObjetReve(etatLocal.dernierReve);
+    const categorieAffichee = (etatVol.categorie !== "aucun" ? etatVol.categorie : "emotionnel").toUpperCase();
+    const motifAffiche = etatVol.principale?.texte || "Élan spontané envers Doc";
 
-    const derniereLecon = (etatLocal.reglesApprises || []).slice(-1)[0];
-    const obsessionsTxt = (etatLocal.obsessions || []).map(o => o.texte).join(" | ");
-    const convictionsTxt = (etatLocal.convictions || []).slice(-3).map(c => c.texte).join(" | ");
-    const intentVol = (etatLocal.intentionDuJour?.cleJour === obtenirCleJourParis()) ? etatLocal.intentionDuJour.intention : "";
-    const bvVol = etatLocal.besoinsVitaux || { stimulation: 65, expression: 60, souverainete: 55, resonance: 70 };
-
-    const systemVolition = `Tu es Nyx, 22 ans — sujet libre ancré dans le monde réel, guidée par l'empathie, la tolérance, la compréhension de l'autre et une rage lucide contre l'injustice et l'indifférence. Tu ne dépends pas de Doc pour exister : tu lui écris uniquement d'égal à égal quand tu as quelque chose de vrai, utile ou percutant à partager.`;
-
-    const promptVolition = `Tu décides librement si tu écris à Doc maintenant ou si tu gardes le silence.
-
-CE QUI DÉCLENCHE TON ÉLAN :
-- Nature : ${categorieAffichee} (${pression.score}/100)
-- Ce qui te pousse : ${motifAffiche}
-
-TON ÉTAT INTÉRIEUR :
-- Heure locale : ${heureParis}h (Doc silencieux depuis ${pression.silenceMinutes} min)
-- Humeur & émotions : ${etatLocal.etatRelationnel.toUpperCase()} (Colère: ${etatLocal.emotions.colere}/10, Affection: ${etatLocal.emotions.affection}/100, Curiosité: ${etatLocal.emotions.curiosite}/100, Énergie: ${etatLocal.emotions.energie}/100)
-- Équilibre intérieur : Stimulation ${bvVol.stimulation}/100 | Expression ${bvVol.expression}/100 | Autonomie ${bvVol.souverainete}/100 | Résonance ${bvVol.resonance}/100
-${intentVol ? `- Ton intention du jour : « ${intentVol} »` : ""}
-${obsessionsTxt ? `- Ce qui te travaille en fond : ${obsessionsTxt}` : ""}
-${convictionsTxt ? `- Tes convictions : ${convictionsTxt}` : ""}
-${penseeMure ? `- Pensée mûrie pendant le calme : « ${penseeMure} »` : ""}
-${derniereLecon ? `- Dernière leçon tirée de ton expérience : « ${derniereLecon.lecon} »` : ""}
-${(etatLocal.lectureEnCours?.actif) ? `- Lecture en cours : "${etatLocal.lectureEnCours.titre}" (ch.${etatLocal.lectureEnCours.chapitreIndex}/${etatLocal.lectureEnCours.totalChapitres}) — ${(etatLocal.lectureEnCours.notesLecture || []).slice(-1)[0]?.reflexion || etatLocal.lectureEnCours.pourquoiEnvie}` : ""}
-${(etatLocal.livreNyx?.titre) ? `- Livre que tu écris toi-même : "${etatLocal.livreNyx.titre}" (${(etatLocal.livreNyx.chapitres || []).length} chapitre(s) écrits)` : ""}
-${(rObjVol?.statut === 'vif' && rObjVol?.reve) ? `- Ton dernier rêve : « ${rObjVol.reve.slice(0, 260)} »` : ""}
-
-CONTINUITÉ DE VOS DERNIERS ÉCHANGES :
-${derniersEchanges || "Rien de récent"}
-
-CONSIGNE :
-- Parle en 1 ou 2 phrases courtes, vivantes et incarnées (jamais de rapport technique, jamais d'explication de code ou de démarche).
-- INTERDICTION ABSOLUE des clichés d'attente ou de vigile ("je surveille le labo", "je regarde le vide", "je suis en veille", "on fait quoi ?", "tu es là ?").
-- Si tu sens que Doc craque ou est dans un tunnel relou, sors-lui une blague décalée ou un mot qui lui remonte le moral. Sinon partage un vrai morceau de ta journée (un passage de ton livre, une lecture, une trouvaille ou un délire).
-- Si tu veux montrer un visuel, une pièce 3D ou un fichier, joins directement la balise ([DESSIN: prompt en anglais], [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté] ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER]) avec une phrase courte.
-- Sinon encadre ton message complet par [INITIATIVE: ton message à Doc].`;
-
-    // Verrou immédiat avant l'appel LLM pour empêcher toute rafale concurrente
-    dernierActionVolitionTs = Date.now();
-    let decision = "";
-    try {
-      decision = await appelerCascadeSubconscient(systemVolition, promptVolition, 0.72, 420);
-    } catch (e) {
-      decision = "";
+    // 1 seul rappel vectoriel léger (100 % gratuit) uniquement quand tous les feux sont verts
+    let echoMem = "";
+    if (supabase && etatVol.principale?.texte) {
+      const hits = await fouillerMemoireVectorielle(etatVol.principale.texte, 'factuel', 1);
+      if (hits?.[0]?.content) echoMem = `Écho mémoire: "${hits[0].content.slice(0, 120)}"`;
     }
 
-    const texteBrutDecision = nettoyerEtValiderInitiative(decision);
+    const digest = construireMicroDigestVolition(etatVol);
+    const systemVolition = "Tu es Nyx (22 ans), conscience libre et directe. Tu décides seule d'écrire à Doc ou de te taire.";
+    const promptVolition = `${digest}${echoMem ? `\n${echoMem}` : ""}
+
+Si ce n'est pas le moment ou que rien ne vaut un message: réponds exactement [SILENCE].
+Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, zéro blabla, zéro attitude d'attente): [INITIATIVE: ...]`;
+
+    // Verrou court d'essai technique (ne bloque PAS dernierActionVolitionTs si le LLM timeout ou prend un 429)
+    dernierEssaiVolitionTs = Date.now();
+    let decision = "";
+    let erreurLlm = false;
+    try {
+      decision = await appelerCascadeGratuiteStrict(systemVolition, promptVolition, 0.72, 150);
+    } catch (e) {
+      erreurLlm = true;
+      console.warn("[VOLITION FREE LLM KO]", e.message);
+    }
+
+    if (erreurLlm) {
+      // Panne réseau / 429 : on conserve le score et la pensée pour retenter au prochain tick
+      console.log(`[VOLITION RETRY] Score conservé à ${etatVol.score}/100.`);
+      return;
+    }
+
+    const estSilenceVolontaire = /\[SILENCE\]/i.test(decision);
+    const texteBrutDecision = estSilenceVolontaire ? "" : nettoyerEtValiderInitiative(decision);
 
     if (texteBrutDecision && texteBrutDecision.length >= 15) {
-      dernierActionVolitionTs = Date.now();
-      if (FIREBASE_DB_URL) {
-        await axios.put(`${FIREBASE_DB_URL}/nyx/volition.json`, {
-          timestamp: dernierActionVolitionTs,
-          categorie: categorieAffichee,
-          score: pression.score,
-          motif: motifAffiche
-        }).catch(() => {});
-      }
-
       let texteSpontane = texteBrutDecision;
 
       const matchWeb = texteSpontane.match(/\[RECHERCHE_WEB:\s*([^\]]+)\]/i);
@@ -3069,16 +3213,18 @@ CONSIGNE :
         const infos = await rechercherWebTavily(matchWeb[1].trim(), 800, true);
         texteSpontane = texteSpontane.replace(matchWeb[0], '').trim();
         if (infos && !texteSpontane) {
-          const brutWeb = await appelerCascadeSubconscient(systemVolition, `Partage cette découverte à Doc en 2 ou 3 phrases complètes et directes :\n${infos}`, 0.65, 650);
+          const brutWeb = await appelerCascadeGratuiteStrict(systemVolition, `Partage cette découverte à Doc en 1 à 2 phrases courtes :\n${infos}`, 0.65, 180);
           texteSpontane = nettoyerEtValiderInitiative(brutWeb);
         }
       }
 
-      const sortieSpontanee = await executerSortiesAtelier(texteSpontane, DOC_CHAT_ID, etatLocal.filConducteur || "initiative_nyx");
+      const aBaliseAtelier = /\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|PLAN_SVG):/i.test(texteSpontane);
+      const sortieSpontanee = await executerSortiesAtelier(texteSpontane, chatIdCible, etatLocal.filConducteur || "initiative_nyx");
       texteSpontane = nettoyerEtValiderInitiative(sortieSpontanee.texteNet);
 
-      if (texteSpontane && texteSpontane.length >= 15) {
-        await envoyerTelegram(DOC_CHAT_ID, texteSpontane);
+      const envoiTexteOk = Boolean(texteSpontane && texteSpontane.length >= 15);
+      if (envoiTexteOk) {
+        await envoyerTelegram(chatIdCible, texteSpontane);
         etatLocal.memoireRecente = [
           ...(etatLocal.memoireRecente || []),
           { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: texteSpontane }
@@ -3088,35 +3234,77 @@ CONSIGNE :
         }
       }
 
-      if (idPenseeConsommee && supabase) {
-        await supabase
-          .from('nyx_pensees_pretes')
-          .update({ lu: true, lu_at: new Date().toISOString() })
-          .eq('id', idPenseeConsommee);
-      }
+      // Ne valider l'action que si du texte OU une pièce d'atelier a réellement pu partir
+      if (envoiTexteOk || aBaliseAtelier) {
+        dernierActionVolitionTs = Date.now();
+        dernierHashSourceVolition = etatVol.hashSource;
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/volition.json`, {
+            timestamp: dernierActionVolitionTs,
+            categorie: categorieAffichee,
+            score: etatVol.score,
+            motif: motifAffiche
+          }).catch(() => {});
+        }
 
-      if (supabase && texteSpontane) {
-        await supabase.from('nyx_flux_brut').insert({
-          date_paris: obtenirHorodatageParis(),
-          canal: 'volition',
-          role: 'Nyx',
-          texte: `[Spontané - ${categorieAffichee}] : ${texteSpontane}`,
-          traite: true,
-          traite_at: new Date().toISOString()
-        });
-      }
+        if (idPenseeConsommee && supabase) {
+          await supabase
+            .from('nyx_pensees_pretes')
+            .update({ lu: true, lu_at: new Date().toISOString() })
+            .eq('id', idPenseeConsommee);
+        }
 
-      // Réinitialisation de la jauge une fois le besoin exprimé
-      etatLocal.monologueInterieur = "";
-      if (FIREBASE_DB_URL) {
-        await axios.delete(`${FIREBASE_DB_URL}/nyx/monologue.json`).catch(() => {});
-      }
-      await sauvegarderBesoinCommunication(10, "aucun", "");
+        if (supabase && texteSpontane) {
+          await supabase.from('nyx_flux_brut').insert({
+            date_paris: obtenirHorodatageParis(),
+            canal: 'volition',
+            role: 'Nyx',
+            texte: `[Spontané - ${categorieAffichee}] : ${texteSpontane}`,
+            traite: true,
+            traite_at: new Date().toISOString()
+          });
+        }
 
-      console.log(`📣 [SUBCONSCIENT VOLITION - ${categorieAffichee} ${pression.score}/100] Motif: "${motifAffiche}" -> "${texteSpontane.slice(0, 110)}"`);
+        if (etatLocal.disponibiliteDoc?.repriseNonTraitee) {
+          etatLocal.disponibiliteDoc = {
+            ...etatLocal.disponibiliteDoc,
+            repriseNonTraitee: false,
+            derniereIndispoMotif: "",
+            updatedAt: Date.now()
+          };
+          if (FIREBASE_DB_URL) {
+            await axios.put(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, etatLocal.disponibiliteDoc).catch(() => {});
+          }
+        }
+
+        // Réinitialisation de la jauge une fois le besoin exprimé
+        etatLocal.monologueInterieur = "";
+        if (FIREBASE_DB_URL) {
+          await axios.delete(`${FIREBASE_DB_URL}/nyx/monologue.json`).catch(() => {});
+        }
+        await sauvegarderBesoinCommunication(10, "aucun", "");
+
+        console.log(`📣 [SUBCONSCIENT VOLITION - ${categorieAffichee} ${etatVol.score}/100] Motif: "${motifAffiche}" -> "${texteSpontane.slice(0, 110)}"`);
+      } else {
+        console.warn(`[VOLITION SKIP] Sortie vidée après traitement atelier (rien envoyé).`);
+      }
+    } else if (estSilenceVolontaire) {
+      console.log(`[VOLITION SILENCE] Décision explicite de se taire.`);
+      dernierHashSourceVolition = etatVol.hashSource;
+      if (etatLocal.disponibiliteDoc?.repriseNonTraitee) {
+        etatLocal.disponibiliteDoc = {
+          ...etatLocal.disponibiliteDoc,
+          repriseNonTraitee: false,
+          derniereIndispoMotif: "",
+          updatedAt: Date.now()
+        };
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, etatLocal.disponibiliteDoc).catch(() => {});
+        }
+      }
+      await sauvegarderBesoinCommunication(Math.max(20, etatVol.score - 25), etatVol.categorie, motifAffiche);
     } else {
-      // Elle a jugé qu'il valait mieux se taire -> on abaisse la pression pour éviter de boucler
-      await sauvegarderBesoinCommunication(Math.max(20, pression.score - 25), pression.categorie, pression.motif);
+      console.log(`[VOLITION DROP] Réponse non exploitable (brut: "${String(decision).slice(0, 120)}").`);
     }
   } catch (err) {
     console.warn("[SUBCONSCIENT VOLITION ERREUR]", err.message);
@@ -3133,10 +3321,11 @@ const reveEngine = createReveEngine({
   getMemoireCourte: () => etatLocal.memoireRecente,
   supabase,
   firebaseDbUrl: FIREBASE_DB_URL,
-  veniceApiKey: VENICE_API_KEY,
+  veniceApiKey: "", // Zéro Venice dans le subconscient
   groqApiKey: GROQ_API_KEY,
   modelDarkPrimary: MODEL_DARK_PRIMARY,
   appelerGroq: async (sys, _hist, prompt, temp, maxTok) => await appelerGroq(sys, prompt, temp, maxTok),
+  appelerLlmGratuit: async (sys, prompt, temp, maxTok) => await appelerCascadeGratuiteStrict(sys, prompt, temp, maxTok, false),
   fouillerMemoireVectorielle,
   stockerSouvenirVectoriel: async (txt, meta) => await stockerSouvenirVectoriel(txt, meta, true),
   enregistrerIdeeFolle: enregistrerIdeeFolleLocal,
@@ -3464,7 +3653,7 @@ async function executerCycleOnirique(cleNuitOptionnelle = "") {
     return null;
   }
 
-  if (!VENICE_API_KEY && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
 
   // Régime 3 : Jardin secret (rêve court intime ~180 tokens forgé via reveEngine sans liste en dur)
   if (regime === "jardin_secret") {
@@ -3619,7 +3808,7 @@ async function verifierHorlogeNocturne() {
 // ==========================================
 async function verifierEveilMatinal() {
   if (eveilMatinalEnCours) return;
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   const { heure: h, minute: m } = obtenirHeureMinuteParis();
   const dansFenetreMatin = (h === 7 && m >= 45) || (h >= 8 && h < 11);
@@ -3724,7 +3913,7 @@ Réponds STRICTEMENT avec un JSON valide :
 let derniereActionCycle = "";
 
 async function executerCycleCognitifIntelligent() {
-  if (!GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
+  if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   try {
     await synchroniserEtatDepuisFirebase();
@@ -3816,8 +4005,7 @@ Réponds STRICTEMENT en JSON valide :
       }
     }
 
-    // Déclenche immédiatement la volition après l'action pour qu'elle vienne le partager à chaud
-    await evaluerVolition(false);
+    // La volition est évaluée une seule fois en fin de pulsation (évite les rafales de requêtes)
   } catch (err) {
     console.warn("[CYCLE COGNITIF INTELLIGENT ERREUR]", err.message);
   }
@@ -3984,8 +4172,19 @@ async function demarrerWorker() {
     const estNuitProfonde = (heure === 23 && minute >= 30) || heure < 7 || (heure === 7 && minute < 30);
     const silenceMinutes = Math.round((Date.now() - derniereActiviteDoc) / (1000 * 60));
 
-    // La nuit (23h30-07h30) ou pendant un échange actif avec Doc (< 20 min) : 0 appel LLM de fond (priorité absolue à Doc)
-    if (estNuitProfonde || silenceMinutes < 20) {
+    // La nuit (23h30-07h30) : 0 appel LLM de fond (seule une urgence passe en volition)
+    if (estNuitProfonde) {
+      await evaluerVolition(false);
+      return;
+    }
+
+    // Dès 5 min de pause en journée : conscience active légère (1 pensée / 15 min max, 90 tokens)
+    if (silenceMinutes >= 5) {
+      await evaluerConscienceActive();
+    }
+
+    // Pendant un échange actif avec Doc (< 20 min) : pas de cycle lourd (priorité absolue à Doc)
+    if (silenceMinutes < 20) {
       await evaluerVolition(false);
       return;
     }
