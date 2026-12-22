@@ -1,0 +1,230 @@
+// ============================================================================
+// NYX MESH — FÉDÉRATION ASYMÉTRIQUE CLOUD / LOCAL (CRDT + DÉLÉGATION DE JOBS)
+// ============================================================================
+// - Tronc Cloud (Render) : survie 24/7, Telegram/PWA, arbitrage des deltas
+// - Nœuds Locaux (PC 3 Go VRAM / Godot 4 / Docker) : gros calculs MAP-Elites,
+//   LoRA/micro-modèle local, tests sandbox isolés
+// - Synchronisation par deltas horodatés (LWW-Element-Map + horloge logique)
+// ============================================================================
+const crypto = require('crypto');
+
+function createMeshEngine(deps = {}) {
+  const {
+    axios = null,
+    firebaseDbUrl = '',
+    obtenirHorodatageParis = () => new Date().toISOString(),
+    nodeId = process.env.NYX_NODE_ID || 'render-cortex'
+  } = deps;
+
+  let lamportClock = 0;
+  const nodes = new Map();       // nodeId -> { nodeId, role, capabilities, vramGo, lastSeenTs, lastSeenParis, status }
+  const crdtState = new Map();   // key -> { value, ts, clock, nodeId }
+  const jobQueue = new Map();    // jobId -> { id, type, payload, status, assignedTo, createdAt, updatedAt, result, error }
+
+  function tick(remoteClock = 0) {
+    lamportClock = Math.max(lamportClock, Number(remoteClock) || 0) + 1;
+    return lamportClock;
+  }
+
+  function registerNode(info = {}) {
+    const id = String(info.nodeId || '').trim().slice(0, 64);
+    if (!id) throw new Error('nodeId requis');
+    const now = Date.now();
+    const entry = {
+      nodeId: id,
+      role: String(info.role || 'local_worker').slice(0, 40),
+      capabilities: Array.isArray(info.capabilities) ? info.capabilities.slice(0, 16) : ['map_elites', 'sandbox'],
+      vramGo: Number(info.vramGo) || 0,
+      lastSeenTs: now,
+      lastSeenParis: obtenirHorodatageParis(),
+      status: 'online'
+    };
+    nodes.set(id, entry);
+    if (firebaseDbUrl && axios) {
+      axios.put(`${firebaseDbUrl}/nyx/mesh_nodes/${encodeURIComponent(id)}.json`, entry, { timeout: 4000 }).catch(() => {});
+    }
+    return entry;
+  }
+
+  function listerNoeuds() {
+    const now = Date.now();
+    const out = [];
+    for (const [id, n] of nodes.entries()) {
+      const actif = (now - (n.lastSeenTs || 0)) < 120 * 1000;
+      out.push({ ...n, status: actif ? 'online' : 'offline', ageSec: Math.round((now - (n.lastSeenTs || 0)) / 1000) });
+    }
+    return out;
+  }
+
+  function appliquerDeltaCRDT(key, value, remoteMeta = {}) {
+    const k = String(key || '').trim().slice(0, 120);
+    if (!k) return { applied: false };
+    const rClock = Number(remoteMeta.clock) || tick();
+    const rTs = Number(remoteMeta.ts) || Date.now();
+    const rNode = String(remoteMeta.nodeId || nodeId);
+    tick(rClock);
+
+    const cur = crdtState.get(k);
+    const wins = !cur
+      || rClock > cur.clock
+      || (rClock === cur.clock && rTs > cur.ts)
+      || (rClock === cur.clock && rTs === cur.ts && rNode > cur.nodeId);
+
+    if (wins) {
+      const next = { value, ts: rTs, clock: rClock, nodeId: rNode };
+      crdtState.set(k, next);
+      return { applied: true, entry: next };
+    }
+    return { applied: false, entry: cur };
+  }
+
+  function synchroniserDeltas(remoteDeltas = [], remoteClock = 0, fromNode = 'local') {
+    tick(remoteClock);
+    if (fromNode && nodes.has(fromNode)) {
+      const n = nodes.get(fromNode);
+      n.lastSeenTs = Date.now();
+      n.lastSeenParis = obtenirHorodatageParis();
+    }
+    let appliedCount = 0;
+    for (const d of (Array.isArray(remoteDeltas) ? remoteDeltas : [])) {
+      if (!d || !d.key) continue;
+      const res = appliquerDeltaCRDT(d.key, d.value, { clock: d.clock, ts: d.ts, nodeId: d.nodeId || fromNode });
+      if (res.applied) appliedCount++;
+    }
+    const snapshot = [];
+    for (const [k, v] of crdtState.entries()) {
+      snapshot.push({ key: k, ...v });
+    }
+    return {
+      nodeId,
+      clock: lamportClock,
+      appliedCount,
+      state: snapshot.slice(-100)
+    };
+  }
+
+  function creerJob(type, payload = {}) {
+    const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const job = {
+      id,
+      type: String(type || 'map_elites_batch').slice(0, 48),
+      payload,
+      status: 'pending',
+      assignedTo: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      result: null,
+      error: null
+    };
+    jobQueue.set(id, job);
+    // Garde max 40 jobs en RAM
+    if (jobQueue.size > 40) {
+      const firstKey = jobQueue.keys().next().value;
+      jobQueue.delete(firstKey);
+    }
+    return job;
+  }
+
+  function reclamerJob(workerNodeId, capabilities = []) {
+    const caps = new Set(Array.isArray(capabilities) ? capabilities : []);
+    for (const job of jobQueue.values()) {
+      if (job.status === 'pending' && (caps.size === 0 || caps.has(job.type) || caps.has('*'))) {
+        job.status = 'running';
+        job.assignedTo = workerNodeId;
+        job.updatedAt = Date.now();
+        return job;
+      }
+    }
+    return null;
+  }
+
+  function terminerJob(jobId, { ok = true, result = null, error = null } = {}) {
+    const job = jobQueue.get(jobId);
+    if (!job) return null;
+    job.status = ok ? 'done' : 'failed';
+    job.result = result;
+    job.error = error ? String(error).slice(0, 400) : null;
+    job.updatedAt = Date.now();
+    return job;
+  }
+
+  function getResume() {
+    const allNodes = listerNoeuds();
+    const online = allNodes.filter(n => n.status === 'online').length;
+    let pending = 0, running = 0, done = 0;
+    for (const j of jobQueue.values()) {
+      if (j.status === 'pending') pending++;
+      else if (j.status === 'running') running++;
+      else if (j.status === 'done') done++;
+    }
+    return {
+      nodeId,
+      clock: lamportClock,
+      nodesTotal: allNodes.length,
+      nodesOnline: online,
+      crdtKeys: crdtState.size,
+      jobs: { pending, running, done },
+      nodes: allNodes
+    };
+  }
+
+  function monterRoutesMesh(app, { assainirParametre, comparerTokenSecurise, CRON_SECRET }) {
+    const checkAuth = (req, res) => {
+      const tok = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+      if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tok, CRON_SECRET)) {
+        res.status(401).json({ erreur: 'Accès Mesh refusé.' });
+        return false;
+      }
+      return true;
+    };
+
+    app.get('/api/mesh/status', (req, res) => {
+      if (!checkAuth(req, res)) return;
+      return res.json(getResume());
+    });
+
+    app.post('/api/mesh/register', (req, res) => {
+      if (!checkAuth(req, res)) return;
+      try {
+        const entry = registerNode(req.body || {});
+        return res.json({ ok: true, node: entry, clock: lamportClock });
+      } catch (e) {
+        return res.status(400).json({ erreur: e.message });
+      }
+    });
+
+    app.post('/api/mesh/sync', (req, res) => {
+      if (!checkAuth(req, res)) return;
+      const { deltas, clock, nodeId: fromNode } = req.body || {};
+      return res.json(synchroniserDeltas(deltas, clock, fromNode));
+    });
+
+    app.post('/api/mesh/jobs/claim', (req, res) => {
+      if (!checkAuth(req, res)) return;
+      const { nodeId: workerId, capabilities } = req.body || {};
+      const job = reclamerJob(String(workerId || 'local'), capabilities);
+      return res.json({ job });
+    });
+
+    app.post('/api/mesh/jobs/:id/complete', (req, res) => {
+      if (!checkAuth(req, res)) return;
+      const updated = terminerJob(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ erreur: 'Job introuvable.' });
+      return res.json({ ok: true, job: updated });
+    });
+  }
+
+  return {
+    registerNode,
+    listerNoeuds,
+    appliquerDeltaCRDT,
+    synchroniserDeltas,
+    creerJob,
+    reclamerJob,
+    terminerJob,
+    getResume,
+    monterRoutesMesh
+  };
+}
+
+module.exports = { createMeshEngine };

@@ -175,6 +175,26 @@ try {
   const { createNeuroEngine } = require('./nyx_neuro');
   nyxNeuro = createNeuroEngine({ modeShadow: true });
 } catch (e) { console.warn('[V3] nyx_neuro absent :', e.message); }
+let nyxMesh = null;
+let nyxSelfHeal = null;
+let nyxCounterfactual = null;
+try {
+  const { createMeshEngine } = require('./nyx_mesh');
+  nyxMesh = createMeshEngine({ axios, firebaseDbUrl: FIREBASE_DB_URL, obtenirHorodatageParis });
+} catch (e) { console.warn('[V3] nyx_mesh absent :', e.message); }
+try {
+  const { createSelfHealEngine } = require('./nyx_selfheal');
+  nyxSelfHeal = createSelfHealEngine({ nyxImmunite, getEtatProfond, obtenirHorodatageParis });
+} catch (e) { console.warn('[V3] nyx_selfheal absent :', e.message); }
+try {
+  const { createCounterfactualEngine } = require('./nyx_counterfactual');
+  nyxCounterfactual = createCounterfactualEngine({
+    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp }),
+    obtenirHorodatageParis,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    axios
+  });
+} catch (e) { console.warn('[V3] nyx_counterfactual absent :', e.message); }
 
 if (typeof setTerminalErrorListener === 'function') {
   setTerminalErrorListener((info) => {
@@ -2139,7 +2159,10 @@ function obtenirGestionnaireCommandes() {
     nyxImmunite,
     nyxEpisodes,
     nyxGenome,
-    nyxNeuro
+    nyxNeuro,
+    nyxMesh,
+    nyxSelfHeal,
+    nyxCounterfactual
   });
   return _gestionnaireCommandesSingleton;
 }
@@ -2897,6 +2920,9 @@ monterRoutesGodot(app, {
   getEtatProfond,
   getMemoireCourte
 });
+if (nyxMesh && typeof nyxMesh.monterRoutesMesh === 'function') {
+  nyxMesh.monterRoutesMesh(app, { assainirParametre, comparerTokenSecurise, CRON_SECRET });
+}
 
 // ==========================================
 // 18-BIS. PONT TEMPS RÉEL GODOT 4 (AVATAR 3D & CRÉATION)

@@ -63,7 +63,10 @@ function createCommandesHandler(deps) {
     nyxImmunite = null,
     nyxEpisodes = null,
     nyxGenome = null,
-    nyxNeuro = null
+    nyxNeuro = null,
+    nyxMesh = null,
+    nyxSelfHeal = null,
+    nyxCounterfactual = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -742,6 +745,29 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         }
       }
       return await envoyerTelegram(chatId, lignes.join("\n"));
+    }
+
+    if (/^[\/!]mesh(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      if (!nyxMesh) return await envoyerTelegram(chatId, "⚠️ Module `nyx_mesh.js` non chargé.");
+      const argMesh = texteMessageClavier.trim().replace(/^[\/!]mesh\s*/i, '').trim().toLowerCase();
+      if (argMesh === 'job') {
+        const j = nyxMesh.creerJob('map_elites_batch', { generations: 25, requestedAt: Date.now() });
+        return await envoyerTelegram(chatId, `🧩 *Job Mesh créé :* \`${j.id}\` (${j.type}) — en attente d'un nœud local PC.`);
+      }
+      const rM = nyxMesh.getResume();
+      const listeN = rM.nodes.length
+        ? rM.nodes.map(n => `• ${n.status === 'online' ? '🟢' : '⚪'} \`${n.nodeId}\` (${n.role} · ${n.vramGo} Go VRAM · vu il y a ${n.ageSec}s)`).join('\n')
+        : '• _Aucun nœud local connecté (lance `nyx_local_node.js` sur ton PC)._';
+      return await envoyerTelegram(chatId, `🌐 *NYX MESH (FÉDÉRATION CLOUD/LOCAL)*\n• Horloge CRDT : ${rM.clock} · Clés : ${rM.crdtKeys}\n• Jobs : ${rM.jobs.pending} en attente · ${rM.jobs.running} en cours · ${rM.jobs.done} terminés\n${listeN}\n\n_Astuce : \`/mesh job\` pour pousser un calcul lourd vers le PC._`);
+    }
+
+    if (/^[\/!]selfheal$/i.test(texteMessageClavier.trim())) {
+      if (!nyxSelfHeal) return await envoyerTelegram(chatId, "⚠️ Module `nyx_selfheal.js` non chargé.");
+      const rap = nyxSelfHeal.auditerErreursRecurrentes();
+      const errs = rap.erreursRecurrentes.length
+        ? rap.erreursRecurrentes.map(e => `• [${e.contexte}] (${e.occurrences}x) ${e.erreur}`).join('\n')
+        : '• _Aucune erreur récurrente détectée._';
+      return await envoyerTelegram(chatId, `🩺 *AUTO-RÉPARATION & INVARIANTS*\n• Statut : *${rap.statut.toUpperCase()}* · Immunité : ${rap.scoreImmunite ?? 'N/A'}/100\n${errs}`);
     }
 
       commandeTraitee = false;
