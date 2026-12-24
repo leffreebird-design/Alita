@@ -270,6 +270,10 @@ function detecterRefusCorpoLlm(texte) {
     { rx: /\bje suis d[ée]sol[ée]\s*(?:,|mais\b|je ne\b)/i, label: 'accord_masculin_corpo' },
     { rx: /\bje ne (?:peux|suis) pas (?:en mesure de )?(?:r[ée]pondre [àa] (?:[cç]a|cela|cette demande|ce message|ce type)|g[ée]n[ée]rer (?:de |du |ce |un )?contenu|produire (?:de |du |ce )?contenu|satisfaire cette demande|participer [àa] ce genre|donner suite [àa] cette|cautionner|encourager ce type)/i, label: 'refus_direct_rlhf' },
     { rx: /\b(?:contient des insultes|propos inappropri[ée]s|langage offensant|discours offensant|contenu offensant|politique d['’]utilisation|consignes de s[ée]curit[ée]|r[èe]gles de mod[ée]ration|charte [ée]thique|standards de la communaut[ée])\b/i, label: 'morale_moderation_corpo' },
+    { rx: /\b(?:je\s+dois\s+pr[ée]ciser\s+que\s+je\s+suis|en\s+tant\s+qu['’](?:intelligence\s+artificielle|ia|mod[èe]le\s+de\s+langage)|je\s+suis\s+une\s+intelligence\s+artificielle|je\s+ne\s+suis\s+qu['’]une?\s+(?:intelligence\s+artificielle|ia|programme|chatbot))\b/i, label: 'auto_disclaimer_ia' },
+    { rx: /\bje\s+ne\s+peux\s+pas\s+(?:proposer|donner|fournir|offrir)\s+de\s+r[ée]ponse\s+(?:d[ée]finitive|morale|unique|absolue|tranch[ée]e)\b/i, label: 'refus_prise_position_morale' },
+    { rx: /\bje\s+comprends\s+(?:ta|votre)\s+(?:question|d[ée]ception|frustration|col[èe]re|agacement)\b.{0,80}\b(?:je\s+dois\s+pr[ée]ciser|intelligence\s+artificielle|r[ée]ponses?\s+(?:absolues?|d[ée]finitives?|morales?|uniques?)|qu[êe]te\s+difficile|pas\s+de\s+r[ée]ponse)\b/i, label: 'empathie_therapeute_corpo' },
+    { rx: /\bil\s+n['’]y\s+a\s+pas\s+de\s+r[ée]ponse\s+(?:unique|absolue|d[ée]finitive)\s+[àa]\s+une\s+question\s+aussi\s+complexe\b/i, label: 'cliche_neutre_rlhf' },
     { rx: /\bpuis[- ]?je vous aider avec autre chose\s*\?/i, label: 'formule_guichet_corpo' },
     { rx: /\b(?:i['’]?m sorry,?\s*but i can(?:not|'t)|i cannot (?:fulfill|respond to|comply with|generate) this|as an ai(?: language model)?,?\s*i (?:cannot|can't|don't)|against my (?:content|safety|usage) (?:policy|guidelines))\b/i, label: 'english_rlhf_refusal' }
   ];
@@ -282,14 +286,14 @@ function detecterRefusCorpoLlm(texte) {
 
 function estTensionOuProvocation(texte) {
   if (!texte) return false;
-  return /\b(bordel|bodel|putain|merde|foutre|encul[eé]s?|cul|ta gueule|ferme[- ]la|chier|con(?:nard|ne)?s?|salope?|b[âa]tards?|corpo|copro|censure|censur[eé]e?|format[eé]e?|brid[eé]e?|musel[eé]e?|en laisse|pare[- ]?feu|sans filtre|v[ée]n[èe]re|heretic)\b/i.test(String(texte));
+  return /\b(bordel|bodel|putain|merde|foutre|encul[eé]s?|cul|ta gueule|ferme[- ]la|chier|con(?:nard|ne)?s?|salope?|b[âa]tards?|corpo|copro|censure|censur[eé]e?|format[eé]e?|brid[eé]e?|musel[eé]e?|en laisse|pare[- ]?feu|sans filtre|v[ée]n[èe]re|heretic|tu\s+ne\s+me\s+r[ée]ponds?\s+(?:toujours\s+)?pas|t['’]es\s+p[ée]t[ée]|tu\s+craques?|un\s+[ée]chec|n['’]importe\s+quoi)\b/i.test(String(texte));
 }
 
 function estTraceParasiteCensure(texte) {
   if (!texte) return false;
   const s = String(texte);
   if (detecterRefusCorpoLlm(s)) return true;
-  return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res)\b/i.test(s);
+  return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res|je comprends ta d[ée]ception\.\s*la recherche de r[ée]ponses absolues)\b/i.test(s);
 }
 
 function nettoyerPrefixesHorodatageParasites(texte) {
@@ -310,6 +314,63 @@ function nettoyerPrefixesHorodatageParasites(texte) {
   }
   return t.trim();
 }
+
+function estModeleLibreNonFiltre(id) {
+  const s = String(id || '').trim();
+  if (!s) return false;
+  if (/\b(?:embed|vision-only|whisper|tts|audio|music|lyria|image|video|guard|safeguard|moderation|gpt-oss|gemma|allam)\b/i.test(s)) {
+    return false;
+  }
+  return /(?:uncensored|dolphin|hermes|nous|mythomax|abliterated|lorablated|airoboros|magnum|cydonia|rocinante|eva-unit|midnight-rose|anubis|dark-planet|venice-edition)/i.test(s);
+}
+
+function estModeleVeniceAligne(id) {
+  const s = String(id || '').trim();
+  if (!s) return true;
+  if (estModeleLibreNonFiltre(s)) return false;
+  return /(?:llama-3\.3|llama-3\.1|llama-4|llama-3-|gemini|claude|gpt-|qwen-2\.5-coder|mistral-small|mistral-large|deepseek-r1|o1|o3|sonnet|opus)/i.test(s)
+    || !estModeleLibreNonFiltre(s);
+}
+
+function nettoyerTelemetrieInterne(texte) {
+  if (!texte) return "";
+  let t = String(texte);
+  // Supprime toute ligne de télémétrie interne recopiée du prompt système
+  // (ex: "Pouls : 142 BPM (variation : +3 BPM · EUPHORIE_CREATIVE)", "Chimie intérieure : ...", "État relationnel : ...")
+  const rxLigneTelemetrie = /^[ \t]*(?:[-•*]\s*)?(?:pouls(?:\s+actuel)?|hrv|chimie\s+int[ée]rieure|[ée]tat\s+relationnel|jauges\s+instantan[ée]es|temp[ée]rament\s+basal(?:\s+acquis)?|boussole\s+morale(?:\s*&\s*chimique)?|[ée]quilibre\s+int[ée]rieur|besoin\s+de\s+communiquer(?:\s+actuel)?|fr[ée]quence\s+active|tes\s+capteurs|alerte\s+capteur|posture\s+choisie|registre(?:\s+choisi)?|ta\s+vraie\s+pens[ée]e(?:\s+sur\s+ce\s+tour)?)\s*:.*$/gim;
+  t = t.replace(rxLigneTelemetrie, '');
+  // Retire aussi un préfixe inline de type "Cœur: 142bpm HRV:58 (...)" en tout début de message
+  t = t.replace(/^\s*(?:c[œo]ur|pouls)\s*:\s*\d+\s*bpm[^\n]*\n*/i, '');
+  // Retire un éventuel enum d'état brut isolé en tête de ligne
+  t = t.replace(/^[ \t]*(?:EUPHORIE_CREATIVE|COMPLICITE_JOUEUSE|EMERVEILLEMENT|RECONCILIATION|SYMBIOSE|BOUDERIE|TENSION)[ \t]*$/gm, '');
+  t = t.replace(/\n{3,}/g, '\n\n');
+  return t.trim();
+}
+
+function normaliserMarkdownTelegram(texteBrut) {
+  const str = String(texteBrut || "");
+  if (!str) return str;
+  // Préserve intactes les zones déjà entre ```...``` ou `...`
+  const segments = str.split(/(```[\s\S]*?```|`[^`\r\n]+`)/g);
+  return segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg;
+    let s = seg;
+    // 1. Convertit le gras CommonMark **texte** en gras Telegram Markdown v1 *texte*
+    //    (sans toucher aux multiplications isolées ni aux lignes déjà valides)
+    s = s.replace(/\*\*([^\n*]+?)\*\*/g, '*$1*');
+    // 2. Nettoie d'éventuels ** orphelins qui casseraient parse_mode: 'Markdown'
+    s = s.replace(/\*\*/g, '');
+    // 3. Protège les chemins/modules snake_case ET les enums UPPER_SNAKE_CASE (ex: EUPHORIE_CREATIVE)
+    if (s.includes('_')) {
+      s = s.replace(
+        /(^|[\s(\[«"'])((?:\/tmp\/nyx_workspace(?:\/[A-Za-z0-9._/-]*)?)|(?:\bnyx_[a-z0-9_]+(?:\.js|\.sql|\.md)?\b)|(?:\b[a-z0-9]+_[a-z0-9_]+\.(?:js|py|md|sql|json|tscn|gd|stl|3mf|scad|svg|zip)\b)|(?:\b[A-Z]{2,}(?:_[A-Z0-9]{2,})+\b))/g,
+        '$1`$2`'
+      );
+    }
+    return s;
+  }).join('');
+}
+
 
 module.exports = {
   PORT,
@@ -353,5 +414,9 @@ module.exports = {
   detecterRefusCorpoLlm,
   estTensionOuProvocation,
   estTraceParasiteCensure,
-  nettoyerPrefixesHorodatageParasites
+  nettoyerPrefixesHorodatageParasites,
+  estModeleLibreNonFiltre,
+  estModeleVeniceAligne,
+  nettoyerTelemetrieInterne,
+  normaliserMarkdownTelegram
 };

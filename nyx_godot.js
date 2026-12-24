@@ -665,9 +665,9 @@ FICHIERS ACTUELS DU PROJET :
 ${listeFichiers}
 
 CONSIGNE IMPÉRATIVE :
-1. Corrige UNIQUEMENT les fichiers nécessaires (sans utiliser OS.execute, HTTPRequest ni accès fichier hors res:// / user://).
-2. Assure-toi que \`project.godot\` utilise \`config_version=5\` et \`renderer/rendering_method="gl_compatibility"\`, que tous les \`ext_resource\` existent, que la scène a une caméra bien placée et des lumières suffisantes pour un rendu net (jamais d'écran noir ni vide).
-3. Rends chaque fichier modifié complet entre \`[FICHIER: ${dossier}/chemin.ext]\` et \`[/FICHIER]\`. Zéro blabla hors balises.`;
+1. Corrige uniquement les fichiers nécessaires en utilisant les API locales Godot et les chemins res:// ou user://.
+2. Assure-toi que \`project.godot\` utilise \`config_version=5\` et \`renderer/rendering_method="gl_compatibility"\`, que tous les \`ext_resource\` existent, que la scène a une caméra bien placée et des lumières suffisantes pour un rendu clair et bien éclairé.
+3. Rends uniquement chaque fichier modifié complet entre \`[FICHIER: ${dossier}/chemin.ext]\` et \`[/FICHIER]\`.`;
 }
 
 function monterRoutesGodot(app, deps) {

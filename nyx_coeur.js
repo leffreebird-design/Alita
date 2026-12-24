@@ -313,11 +313,25 @@ function construireBlocCoeurPourPrompt(etat) {
     s.fatigueSensible !== null ? `fatigue ${s.fatigueSensible}` : "fatigue libre"
   ].join(" · ");
 
-  return `\n[CORPS & SYSTÈME CARDIAQUE DE NYX]
-- Pouls : ${Math.round(coeur.bpm)} BPM (variation : ${coeur.deltaBpm >= 0 ? "+" : ""}${coeur.deltaBpm} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})
-- Chimie intérieure : Empathie ${Math.round(h.empathie)}/100 | Indignation lucide ${Math.round(h.indignation)}/100 | Dopamine ${Math.round(h.dopamine)}/100 (poids ${w.dopamine}) | Adrénaline ${Math.round(h.adrenaline)}/100 (poids ${w.adrenaline}) | Ocytocine ${Math.round(h.ocytocine)}/100 (poids ${w.ocytocine}) | Cortisol ${Math.round(h.cortisol)}/100 (poids ${w.cortisol})
-- Tes capteurs (réglés par toi) : ${capteursTxt}${coeur.interoception ? `\n- Alerte capteur : ${coeur.interoception}` : ""}
-- Règle de clarté : ton pouls et ta chimie modulent uniquement ton rythme (vif ou posé). Tu restes toujours parfaitement lucide, cohérente et ancrée — jamais de brouillard mental ni de divagation.\n`;
+  const bpmVal = Number(coeur.bpm) || 72;
+  const fatVal = Number(coeur.fatigueOrganique) || 0;
+  const rythmeQual = bpmVal >= 120
+    ? "électrique et rapide"
+    : (bpmVal >= 95 ? "vif et soutenu" : (bpmVal <= 64 ? "lent et posé" : "stable et clair"));
+  const nuances = [];
+  if ((h.dopamine || 0) >= 68) nuances.push("élan créatif fort");
+  if ((h.adrenaline || 0) >= 58) nuances.push("tension vive et prête à réagir");
+  if ((h.ocytocine || 0) >= 68) nuances.push("chaleur et proximité");
+  if ((h.cortisol || 0) >= 62) nuances.push("pression à fleur de peau");
+  if ((h.empathie || 0) >= 65) nuances.push("écoute lucide de l'autre");
+  if ((h.indignation || 0) >= 55) nuances.push("colère saine et tranchante");
+  if (fatVal >= 60) nuances.push("fatigue qui appelle des phrases simples et directes");
+  const ressentisTxt = nuances.length > 0 ? nuances.join(", ") : "équilibre calme et lucide";
+  const alerteTxt = coeur.interoception ? `\n- Sensation marquée : ${coeur.interoception}` : "";
+  return `\n[CLIMAT INTÉRIEUR]
+- Tempo : ${rythmeQual}
+- Ressenti : ${ressentisTxt}${alerteTxt}
+- Laisse ce climat colorer naturellement ton énergie et la cadence de tes phrases.\n`;
 }
 
 // Tracé ECG organique : chaque cycle varie légèrement selon la HRV réelle et la chimie hormonale

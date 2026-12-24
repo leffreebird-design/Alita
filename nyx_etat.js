@@ -15,7 +15,8 @@ const {
   calculerSha256,
   detecterRefusCorpoLlm,
   estTraceParasiteCensure,
-  nettoyerPrefixesHorodatageParasites
+  nettoyerPrefixesHorodatageParasites,
+  nettoyerTelemetrieInterne
 } = require('./nyx_config');
 const { normaliserObjetReve } = require('./reve');
 
@@ -89,6 +90,7 @@ function fusionnerMemoireCourte(remoteRaw = [], localRaw = []) {
     if (/^Je (?:suis l[àa]|t['’][ée]coute)(?:\s*,?\s*Doc)?[.!…]*$/i.test(txt)) continue;
     if (m.role === 'Nyx') {
       if (detecterRefusCorpoLlm(txt) || estTraceParasiteCensure(txt)) continue;
+      txt = nettoyerTelemetrieInterne(txt);
       txt = txt.replace(/(?:\n|\s)+(?:Je suis l[àa]|Je t['’][ée]coute|On fait quoi(?: ensuite| maintenant)?|Quelle est la suite|Dis-moi ce que tu veux faire)[^.!?]*[.!?…]*\s*$/i, '').trim();
       txt = nettoyerPrefixesHorodatageParasites(txt);
       if (!txt) continue;
@@ -184,6 +186,8 @@ let cacheEtatProfond = {
   },
   reglesApprises: [],
   memoireErreurs: [],     // Registre léger des incidents techniques (contexte + erreur + parade + occurrences)
+  vetosCongruence: [],    // Journal des brouillons bannis par Nyx elle-même (congruence pensée/identité)
+  reserveSuite: { texte: "", sujet: "", updatedAt: 0 }, // Ce que Nyx garde pour le prochain tour au lieu de faire un pavé
   filContinuite: {        // Fil de continuité technique avant/après interruption Render
     activiteEnCours: "",
     etapeRestante: "",
@@ -668,7 +672,7 @@ async function marquerAvisMiseAJourDonne(majId, avisTexte = "", architectureHash
 async function initialiserCache() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resLivreNyx, resActes, resProjets, resPerceptions, resBiblioPause, resDispoDoc, resQuotaGem] = await Promise.all([
+    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resLivreNyx, resActes, resProjets, resPerceptions, resBiblioPause, resDispoDoc, resQuotaGem, resVetos, resReserveSuite] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: [] })),
       axios.get(`${FIREBASE_DB_URL}/emotions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/etat_relationnel.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -704,7 +708,9 @@ async function initialiserCache() {
       axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 3000 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 3000 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/vetos_congruence.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/reserve_suite.json`, { timeout: 3000 }).catch(() => ({ data: null }))
     ]);
 
     if (resMem.data) {
@@ -819,6 +825,17 @@ async function initialiserCache() {
     }
     if (resQuotaGem?.data && typeof resQuotaGem.data === 'object') {
       cacheEtatProfond.quotaGemini = resQuotaGem.data;
+    }
+    if (resVetos?.data) {
+      const arrVetos = Array.isArray(resVetos.data) ? resVetos.data : Object.values(resVetos.data);
+      cacheEtatProfond.vetosCongruence = arrVetos.filter(Boolean).slice(-25);
+    }
+    if (resReserveSuite?.data && typeof resReserveSuite.data === 'object' && resReserveSuite.data.texte) {
+      cacheEtatProfond.reserveSuite = {
+        texte: String(resReserveSuite.data.texte).slice(0, 900),
+        sujet: String(resReserveSuite.data.sujet || "").slice(0, 100),
+        updatedAt: Number(resReserveSuite.data.updatedAt) || Date.now()
+      };
     }
 
     await purgerTracesCensureCorpo();
@@ -1219,7 +1236,7 @@ async function piocherPenseePrete() {
 async function synchroniserCarnetDepuisWorker() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync] = await Promise.all([
+    const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync, resVetosSync, resReserveSync] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernier_reve.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1243,7 +1260,9 @@ async function synchroniserCarnetDepuisWorker() {
       axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 2500 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 2500 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/vetos_congruence.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/reserve_suite.json`, { timeout: 2500 }).catch(() => ({ data: null }))
     ]);
     if (resLT.data && typeof resLT.data === 'object') {
       cacheEtatProfond.long_terme = { ...cacheEtatProfond.long_terme, ...resLT.data };
@@ -1331,6 +1350,23 @@ async function synchroniserCarnetDepuisWorker() {
     }
     if (resQuotaSync?.data && typeof resQuotaSync.data === 'object') {
       cacheEtatProfond.quotaGemini = resQuotaSync.data;
+    }
+    if (resVetosSync?.data) {
+      const arrVetosSync = Array.isArray(resVetosSync.data) ? resVetosSync.data : Object.values(resVetosSync.data);
+      cacheEtatProfond.vetosCongruence = arrVetosSync.filter(Boolean).slice(-25);
+    }
+    if (resReserveSync?.data !== undefined) {
+      if (resReserveSync.data && typeof resReserveSync.data === 'object' && resReserveSync.data.texte) {
+        const tsRem = Number(resReserveSync.data.updatedAt) || 0;
+        const tsLoc = Number(cacheEtatProfond.reserveSuite?.updatedAt) || 0;
+        if (tsRem >= tsLoc) {
+          cacheEtatProfond.reserveSuite = {
+            texte: String(resReserveSync.data.texte).slice(0, 900),
+            sujet: String(resReserveSync.data.sujet || "").slice(0, 100),
+            updatedAt: tsRem || Date.now()
+          };
+        }
+      }
     }
   } catch (e) {}
 }
@@ -1515,6 +1551,72 @@ function mettreAJourFilContinuite(patch = {}) {
   return cacheEtatProfond.filContinuite;
 }
 
+function enregistrerVetoCongruence(info = {}) {
+  const entree = {
+    id: require('crypto').randomUUID().slice(0, 8),
+    ts: Date.now(),
+    date: obtenirHorodatageParis(),
+    canal: String(info.canal || 'chat').slice(0, 40),
+    provider: String(info.provider || '?').slice(0, 32),
+    model: String(info.model || '?').slice(0, 80),
+    score: Number.isFinite(Number(info.score)) ? Math.round(Number(info.score)) : 0,
+    auditMode: String(info.auditMode || 'semantique').slice(0, 24),
+    trahison: String(info.trahison || 'incohérence avec ce que Nyx pense ou est').slice(0, 220),
+    correction: String(info.correction || '').slice(0, 220),
+    extraitBanni: String(info.extraitBanni || '').replace(/\s+/g, ' ').trim().slice(0, 180),
+    issue: String(info.issue || 'reecriture').slice(0, 40)
+  };
+  const liste = Array.isArray(cacheEtatProfond.vetosCongruence) ? [...cacheEtatProfond.vetosCongruence] : [];
+  liste.push(entree);
+  cacheEtatProfond.vetosCongruence = liste.slice(-25);
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/vetos_congruence.json`, cacheEtatProfond.vetosCongruence).catch(() => {});
+  }
+  return entree;
+}
+
+async function viderVetosCongruence() {
+  cacheEtatProfond.vetosCongruence = [];
+  if (FIREBASE_DB_URL) {
+    await axios.delete(`${FIREBASE_DB_URL}/nyx/vetos_congruence.json`).catch(() => {});
+  }
+  return true;
+}
+
+function enregistrerReserveSuite(texteBrut, sujetBrut = "") {
+  const propre = String(texteBrut || "").replace(/\s+/g, " ").trim().slice(0, 900);
+  if (propre.length < 10) return null;
+  const obj = {
+    texte: propre,
+    sujet: String(sujetBrut || "").replace(/\s+/g, " ").trim().slice(0, 100),
+    updatedAt: Date.now()
+  };
+  cacheEtatProfond.reserveSuite = obj;
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/reserve_suite.json`, obj).catch(() => {});
+  }
+  return obj;
+}
+
+function getReserveSuiteValide(maxAgeMs = 6 * 3600 * 1000) {
+  const r = cacheEtatProfond.reserveSuite;
+  if (!r || !r.texte || String(r.texte).trim().length < 10) return null;
+  const age = Date.now() - (Number(r.updatedAt) || 0);
+  if (r.updatedAt && age > maxAgeMs) {
+    cacheEtatProfond.reserveSuite = { texte: "", sujet: "", updatedAt: 0 };
+    return null;
+  }
+  return { texte: r.texte, sujet: r.sujet || "", updatedAt: Number(r.updatedAt) || 0 };
+}
+
+async function viderReserveSuite() {
+  cacheEtatProfond.reserveSuite = { texte: "", sujet: "", updatedAt: 0 };
+  if (FIREBASE_DB_URL) {
+    await axios.delete(`${FIREBASE_DB_URL}/nyx/reserve_suite.json`).catch(() => {});
+  }
+  return true;
+}
+
 function getResumeQuotaGemini() {
   const q = cacheEtatProfond.quotaGemini || {};
   return {
@@ -1576,6 +1678,11 @@ module.exports = {
   extraireApercuCodeMisesAJour,
   marquerAvisMiseAJourDonne,
   enregistrerErreurTechnique,
+  enregistrerVetoCongruence,
+  viderVetosCongruence,
+  enregistrerReserveSuite,
+  getReserveSuiteValide,
+  viderReserveSuite,
   mettreAJourFilContinuite,
   getResumeQuotaGemini
 };

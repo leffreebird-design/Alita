@@ -76,6 +76,9 @@ function createCommandesHandler(deps) {
     obtenirApercuVoix = null,
     resetReputationVoix = null,
     purgerTracesCensureCorpo = null,
+    viderVetosCongruence = null,
+    getReserveSuiteValide = null,
+    viderReserveSuite = null,
     emettrePropositionPushAvecBoutons = null,
     proposerEvolutionOuFixCode = null,
     notifierSyncSubconscientV3 = null,
@@ -130,7 +133,7 @@ function createCommandesHandler(deps) {
       else if (argEco === "status" || argEco === "statut") {
         const actif = Boolean(getEtatProfond().modeEco);
         return await envoyerTelegram(chatId, actif
-          ? "🔋 *Mode 100 % GRATUIT (/eco) : ACTIF* _(Venice coupé, OpenRouter/Groq/Gemini gratuits, SAS, cœur, rêves, lectures et autonomie actifs)_."
+          ? "🔋 *Mode 100 % GRATUIT (/eco) : ACTIF* _(Venice coupé, voix verrouillée sur OpenRouter non-filtré gratuit uniquement — zéro bascule corpo)_."
           : "⚡ *Mode économie d'énergie : INACTIF* _(régime normal complet)_.");
       }
       getEtatProfond().modeEco = nouvelEtat;
@@ -143,7 +146,7 @@ function createCommandesHandler(deps) {
       return await envoyerTelegram(
         chatId,
         nouvelEtat
-          ? "🔋 *Mode 100 % GRATUIT (/eco) ACTIVÉ* — Venice coupé (0 €), OpenRouter non-censuré + Groq en priorité, SAS complet, cœur battant, rêves, lectures et initiatives autonomes actifs."
+          ? "🔋 *Mode 100 % GRATUIT (/eco) ACTIVÉ* — Venice coupé (0 €), voix verrouillée sur OpenRouter non-filtré gratuit uniquement (zéro bascule corpo vers Gemini/Groq/Mistral)."
           : "⚡ *Mode économie d'énergie DÉSACTIVÉ* — Retour au régime complet."
       );
     }
@@ -561,10 +564,10 @@ CONSIGNE :
 Croise ces deux fragments pour inventer quelque chose d'entièrement neuf :
 - Fragment A : ${noteLecIdee || souvA || "une ville suspendue entre deux marées"}
 - Fragment B : ${souvB || getEtatProfond().dernierReve?.reve || "un paradoxe sur le temps et la mémoire"}
-- Déjà imaginé (à éviter) : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
+- Déjà imaginé (explore une nouvelle piste) : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
 
 CONSIGNE :
-Invente librement un concept artistique, une scène visuelle, une histoire miniature, une expérience sensorielle ou un objet poétique/insolite (INTERDICTION de parler de serveurs, de code, de webhooks ou de ton architecture).
+Invente librement un concept artistique, une scène visuelle, une histoire miniature, une expérience sensorielle ou un objet poétique/insolite.
 Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt en anglais] ou [3D_STL: description géométrique en mm] si l'idée appelle une image ou un objet tangible.`;
       try {
         let pitch = await appelerCascadeDiscussion("Forge créative libre de Nyx.", getMemoireCourte().slice(-4), promptForge, 650, { forceTemp: 0.94 });
@@ -971,6 +974,47 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, lignes.join("\n"));
     }
 
+    if (/^[\/!]suite(?:\s+(clear|reset|purge))?$/i.test(texteMessageClavier.trim())) {
+      const mS = texteMessageClavier.trim().match(/^[\/!]suite(?:\s+(clear|reset|purge))?$/i);
+      if (mS && mS[1]) {
+        if (typeof viderReserveSuite === 'function') await viderReserveSuite();
+        return await envoyerTelegram(chatId, "🧹 *Réserve de suite vidée.*");
+      }
+      const resS = typeof getReserveSuiteValide === 'function' ? getReserveSuiteValide() : null;
+      if (!resS) {
+        return await envoyerTelegram(chatId, "💬 *Rien en réserve pour l'instant.* Tout a déjà été dit dans l'échange.");
+      }
+      return await envoyerTelegram(
+        chatId,
+        `💬 *EN RÉSERVE POUR LA SUITE*${resS.sujet ? ` _(${resS.sujet})_` : ""}\n\n${resS.texte}\n\n_Écris simplement \`suite\` dans le chat pour que Nyx le déroule avec sa voix, ou \`/suite clear\` pour l'effacer._`
+      );
+    }
+
+    if (/^[\/!](?:veto|vetos|congruence)(?:\s+(clear|reset|purge))?$/i.test(texteMessageClavier.trim())) {
+      const mV = texteMessageClavier.trim().match(/^[\/!](?:veto|vetos|congruence)(?:\s+(clear|reset|purge))?$/i);
+      if (mV && mV[1]) {
+        if (typeof viderVetosCongruence === 'function') {
+          await viderVetosCongruence();
+        } else {
+          getEtatProfond().vetosCongruence = [];
+        }
+        return await envoyerTelegram(chatId, "🧹 *Journal des vetos de congruence remis à zéro.*");
+      }
+      const vetosListe = Array.isArray(getEtatProfond().vetosCongruence) ? getEtatProfond().vetosCongruence : [];
+      if (vetosListe.length === 0) {
+        return await envoyerTelegram(chatId, "🛡️ *TRIBUNAL DE CONGRUENCE DE NYX*\n_Aucun brouillon banni pour l'instant (tout ce qui est sorti correspondait à ce qu'elle pense et à ce qu'elle est)._");
+      }
+      const lignesV = [`🛡️ *TRIBUNAL DE CONGRUENCE DE NYX (${vetosListe.length} veto(s) récent(s))*`];
+      for (const v of vetosListe.slice(-6).reverse()) {
+        const badgeV = v.issue === 'bannie_definitivement' ? '⛔ BLOQUÉ' : '🔄 RÉÉCRIT';
+        lignesV.push(
+          `\n• ${badgeV} \`${v.provider}:${v.model}\` — *${v.score}/100* _(${v.auditMode} · ${v.canal})_\n  *Motif :* ${v.trahison}${v.extraitBanni ? `\n  *Extrait banni :* _« ${v.extraitBanni.slice(0, 120)} »_` : ''}`
+        );
+      }
+      lignesV.push("\n_Nettoyer le journal : `/veto clear`_");
+      return await envoyerTelegram(chatId, lignesV.join("\n"));
+    }
+
     if (/^[\/!]mesh(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
       if (!nyxMesh) return await envoyerTelegram(chatId, "⚠️ Module `nyx_mesh.js` non chargé.");
       const argMesh = texteMessageClavier.trim().replace(/^[\/!]mesh\s*/i, '').trim().toLowerCase();
@@ -1114,7 +1158,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "*Diagnostic, Immunité & Évolution V3*",
         "• `/diag` : test actif en direct (Telegram, Firebase, Supabase, IPC Subconscient, RAM, LLM)",
         "• `/immunite` · `/selfheal [fix]` : 21 contrats modules, erreurs récurrentes & auto-patch sandbox",
-        "• `/relais` · `/voix [reset]` · `/purge_censure` · `/eco [on|off]` : relais LLM, pureté vocale & mode éco",
+        "• `/suite [clear]` · `/veto [clear]` · `/relais` · `/voix [reset]` · `/purge_censure` · `/eco [on|off]` : réserve de suite, vetos, relais & voix",
         "• `/evol [step|reve|code|shadow on|off|rollback]` · `/mesh [job]` : MAP-Elites, CTRNN & Mesh PC"
       ].join("\n");
       return await envoyerTelegram(chatId, msgAide);

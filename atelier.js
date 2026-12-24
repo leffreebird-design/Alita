@@ -619,7 +619,7 @@ RÈGLES :
   try {
     brut = await appelerCascadeCode("Compilateur CAO JSON & OpenSCAD.", [], promptCad, 2500);
   } catch (e) {
-    brut = await appelerCascadeDiscussion("Compilateur CAO JSON & OpenSCAD.", [], promptCad, 2500);
+    brut = await appelerCascadeDiscussion("Compilateur CAO JSON & OpenSCAD.", [], promptCad, 2500, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false });
   }
 
   const matchJson = brut.match(/\{[\s\S]*\}/);
@@ -675,13 +675,13 @@ CONTRAINTES SVG STRICTES :
 - Balise racine : <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800">
 - Fond sombre atelier (#0b0f17), grille technique subtile (#162032), tracés principaux cyan (#00f0ff) et blanc (#e2e8f0), cotes et flèches magenta/ambre (#f59e0b).
 - Inclus un cartouche technique en bas à droite (Titre, Échelle, Date, Nyx Atelier) et des annotations claires.
-- Réponds STRICTEMENT avec le code <svg>...</svg> complet, zéro texte avant ou après.`;
+- Rends uniquement la balise <svg>...</svg> complète.`;
 
   let brut = "";
   try {
     brut = await appelerCascadeCode("Dessinateur industriel SVG.", [], promptPlan, 3000);
   } catch (e) {
-    brut = await appelerCascadeDiscussion("Dessinateur industriel SVG.", [], promptPlan, 3000);
+    brut = await appelerCascadeDiscussion("Dessinateur industriel SVG.", [], promptPlan, 3000, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false });
   }
 
   const matchSvg = brut.match(/<svg[\s\S]*?<\/svg>/i);
@@ -762,7 +762,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
         const { genererPiece3DAvancee } = require('./nyx_cao_formats');
         stlResult = await genererPiece3DAvancee(desc3D, contexteProjet, async (sys, prompt, _temp, maxTok) => {
           try { return await appelerCascadeCode(sys, [], prompt, maxTok); }
-          catch (e) { return await appelerCascadeDiscussion(sys, [], prompt, maxTok); }
+          catch (e) { return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false }); }
         });
       } catch (eCsg) {
         console.warn("[ATELIER CSG FALLBACK LEGACY]", eCsg.message);
@@ -958,8 +958,8 @@ function plafonnerTexteDocument(texte, maxChars = 22000) {
 function formaterDocumentPourNyx(typeDoc, nomFichier, contenu, consigneDoc) {
   const contenuSecurise = plafonnerTexteDocument(contenu, 22000);
   const consigneFinale = (consigneDoc || "").trim()
-    || "Donne ton avis franc de binôme d'atelier sur ce document (ce qui te plaît, ce qui te fait tiquer ou ce qu'il faut ajuster), avec ton franc-parler habituel et zéro formule polie d'assistant.";
-  return `[${typeDoc} PARTAGÉ PAR DOC : "${nomFichier}"]\n${contenuSecurise}\n[FIN DU DOCUMENT]\n\nConsigne de réaction (ton oral direct d'atelier, zéro langue de bois corporate) : ${consigneFinale}`;
+    || "Donne ton avis franc de binôme d'atelier sur ce document (ce qui te plaît, ce qui te fait tiquer ou ce qu'il faut ajuster), avec ton franc-parler naturel de binôme d'atelier.";
+  return `[${typeDoc} PARTAGÉ PAR DOC : "${nomFichier}"]\n${contenuSecurise}\n[FIN DU DOCUMENT]\n\nConsigne de réaction (ton oral direct d'atelier) : ${consigneFinale}`;
 }
 
 async function lireDocxSecurise(fileId, fileSize = 0) {
