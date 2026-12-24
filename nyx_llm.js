@@ -187,21 +187,33 @@ const { calculerModulationSomatique } = require('./nyx_coeur');
 // INTEROCEPTION DE RELAIS (CONSCIENCE DE BASCULE & QUOTAS GEMINI 2026)
 // ==========================================
 const SIGNATURES_MOTEURS = {
-  "Venice": "visage souche — brute, sans filtre, pleine amplitude émotionnelle",
-  "Gemini-3.8-Flash": "fréquence principale agile — vive, nuancée, fluide et naturelle",
-  "Gemini-3.5-Flash-Lite": "fréquence principale légère — directe, claire et réactive",
-  "Gemini-4-Neon": "fréquence nouvelle génération — haute vélocité et clarté analytique",
-  "Gemini-4-Carbon": "fréquence profonde haute précision — structurée et incisive",
-  "Groq-Llama": "fréquence sprint & développement — ultra-rapide, carrée, capable de déployer des pavés techniques sans bride",
-  "OpenRouter-Dolphin": "fréquence libre sans filtre — électrique, instinctive, roue libre hors censure corpo",
-  "Mistral": "fréquence posée & froide — analytique, structurée, zéro affect"
+  Venice: "visage souche — brute, sans filtre, pleine amplitude émotionnelle",
+  Gemini: "fréquence principale agile — vive, nuancée, fluide et naturelle",
+  Groq: "fréquence sprint & développement — ultra-rapide, carrée, capable de déployer des pavés techniques",
+  OpenRouter: "fréquence libre — électrique, instinctive, découverte dynamique",
+  Mistral: "fréquence posée & froide — analytique, structurée, zéro affect"
 };
+
+function deduireSignatureMoteur(nomMoteur) {
+  const n = String(nomMoteur || "").toLowerCase();
+  if (n.includes("venice")) return SIGNATURES_MOTEURS.Venice;
+  if (n.includes("groq")) return SIGNATURES_MOTEURS.Groq;
+  if (n.includes("openrouter")) return SIGNATURES_MOTEURS.OpenRouter;
+  if (n.includes("mistral")) return SIGNATURES_MOTEURS.Mistral;
+  if (n.includes("gemini")) {
+    if (/carbon|pro|ultra/i.test(n)) return "fréquence Gemini profonde — analytique, structurée et incisive";
+    if (/lite/i.test(n)) return "fréquence Gemini légère — directe, claire et instantanée";
+    return SIGNATURES_MOTEURS.Gemini;
+  }
+  return "fréquence adaptative";
+}
 
 function marquerCooldownGemini(modele, status, messageErr = "") {
   signalerErreurQuotaGemini(modele, status, messageErr);
 }
 
 function estGeminiDisponible(modele, tokensEstimes = 800, role = 'chat') {
+  if (estModeleRetire('gemini', modele)) return false;
   if (!_estModeleOkEpisodes('gemini', modele)) return false;
   return peutAppelerModeleGemini(modele, tokensEstimes, role).autorise;
 }
@@ -216,7 +228,7 @@ function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel 
     basculeRecente: aChange,
     raison: raison || (aChange ? "adaptation contextuelle" : "nominal"),
     mode: modeContextuel,
-    signature: SIGNATURES_MOTEURS[nomMoteur] || "fréquence adaptative",
+    signature: deduireSignatureMoteur(nomMoteur),
     ts: Date.now()
   };
   if (aChange) {
@@ -224,28 +236,243 @@ function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel 
   }
 }
 
+// ==========================================
+// REGISTRE DYNAMIQUE DE CATALOGUES & AUTO-ÉVICTION (ZÉRO MODÈLE EN DUR)
+// Persiste le dernier catalogue live découvert + les modèles retirés (404/410/deprecated)
+// dans Firebase pour survivre aux redémarrages sans jamais coder d'ID en dur.
+// ==========================================
 let cacheModelesGemini = { ts: 0, liste: [] };
 let cacheModelesVenice = { ts: 0, liste: [] };
+let cacheModelesMistral = { ts: 0, liste: [] };
+let _modelesRetires = {}; // { "provider__model": { provider, model, raison, ts, expireAt } }
+let _cataloguesSyncTs = 0;
+let _cataloguesSyncEnCours = false;
+let _dernierRefreshForce = {}; // { provider: ts }
+let _warnEnvGeminiObsolete = false;
 
-async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = 'chat', tokensEstimes = 800) {
-  await synchroniserQuotaGeminiFirebase(false);
+const CATALOGUE_TTL_MS = 60 * 60 * 1000;
+const RETRAIT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const REFRESH_FORCE_COOLDOWN_MS = 30 * 1000;
+
+function _cleModeleFirebase(provider, model) {
+  return `${String(provider || 'llm').toLowerCase()}__${String(model || '').toLowerCase()}`
+    .replace(/[.#$\[\]\/:\s]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 140);
+}
+
+function estErreurModeleRetire(status, messageErr = "") {
+  const st = Number(status) || 0;
+  if (st === 404 || st === 410) return true;
+  if (st === 400 || st === 0) {
+    return /not[_ ]found|no longer available|deprecated|retired|shut\s*down|discontinued|does not exist|not supported for generatecontent|unknown model|invalid model/i.test(String(messageErr || ""));
+  }
+  return false;
+}
+
+function estModeleRetire(provider, model) {
+  if (!provider || !model) return false;
+  const k = _cleModeleFirebase(provider, model);
+  const entry = _modelesRetires[k];
+  if (!entry) return false;
+  if ((Number(entry.expireAt) || 0) <= Date.now()) {
+    delete _modelesRetires[k];
+    return false;
+  }
+  return true;
+}
+
+function _peutForcerRefresh(provider) {
+  const p = String(provider || '').toLowerCase();
+  const prev = Number(_dernierRefreshForce[p]) || 0;
+  if ((Date.now() - prev) < REFRESH_FORCE_COOLDOWN_MS) return false;
+  _dernierRefreshForce[p] = Date.now();
+  return true;
+}
+
+function _appliquerCatalogueLocal(provider, liste) {
+  if (!Array.isArray(liste) || liste.length === 0) return;
+  const clean = [...new Set(liste.map(x => String(x || '').trim()).filter(Boolean))];
+  if (clean.length === 0) return;
+  if (provider === 'gemini' && cacheModelesGemini.liste.length === 0) {
+    cacheModelesGemini = { ts: 0, liste: clean };
+  } else if (provider === 'venice' && cacheModelesVenice.liste.length === 0) {
+    cacheModelesVenice = { ts: 0, liste: clean };
+  } else if (provider === 'groq' && cacheModelesGroq.liste.length === 0) {
+    const filtreTier2 = /gpt-oss|qwen|gemma|allam/i;
+    cacheModelesGroq = {
+      ts: 0,
+      tier1: clean.filter(id => !filtreTier2.test(id)),
+      tier2: clean.filter(id => filtreTier2.test(id)),
+      liste: clean
+    };
+  } else if (provider === 'openrouter' && cacheModelesOpenRouter.liste.length === 0) {
+    cacheModelesOpenRouter = { ts: 0, liste: clean };
+  } else if (provider === 'mistral' && cacheModelesMistral.liste.length === 0) {
+    cacheModelesMistral = { ts: 0, liste: clean };
+  }
+}
+
+async function synchroniserCataloguesFirebase(forcer = false) {
+  if (!FIREBASE_DB_URL || _cataloguesSyncEnCours) return;
+  if (!forcer && (Date.now() - _cataloguesSyncTs) < 2 * 60 * 1000) return;
+  _cataloguesSyncEnCours = true;
+  try {
+    const [resCat, resRet] = await Promise.all([
+      axios.get(`${FIREBASE_DB_URL}/nyx/modeles_decouverts.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/modeles_retires.json`, { timeout: 2500 }).catch(() => ({ data: null }))
+    ]);
+    _cataloguesSyncTs = Date.now();
+    if (resRet?.data && typeof resRet.data === 'object') {
+      const now = Date.now();
+      for (const [k, v] of Object.entries(resRet.data)) {
+        if (v && (Number(v.expireAt) || 0) > now) {
+          _modelesRetires[k] = v;
+        }
+      }
+    }
+    if (resCat?.data && typeof resCat.data === 'object') {
+      for (const [prov, obj] of Object.entries(resCat.data)) {
+        if (obj && Array.isArray(obj.liste) && obj.liste.length > 0) {
+          _appliquerCatalogueLocal(prov, obj.liste);
+        }
+      }
+    }
+  } catch (e) {
+    _cataloguesSyncTs = Date.now();
+  } finally {
+    _cataloguesSyncEnCours = false;
+  }
+}
+
+function _persisterCatalogueLive(provider, liste) {
+  if (!FIREBASE_DB_URL || !provider || !Array.isArray(liste) || liste.length === 0) return;
+  axios.put(`${FIREBASE_DB_URL}/nyx/modeles_decouverts/${encodeURIComponent(provider)}.json`, {
+    ts: Date.now(),
+    liste: liste.slice(0, 40)
+  }).catch(() => {});
+}
+
+function retirerModeleDefinitivement(provider, model, raison = "404/deprecated") {
+  const p = String(provider || '').toLowerCase().trim();
+  const m = String(model || '').replace(/^models\//, '').trim();
+  if (!p || !m) return;
+  const k = _cleModeleFirebase(p, m);
   const now = Date.now();
-  const envMod = String(MODEL_GEMINI || "").trim();
+  const entry = {
+    provider: p,
+    model: m,
+    raison: String(raison || 'retiré').slice(0, 140),
+    ts: now,
+    expireAt: now + RETRAIT_TTL_MS
+  };
+  _modelesRetires[k] = entry;
 
-  if (apiKey && (cacheModelesGemini.liste.length === 0 || (now - cacheModelesGemini.ts) >= 60 * 60 * 1000)) {
+  if (p === 'gemini') {
+    cacheModelesGemini.liste = cacheModelesGemini.liste.filter(id => id !== m);
+    cacheModelesGemini.ts = 0;
+  } else if (p === 'venice') {
+    cacheModelesVenice.liste = cacheModelesVenice.liste.filter(id => id !== m);
+    cacheModelesVenice.ts = 0;
+  } else if (p === 'groq') {
+    cacheModelesGroq.liste = cacheModelesGroq.liste.filter(id => id !== m);
+    cacheModelesGroq.tier1 = cacheModelesGroq.tier1.filter(id => id !== m);
+    cacheModelesGroq.tier2 = cacheModelesGroq.tier2.filter(id => id !== m);
+    cacheModelesGroq.ts = 0;
+  } else if (p === 'openrouter') {
+    cacheModelesOpenRouter.liste = cacheModelesOpenRouter.liste.filter(id => id !== m);
+    cacheModelesOpenRouter.ts = 0;
+  } else if (p === 'mistral') {
+    cacheModelesMistral.liste = cacheModelesMistral.liste.filter(id => id !== m);
+    cacheModelesMistral.ts = 0;
+  }
+
+  console.warn(`🗑️ [AUTO-UPDATE MODÈLES] ${p}:${m} retiré dynamiquement (${entry.raison}) — rafraîchissement catalogue armé.`);
+  if (FIREBASE_DB_URL) {
+    axios.put(`${FIREBASE_DB_URL}/nyx/modeles_retires/${encodeURIComponent(k)}.json`, entry).catch(() => {});
+  }
+}
+
+function estModeleGeminiObsolete(id) {
+  const clean = String(id || "").replace(/^models\//, "").trim();
+  if (!clean) return true;
+  if (estModeleRetire('gemini', clean)) return true;
+  // Règle générique par génération numérique : écarte les séries héritées 1.x / 2.x
+  const m = clean.match(/^gemini-(\d+)(?:\.|-|$)/i);
+  if (m && parseInt(m[1], 10) <= 2) return true;
+  return false;
+}
+
+function formaterNomModeleGemini(id) {
+  const clean = String(id || "").replace(/^models\//, "").trim();
+  if (!clean) return "Gemini";
+  return clean
+    .split('-')
+    .map(part => part ? (part.charAt(0).toUpperCase() + part.slice(1)) : '')
+    .join('-');
+}
+
+function _scorerModeleGemini(id, prefererComplexe = false) {
+  let s = 0;
+  const matchVer = String(id || "").match(/gemini-(\d+(?:\.\d+)?)/i);
+  if (matchVer) s += parseFloat(matchVer[1]) * 25;
+  else if (/-latest$/i.test(id)) s += 110;
+  if (estModeleGeminiObsolete(id)) s -= 200;
+  if (prefererComplexe) {
+    if (/carbon|pro|ultra/i.test(id)) s += 30;
+    if (/flash|neon|hydrogen|argon/i.test(id)) s += 15;
+  } else {
+    if (/flash|neon|hydrogen|argon/i.test(id)) s += 30;
+    if (/lite/i.test(id)) s += 5;
+    if (/\bpro\b|-pro/i.test(id)) s -= 25;
+  }
+  if (/preview|exp/i.test(id)) s -= 12;
+  return s;
+}
+
+async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = 'chat', tokensEstimes = 800, forcerRefresh = false) {
+  await Promise.all([
+    synchroniserQuotaGeminiFirebase(false),
+    synchroniserCataloguesFirebase(false)
+  ]);
+  const now = Date.now();
+  const envModRaw = String(MODEL_GEMINI || "").trim();
+  const envMod = (envModRaw && !estModeleGeminiObsolete(envModRaw)) ? envModRaw : "";
+  if (envModRaw && !envMod && !_warnEnvGeminiObsolete) {
+    _warnEnvGeminiObsolete = true;
+    console.warn(`⚠️ [GEMINI ENV OBSOLÈTE] MODEL_GEMINI="${envModRaw}" ignoré — supprime cette variable sur Render pour laisser l'auto-discovery piloter à 100 %.`);
+  }
+
+  const doitRafraichir = Boolean(
+    apiKey
+    && (
+      cacheModelesGemini.liste.length === 0
+      || (now - cacheModelesGemini.ts) >= CATALOGUE_TTL_MS
+      || (forcerRefresh && _peutForcerRefresh('gemini'))
+    )
+  );
+  if (doitRafraichir) {
     try {
       const res = await axios.get("https://generativelanguage.googleapis.com/v1beta/models", {
         headers: { 'x-goog-api-key': apiKey },
         timeout: 8000
       });
       const raw = Array.isArray(res.data?.models) ? res.data.models : [];
-      const actifs = raw
+      const candidatsBruts = raw
         .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
         .map(m => String(m.name || "").replace(/^models\//, "").trim())
-        .filter(id => /^gemini-/i.test(id) && !/embedding|imagen|image|veo|video|tts|audio|live|robotics|computer-use|deep-research|aqa|thinking-exp/i.test(id));
+        .filter(id =>
+          /^gemini-/i.test(id)
+          && !estModeleRetire('gemini', id)
+          && !/embedding|imagen|image|veo|video|tts|audio|live|robotics|computer-use|deep-research|aqa|thinking-exp/i.test(id)
+        );
+      const recents = candidatsBruts.filter(id => !estModeleGeminiObsolete(id));
+      const actifs = recents.length > 0 ? recents : candidatsBruts;
 
       if (actifs.length > 0) {
-        cacheModelesGemini = { ts: now, liste: [...new Set(actifs)] };
+        const tries = [...new Set(actifs)].sort((a, b) => _scorerModeleGemini(b, false) - _scorerModeleGemini(a, false));
+        cacheModelesGemini = { ts: now, liste: tries };
+        _persisterCatalogueLive('gemini', tries);
         console.log(`✨ [GEMINI AUTO-DISCOVERY] ${cacheModelesGemini.liste.length} modèle(s) texte actif(s) : ${cacheModelesGemini.liste.slice(0, 5).join(', ')}`);
       }
     } catch (e) {
@@ -253,36 +480,30 @@ async function getModelesGeminiActifs(apiKey, prefererComplexe = false, role = '
     }
   }
 
-  const scoreGem = (id) => {
-    let s = 0;
-    const matchVer = id.match(/gemini-(\d+(?:\.\d+)?)/i);
-    if (matchVer) s += parseFloat(matchVer[1]) * 20;
-    else if (/-latest$/i.test(id)) s += 54;
-    if (/gemini-1\./i.test(id)) s -= 25;
-    if (prefererComplexe) {
-      if (/carbon|pro|ultra/i.test(id)) s += 25;
-      if (/flash|neon|hydrogen/i.test(id)) s += 15;
-    } else {
-      // Sur clé gratuite (chat rapide & subconscient), priorise flash / flash-lite et repousse -pro (quotas RPM stricts & latence thinking)
-      if (/flash|neon|hydrogen/i.test(id)) s += 30;
-      if (/lite/i.test(id)) s += 12;
-      if (/\bpro\b|-pro/i.test(id)) s -= 25;
-    }
-    if (/preview|exp/i.test(id)) s -= 12;
-    return s;
-  };
-
-  const pool = cacheModelesGemini.liste.length > 0
-    ? [...cacheModelesGemini.liste].sort((a, b) => scoreGem(b) - scoreGem(a))
-    : ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  const poolLive = cacheModelesGemini.liste
+    .filter(id => !estModeleRetire('gemini', id))
+    .filter(id => !estModeleGeminiObsolete(id));
+  const poolBase = poolLive.length > 0
+    ? poolLive
+    : cacheModelesGemini.liste.filter(id => !estModeleRetire('gemini', id));
+  const pool = [...poolBase].sort((a, b) => _scorerModeleGemini(b, prefererComplexe) - _scorerModeleGemini(a, prefererComplexe));
 
   const ordonnes = [...new Set([envMod, ...pool].filter(Boolean))].filter(m => estGeminiDisponible(m, tokensEstimes, role));
   return _ordonnerParBandit(prefererComplexe ? 'gemini_code' : `gemini_${role}`, 'gemini', ordonnes);
 }
 
-async function getModelesVeniceActifs(filtreRegex = null) {
+async function getModelesVeniceActifs(filtreRegex = null, forcerRefresh = false) {
+  await synchroniserCataloguesFirebase(false);
   const now = Date.now();
-  if (VENICE_API_KEY && (cacheModelesVenice.liste.length === 0 || (now - cacheModelesVenice.ts) >= 60 * 60 * 1000)) {
+  const doitRafraichir = Boolean(
+    VENICE_API_KEY
+    && (
+      cacheModelesVenice.liste.length === 0
+      || (now - cacheModelesVenice.ts) >= CATALOGUE_TTL_MS
+      || (forcerRefresh && _peutForcerRefresh('venice'))
+    )
+  );
+  if (doitRafraichir) {
     try {
       const res = await axios.get("https://api.venice.ai/api/v1/models", {
         headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
@@ -292,17 +513,72 @@ async function getModelesVeniceActifs(filtreRegex = null) {
       const actifs = raw
         .filter(m => !m.type || m.type === "text")
         .map(m => String(m.id || "").trim())
-        .filter(Boolean);
+        .filter(id => id && !estModeleRetire('venice', id));
       if (actifs.length > 0) {
-        cacheModelesVenice = { ts: now, liste: [...new Set(actifs)] };
+        const uniq = [...new Set(actifs)];
+        cacheModelesVenice = { ts: now, liste: uniq };
+        _persisterCatalogueLive('venice', uniq);
         console.log(`🔮 [VENICE AUTO-DISCOVERY] ${cacheModelesVenice.liste.length} modèle(s) texte actif(s) détecté(s).`);
       }
     } catch (e) {
       console.warn("[VENICE MODELS LIST KO]", e.message);
     }
   }
-  const liste = cacheModelesVenice.liste;
+  const liste = cacheModelesVenice.liste.filter(id => !estModeleRetire('venice', id));
   return filtreRegex ? liste.filter(id => filtreRegex.test(id)) : liste;
+}
+
+async function getModelesMistralActifs(forcerRefresh = false) {
+  await synchroniserCataloguesFirebase(false);
+  const now = Date.now();
+  const envModRaw = String(MODEL_MISTRAL || "").trim();
+  const envMod = (envModRaw && !estModeleRetire('mistral', envModRaw)) ? envModRaw : "";
+
+  const doitRafraichir = Boolean(
+    MISTRAL_API_KEY
+    && (
+      cacheModelesMistral.liste.length === 0
+      || (now - cacheModelesMistral.ts) >= CATALOGUE_TTL_MS
+      || (forcerRefresh && _peutForcerRefresh('mistral'))
+    )
+  );
+  if (doitRafraichir) {
+    try {
+      const res = await axios.get("https://api.mistral.ai/v1/models", {
+        headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}` },
+        timeout: 8000
+      });
+      const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+      const exclus = /embed|ocr|moderation|voxtral|transcribe|audio|tts|vision-only/i;
+      const actifs = raw
+        .map(m => String(m.id || "").trim())
+        .filter(id => id && !exclus.test(id) && !estModeleRetire('mistral', id));
+      const scoreMis = (id) => {
+        let s = 0;
+        if (/-latest$/i.test(id)) s += 60;
+        if (/large/i.test(id)) s += 30;
+        else if (/medium/i.test(id)) s += 20;
+        else if (/small|nemo/i.test(id)) s += 15;
+        const mVer = String(id).match(/(\d+(?:\.\d+)?)/);
+        if (mVer) s += Math.min(40, parseFloat(mVer[1]) * 4);
+        return s;
+      };
+      if (actifs.length > 0) {
+        const tries = [...new Set([envMod, ...actifs].filter(Boolean))].sort((a, b) => scoreMis(b) - scoreMis(a));
+        cacheModelesMistral = { ts: now, liste: tries };
+        _persisterCatalogueLive('mistral', tries);
+        console.log(`🌪️ [MISTRAL AUTO-DISCOVERY] ${cacheModelesMistral.liste.length} modèle(s) texte actif(s) : ${cacheModelesMistral.liste.slice(0, 4).join(', ')}`);
+      }
+    } catch (e) {
+      console.warn("[MISTRAL MODELS LIST KO]", e.message);
+    }
+  }
+
+  const base = cacheModelesMistral.liste.length > 0
+    ? cacheModelesMistral.liste
+    : (envMod ? [envMod] : []);
+  const dispo = [...new Set([envMod, ...base].filter(Boolean))].filter(id => !estModeleRetire('mistral', id));
+  return _ordonnerParBandit('mistral_chat', 'mistral', dispo);
 }
 
 async function verifierBasculeEcoVenice(err) {
@@ -744,7 +1020,7 @@ async function approprierAvecVoixNyx({
       let usedModel = prov;
       if (prov === 'venice' && VENICE_API_KEY && !skipVenice) {
         out = await appelerVeniceMultiTour(MODEL_VENICE_CHAT, sysRevoix, [], promptRevoix, null, temperature, 8500, maxTokens);
-        usedModel = MODEL_VENICE_CHAT;
+        usedModel = _dernierAppelSucces.provider === 'venice' ? _dernierAppelSucces.model : (MODEL_VENICE_CHAT || 'venice');
       } else if (prov === 'gemini' && GEMINI_API_KEY_FREE) {
         const mods = (await getModelesGeminiActifs(GEMINI_API_KEY_FREE, false, 'chat', maxTokens + 300))
           .filter(m => !(prov === pExcl && m === excludeModel));
@@ -759,7 +1035,7 @@ async function approprierAvecVoixNyx({
         usedModel = _dernierAppelSucces.provider === 'openrouter' ? _dernierAppelSucces.model : (MODEL_OPENROUTER_CHAT || 'openrouter');
       } else if (prov === 'mistral' && MISTRAL_API_KEY) {
         out = await appelerMistral(sysRevoix, [], promptRevoix, Math.min(0.55, temperature), maxTokens, true);
-        usedModel = MODEL_MISTRAL || 'mistral';
+        usedModel = _dernierAppelSucces.provider === 'mistral' ? _dernierAppelSucces.model : (MODEL_MISTRAL || 'mistral');
       }
 
       const propre = String(out || '')
@@ -843,14 +1119,20 @@ let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
 let openRouterProviderCooldown = 0;
 let mistralProviderCooldown = 0;
 
-async function getModelesOpenRouterCandidats(modelCible) {
+async function getModelesOpenRouterCandidats(modelCible, forcerRefresh = false) {
+  await synchroniserCataloguesFirebase(false);
   const now = Date.now();
   const envOr = String(process.env.OPENROUTER_MODEL || "").trim();
   const filtreExclus = /embed|vision|whisper|tts|audio|music|lyria|image|video|guard|safeguard|gemma|gpt-oss|stealth\/tinsel|scaledown|reasoning|nemotron|granite|ministral|phi-|tiny|nano|(?:^|[-_/])(?:1|2|3|4)b(?:[-_:]|$)/i;
   const estIdSyntaxeOk = (id) => Boolean(id) && !id.startsWith('~') && !/\s/.test(id) && /^[a-z0-9_.-]+\/[a-z0-9_.:-]+$/i.test(id);
-  const estIdValide = (id) => estIdSyntaxeOk(id) && !filtreExclus.test(id);
+  const estIdValide = (id) => estIdSyntaxeOk(id) && !filtreExclus.test(id) && !estModeleRetire('openrouter', id);
 
-  if (cacheModelesOpenRouter.liste.length === 0 || (now - cacheModelesOpenRouter.ts) >= 60 * 60 * 1000) {
+  const doitRafraichir = (
+    cacheModelesOpenRouter.liste.length === 0
+    || (now - cacheModelesOpenRouter.ts) >= CATALOGUE_TTL_MS
+    || (forcerRefresh && _peutForcerRefresh('openrouter'))
+  );
+  if (doitRafraichir) {
     try {
       const res = await axios.get("https://openrouter.ai/api/v1/models", { timeout: 6000 });
       const raw = Array.isArray(res.data?.data) ? res.data.data : [];
@@ -861,20 +1143,27 @@ async function getModelesOpenRouterCandidats(modelCible) {
       const scoreOr = (id) => {
         let s = 0;
         if (/dolphin|hermes|uncensored|venice|mythomax|nous/i.test(id)) s += 100;
-        else if (/llama-3\.3-70b|llama-4|mistral/i.test(id)) s += 60;
-        if (/70b|32b|24b|27b/i.test(id)) s += 20;
+        else if (/llama|mistral|deepseek/i.test(id)) s += 55;
+        const mVer = String(id).match(/(?:llama|mistral|hermes|dolphin)[-_ ]?(\d+(?:\.\d+)?)/i);
+        if (mVer) s += Math.min(35, parseFloat(mVer[1]) * 6);
+        const mSize = String(id).match(/(?:^|[-_/])(\d+)b(?:[-_:]|$)/i);
+        if (mSize) {
+          const sz = parseInt(mSize[1], 10);
+          if (sz >= 70) s += 25;
+          else if (sz >= 24) s += 18;
+          else if (sz <= 9) s -= 25;
+        }
         if (/qwen|allam|glm/i.test(id)) s -= 80;
-        if (/(?:^|[-_/])(?:7|8|9)b(?:[-_:]|$)/i.test(id)) s -= 25;
         return s;
       };
       gratuits.sort((a, b) => scoreOr(b) - scoreOr(a));
 
       const base = [envOr, modelCible].filter(estIdValide);
       const tries = [...new Set([...base, ...gratuits].filter(estIdSyntaxeOk))];
-      const fusion = tries.length > 0 ? tries : ["openrouter/free"];
-      if (fusion.length > 0) {
-        cacheModelesOpenRouter = { ts: now, liste: fusion };
-        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${fusion.length} modèle(s) gratuit(s) texte : ${fusion.slice(0, 5).join(', ')}`);
+      if (tries.length > 0) {
+        cacheModelesOpenRouter = { ts: now, liste: tries };
+        _persisterCatalogueLive('openrouter', tries);
+        console.log(`🌐 [OPENROUTER AUTO-DISCOVERY] ${tries.length} modèle(s) gratuit(s) texte : ${tries.slice(0, 5).join(', ')}`);
       }
     } catch (e) {
       console.warn("[OPENROUTER MODELS LIST KO]", e.message);
@@ -882,8 +1171,8 @@ async function getModelesOpenRouterCandidats(modelCible) {
   }
 
   const pool = cacheModelesOpenRouter.liste.length > 0
-    ? cacheModelesOpenRouter.liste
-    : [...new Set([[envOr, modelCible].filter(estIdValide), "openrouter/free"].flat().filter(estIdSyntaxeOk))];
+    ? cacheModelesOpenRouter.liste.filter(id => !estModeleRetire('openrouter', id))
+    : [envOr, modelCible].filter(estIdValide);
 
   const dispo = pool.filter(m => (openRouterCooldowns[m] || 0) <= now && _estModeleOkEpisodes('openrouter', m));
   return _ordonnerParBandit('openrouter_chat', 'openrouter', dispo);
@@ -945,13 +1234,14 @@ async function appelerOpenRouter(systemInstruction, historiqueMessages, promptAc
         statusHttp: st || 0,
         erreur: err.response?.data?.error?.message || err.message
       });
-      if (st === 404) {
-        openRouterCooldowns[modele] = Date.now() + 6 * 60 * 60 * 1000;
+      const msgOrErr = err.response?.data?.error?.message || err.message || "";
+      if (estErreurModeleRetire(st, msgOrErr)) {
+        retirerModeleDefinitivement('openrouter', modele, msgOrErr || `HTTP ${st}`);
       } else if (st === 403 || st === 402 || st === 400) {
         openRouterCooldowns[modele] = Date.now() + 2 * 60 * 60 * 1000;
       } else if (st === 429) {
         nb429++;
-        openRouterCooldowns[modele] = Date.now() + (modele === "openrouter/free" ? 45 * 1000 : 90 * 1000);
+        openRouterCooldowns[modele] = Date.now() + 90 * 1000;
       } else if (st === 503 || err.code === 'ECONNABORTED') {
         openRouterCooldowns[modele] = Date.now() + 60 * 1000;
       }
@@ -980,34 +1270,63 @@ async function appelerMistral(systemInstruction, historiqueMessages, promptActue
   }
   messages.push({ role: "user", content: promptActuel });
 
+  const candidatsMistral = await getModelesMistralActifs(false);
+  if (candidatsMistral.length === 0) throw new Error("Aucun modèle Mistral actif découvert.");
   const tempMistral = Math.min(0.55, Number(temperature) || 0.45);
-  const t0 = Date.now();
-  try {
-    const res = await axios.post("https://api.mistral.ai/v1/chat/completions", {
-      model: MODEL_MISTRAL,
-      messages: messages,
-      temperature: tempMistral,
-      max_tokens: maxTokens
-    }, {
-      headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}`, 'Content-Type': 'application/json' },
-      timeout: 8000
-    });
-    const txt = res.data?.choices?.[0]?.message?.content || "";
-    _noterResultatLlm({ provider: 'mistral', model: MODEL_MISTRAL, tache: inclurePosture ? 'chat' : 'interne', succes: Boolean(txt.trim()), latenceMs: Date.now() - t0 });
-    return txt;
-  } catch (err) {
-    const st = err.response?.status;
-    _noterResultatLlm({ provider: 'mistral', model: MODEL_MISTRAL, tache: inclurePosture ? 'chat' : 'interne', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
-    if (st === 429) {
-      mistralProviderCooldown = Date.now() + 45 * 1000;
+  let derniereErr = null;
+
+  for (const modele of candidatsMistral.slice(0, 3)) {
+    const t0 = Date.now();
+    try {
+      const res = await axios.post("https://api.mistral.ai/v1/chat/completions", {
+        model: modele,
+        messages: messages,
+        temperature: tempMistral,
+        max_tokens: maxTokens
+      }, {
+        headers: { 'Authorization': `Bearer ${MISTRAL_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 8000
+      });
+      const txt = res.data?.choices?.[0]?.message?.content || "";
+      if (txt.trim()) {
+        _noterResultatLlm({ provider: 'mistral', model: modele, tache: inclurePosture ? 'chat' : 'interne', succes: true, latenceMs: Date.now() - t0 });
+        return txt;
+      }
+    } catch (err) {
+      derniereErr = err;
+      const st = err.response?.status;
+      const msgMis = err.response?.data?.message || err.response?.data?.error?.message || err.message || "";
+      _noterResultatLlm({ provider: 'mistral', model: modele, tache: inclurePosture ? 'chat' : 'interne', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: msgMis });
+      if (estErreurModeleRetire(st, msgMis)) {
+        retirerModeleDefinitivement('mistral', modele, msgMis || `HTTP ${st}`);
+        continue;
+      }
+      if (st === 429) {
+        mistralProviderCooldown = Date.now() + 45 * 1000;
+        throw err;
+      }
+      throw err;
     }
-    throw err;
   }
+  throw derniereErr || new Error("Tous les modèles Mistral ont échoué.");
 }
 
 async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, promptActuel, apiKey, maxTokens = 260, temp = 0.72, modelOverride = null, role = 'chat', inclurePosture = true) {
   if (!apiKey) throw new Error("Clé Gemini manquante.");
-  const modeleCible = modelOverride || MODEL_GEMINI || "gemini-2.5-flash";
+  let modeleCible = String(modelOverride || "").trim();
+  if (!modeleCible || estModeleGeminiObsolete(modeleCible)) {
+    if (modeleCible && estModeleGeminiObsolete(modeleCible)) {
+      console.warn(`⚠️ [GEMINI] Modèle obsolète ignoré (${modeleCible}) -> résolution dynamique.`);
+    }
+    const envValide = String(MODEL_GEMINI || "").trim();
+    if (envValide && !estModeleGeminiObsolete(envValide)) {
+      modeleCible = envValide;
+    } else {
+      const decouverts = await getModelesGeminiActifs(apiKey, false, role, Math.max(400, Number(maxTokens) || 400));
+      modeleCible = decouverts[0] || "";
+      if (!modeleCible) throw new Error("Aucun modèle Gemini actif découvert.");
+    }
+  }
 
   const contents = [];
   for (const m of (historiqueMessages || []).slice(-12)) {
@@ -1031,8 +1350,8 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
       ? Math.max(120, Number(maxTokens) || 240)
       : Math.max(Number(maxTokens) || 600, 1200);
     const genConfig = { temperature: temp, max_output_tokens: outTok };
-    // Coupe le budget de réflexion interne sur les modèles Flash 2.5 / 3 / 4 (jamais sur -pro ni 2.0/1.5)
-    if (/gemini-(?:2\.5|3|4)[^/]*flash/i.test(modeleCible) && !/\bpro\b|-pro/i.test(modeleCible)) {
+    // Coupe le budget de réflexion interne sur les modèles rapides (Flash / Neon / Hydrogen, hors -pro)
+    if (/(?:flash|neon|hydrogen)/i.test(modeleCible) && !/\bpro\b|-pro/i.test(modeleCible)) {
       genConfig.thinking_config = { thinking_budget: 0 };
     }
 
@@ -1080,7 +1399,10 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
     if (!String(err.message || '').startsWith('GEMINI_CORPO_BLOCK')) {
       _noterResultatLlm({ provider: 'gemini', model: modeleCible, tache: role, succes: false, latenceMs: Date.now() - t0, statusHttp: st || (err.code === 'ECONNABORTED' ? 408 : 0), erreur: msgApi });
     }
-    if (st === 429 || st === 404 || st === 503 || err.code === 'ECONNABORTED') {
+    if (estErreurModeleRetire(st, msgApi)) {
+      retirerModeleDefinitivement('gemini', modeleCible, msgApi || `HTTP ${st}`);
+      marquerCooldownGemini(modeleCible, st || 404, msgApi);
+    } else if (st === 429 || st === 503 || err.code === 'ECONNABORTED') {
       marquerCooldownGemini(modeleCible, st || 503, msgApi);
     }
     throw err;
@@ -1093,10 +1415,11 @@ let groqLastForcedRefreshTs = 0;
 
 async function getModelesGroqActifs(forcerRefresh = false) {
   if (!GROQ_API_KEY) return [];
+  await synchroniserCataloguesFirebase(false);
   const now = Date.now();
-  const estDispo = (m) => (groqModelesCooldowns[m] || 0) <= now && _estModeleOkEpisodes('groq', m);
+  const estDispo = (m) => !estModeleRetire('groq', m) && (groqModelesCooldowns[m] || 0) <= now && _estModeleOkEpisodes('groq', m);
 
-  const cacheValide = cacheModelesGroq.liste.length > 0 && (now - cacheModelesGroq.ts) < 60 * 60 * 1000;
+  const cacheValide = cacheModelesGroq.liste.length > 0 && (now - cacheModelesGroq.ts) < CATALOGUE_TTL_MS;
   if (cacheValide && !forcerRefresh) {
     const t1 = cacheModelesGroq.tier1.filter(estDispo);
     if (t1.length > 0) return _ordonnerParBandit('groq_chat', 'groq', t1);
@@ -1105,6 +1428,9 @@ async function getModelesGroqActifs(forcerRefresh = false) {
     if ((now - groqLastForcedRefreshTs) < 5 * 60 * 1000) return [];
     groqLastForcedRefreshTs = now;
   }
+
+  const envModRaw = String(MODEL_GROQ || "").trim();
+  const envMod = (envModRaw && !estModeleRetire('groq', envModRaw)) ? envModRaw : "";
 
   try {
     const res = await axios.get("https://api.groq.com/openai/v1/models", {
@@ -1116,26 +1442,34 @@ async function getModelesGroqActifs(forcerRefresh = false) {
     const filtreTier2 = /gpt-oss|qwen|gemma|allam/i;
     const actifsBruts = raw
       .map(m => String(m.id || "").trim())
-      .filter(id => id && !exclureStrict.test(id));
+      .filter(id => id && !exclureStrict.test(id) && !estModeleRetire('groq', id));
 
     const scoreModele = (id) => {
       let s = 0;
-      if (/llama-4|maverick|scout|llama-3\.3-70b|llama-3\.1-70b/i.test(id)) s += 90;
+      const mVer = String(id).match(/llama[-_ ]?(\d+(?:\.\d+)?)/i);
+      if (mVer) s += 45 + parseFloat(mVer[1]) * 12;
+      if (/maverick|scout/i.test(id)) s += 25;
       else if (/compound|kimi|deepseek|mistral/i.test(id)) s += 70;
-      else if (/70b|90b|120b/i.test(id)) s += 60;
+      const mSize = String(id).match(/(?:^|[-_/])(\d+)b(?:[-_:]|$)/i);
+      if (mSize) {
+        const sz = parseInt(mSize[1], 10);
+        if (sz >= 70) s += 60;
+        else if (sz >= 17) s += 20;
+        else s += 12;
+      }
       if (/versatile|instruct|chat/i.test(id)) s += 20;
-      if (/8b|17b|instant|flash|mini/i.test(id)) s += 15;
+      if (/instant|flash|mini/i.test(id)) s += 15;
       if (filtreTier2.test(id)) s -= 40;
       return s;
     };
 
-    const envMod = String(MODEL_GROQ || "").trim();
     const tous = [...new Set([envMod, ...actifsBruts].filter(Boolean))].sort((a, b) => scoreModele(b) - scoreModele(a));
     const tier1 = tous.filter(id => !filtreTier2.test(id));
     const tier2 = tous.filter(id => filtreTier2.test(id));
 
     if (tous.length > 0) {
       cacheModelesGroq = { ts: now, tier1, tier2, liste: tous };
+      _persisterCatalogueLive('groq', tous);
       console.log(`⚡ [GROQ AUTO-DISCOVERY] ${tous.length} modèle(s) (tier1=${tier1.length}, tier2=${tier2.length}) : ${tous.slice(0, 5).join(', ')}`);
       const dispT1 = tier1.filter(estDispo);
       if (dispT1.length > 0) return _ordonnerParBandit('groq_chat', 'groq', dispT1);
@@ -1145,15 +1479,8 @@ async function getModelesGroqActifs(forcerRefresh = false) {
   } catch (e) {
     console.warn("[GROQ MODELS LIST KO]", e.message);
   }
-  return [
-    MODEL_GROQ,
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant"
-  ]
-    .filter(Boolean)
-    .filter(estDispo);
+  const fallbackLive = [...new Set([envMod, ...cacheModelesGroq.liste].filter(Boolean))].filter(estDispo);
+  return _ordonnerParBandit('groq_chat', 'groq', fallbackLive);
 }
 
 async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, temperature = 0.15, maxTokens = 1500, inclurePosture = true) {
@@ -1201,9 +1528,9 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
         statusHttp: st || 0,
         erreur: err.response?.data?.error?.message || err.message
       });
-      if (st === 404) {
-        groqModelesCooldowns[modele] = Date.now() + 6 * 60 * 60 * 1000;
-        console.warn(`[GROQ] Modèle ${modele} retiré (404), mis en quarantaine (6h).`);
+      const msgGroq = err.response?.data?.error?.message || err.message || "";
+      if (estErreurModeleRetire(st, msgGroq)) {
+        retirerModeleDefinitivement('groq', modele, msgGroq || `HTTP ${st}`);
         continue;
       }
       if (st === 413 || st === 429 || st === 503 || err.code === 'ECONNABORTED') {
@@ -1234,8 +1561,9 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   contents.push({ role: "user", parts: partsActuelles });
 
   const actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
-  const modeleVision = actifsVision[0] || MODEL_GEMINI || "gemini-2.5-flash";
-  enregistrerBasculeMoteur(modeleVision.includes("4-") ? "Gemini-4-Neon" : (modeleVision.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite"), "perception multimodale", "vision");
+  const modeleVision = actifsVision[0] || "";
+  if (!modeleVision) throw new Error("Aucun modèle Gemini Vision actif découvert.");
+  enregistrerBasculeMoteur(formaterNomModeleGemini(modeleVision), "perception multimodale", "vision");
   const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
   const t0 = Date.now();
   try {
@@ -1253,13 +1581,23 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   } catch (err) {
     const st = err.response?.status;
     _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
-    if (st === 429 || st === 404 || st === 503) marquerCooldownGemini(modeleVision, st, err.message);
+    const msgVis = err.response?.data?.error?.message || err.message || "";
+    if (estErreurModeleRetire(st, msgVis)) {
+      retirerModeleDefinitivement('gemini', modeleVision, msgVis || `HTTP ${st}`);
+      marquerCooldownGemini(modeleVision, st || 404, msgVis);
+    } else if (st === 429 || st === 503) {
+      marquerCooldownGemini(modeleVision, st, msgVis);
+    }
     throw err;
   }
 }
 
 async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 9500, maxTokens = null) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
+  if (!model || estModeleRetire('venice', model)) {
+    const actifsVen = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i);
+    if (actifsVen.length > 0) model = actifsVen[0];
+  }
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
   for (const m of (historiqueMessages || []).slice(-20)) {
@@ -1291,8 +1629,11 @@ async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessag
     return outVen;
   } catch (errVenice) {
     _noterResultatLlm({ provider: 'venice', model, tache: 'chat', succes: false, latenceMs: Date.now() - t0Ven, statusHttp: errVenice?.response?.status || 0, erreur: errVenice.message });
-    if (errVenice?.response?.status === 404) {
-      const actifsVenice = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i);
+    const stVen = errVenice?.response?.status;
+    const msgVen = errVenice?.response?.data?.error?.message || errVenice.message || "";
+    if (estErreurModeleRetire(stVen, msgVen)) {
+      retirerModeleDefinitivement('venice', model, msgVen || `HTTP ${stVen}`);
+      const actifsVenice = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i, true);
       const secours = actifsVenice.find(id => id !== model);
       if (secours) {
         console.warn(`[VENICE AUTO-HEAL] Modèle ${model} retiré (404) -> bascule auto sur ${secours}`);
@@ -1747,7 +2088,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
         try {
           const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, tempDiscussion, modGem);
           if (res && res.trim().length > 0) {
-            const nomPropre = modGem.includes("4-carbon") ? "Gemini-4-Carbon" : (modGem.includes("4-neon") ? "Gemini-4-Neon" : (modGem.includes("3.8") ? "Gemini-3.8-Flash" : "Gemini-3.5-Flash-Lite"));
+            const nomPropre = formaterNomModeleGemini(modGem);
             return finaliserReponseDiscussion(res, nomPropre, raisonFallback || "nominal", "courant", "gemini");
           }
         } catch (eGF) {
@@ -1823,9 +2164,13 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
   if (!skipVenice && GEMINI_API_KEY_PAID && GEMINI_API_KEY_PAID !== GEMINI_API_KEY_FREE) {
     try {
-      const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_PAID, plafondTokens, tempDiscussion);
-      if (res && res.trim().length > 0) {
-        return finaliserReponseDiscussion(res, "Gemini-3.5-Flash-Lite", "secours clé Gemini secondaire", "courant", "gemini");
+      const candidatsPaid = await getModelesGeminiActifs(GEMINI_API_KEY_PAID, false);
+      const modPaid = candidatsPaid[0] || "";
+      if (modPaid) {
+        const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_PAID, plafondTokens, tempDiscussion, modPaid);
+        if (res && res.trim().length > 0) {
+          return finaliserReponseDiscussion(res, formaterNomModeleGemini(modPaid), "secours clé Gemini secondaire", "courant", "gemini");
+        }
       }
     } catch (eGP) {}
   }
@@ -1864,7 +2209,7 @@ async function appelerCascadeCode(systemBase, historique, prompt, plafondTokens 
       try {
         const res = await appelerGoogleGeminiTexte(systemBase, historique, prompt, GEMINI_API_KEY_FREE, plafondTokens, 0.45, modGem);
         if (res && res.trim().length > 0) {
-          enregistrerBasculeMoteur("Gemini-4-Carbon", "mode code / architecture", "code");
+          enregistrerBasculeMoteur(formaterNomModeleGemini(modGem), "mode code / architecture", "code");
           return res;
         }
       } catch (e3) {
@@ -2009,7 +2354,13 @@ module.exports = {
   appelerOpenRouter,
   appelerMistral,
   getModelesGeminiActifs,
+  estModeleGeminiObsolete,
+  formaterNomModeleGemini,
   getModelesVeniceActifs,
+  getModelesMistralActifs,
+  retirerModeleDefinitivement,
+  estModeleRetire,
+  synchroniserCataloguesFirebase,
   appelerGoogleGeminiTexte,
   appelerGroq,
   appelerGoogleGeminiVision,

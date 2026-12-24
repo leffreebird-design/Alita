@@ -130,10 +130,12 @@ const {
   resoudreAvecDoubleVerification,
   encapsulerContenuExterne,
   approprierAvecVoixNyx,
+  getModelesVeniceActifs,
   getResumeVoixModeles,
   obtenirApercuVoix,
   resetReputationVoix,
   synchroniserReputationVoixFirebase,
+  synchroniserCataloguesFirebase,
   setEpisodesEngine,
   setGenomeEngine
 } = require('./nyx_llm');
@@ -4067,18 +4069,17 @@ RÈGLES STRICTES :
     }
     let modelesVeniceGemini = [];
     try {
-      const resMods = await axios.get("https://api.venice.ai/api/v1/models", {
-        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
-        timeout: 6000
-      });
-      const listeVenice = Array.isArray(resMods.data?.data) ? resMods.data.data : [];
-      modelesVeniceGemini = listeVenice
-        .map(m => String(m.id || "").trim())
-        .filter(id => /gemini/i.test(id));
-      modelesVeniceGemini.sort((a, b) => {
-        const score = (id) => (/gemini-4/i.test(id) ? 30 : 0) + (/hydrogen|flash|3-8/i.test(id) ? 20 : 0) + (/neon|carbon|pro/i.test(id) ? 10 : 0);
-        return score(b) - score(a);
-      });
+      modelesVeniceGemini = await getModelesVeniceActifs(/gemini/i);
+      const scoreVenGem = (id) => {
+        let s = 0;
+        const mVer = String(id || "").match(/gemini-(\d+(?:[.-]\d+)?)/i);
+        if (mVer) s += parseFloat(mVer[1].replace('-', '.')) * 20;
+        else if (/latest/i.test(id)) s += 90;
+        if (/hydrogen|flash/i.test(id)) s += 20;
+        if (/neon|carbon|pro/i.test(id)) s += 10;
+        return s;
+      };
+      modelesVeniceGemini.sort((a, b) => scoreVenGem(b) - scoreVenGem(a));
     } catch (eListV) {
       console.warn("[DEMO VENICE MODELS]", eListV.message);
     }
@@ -4086,9 +4087,6 @@ RÈGLES STRICTES :
     const candidatsVeniceGemini = [...new Set([
       process.env.MODEL_VENICE_GEMINI,
       ...modelesVeniceGemini,
-      "gemini-4-hydrogen",
-      "gemini-3-8-flash",
-      "gemini-4-neon",
       MODEL_VENICE_CHAT
     ].filter(Boolean))];
 
@@ -4412,6 +4410,9 @@ app.listen(PORT, '0.0.0.0', async () => {
   await restaurerIdentiteEtTemperament();
   if (typeof synchroniserReputationVoixFirebase === 'function') {
     synchroniserReputationVoixFirebase(true).catch(() => {});
+  }
+  if (typeof synchroniserCataloguesFirebase === 'function') {
+    synchroniserCataloguesFirebase(true).catch(() => {});
   }
   if (nyxEpisodes && typeof nyxEpisodes.synchroniserSanteDepuisCloud === 'function') {
     nyxEpisodes.synchroniserSanteDepuisCloud()
