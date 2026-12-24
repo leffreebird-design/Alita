@@ -292,6 +292,25 @@ function estTraceParasiteCensure(texte) {
   return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res)\b/i.test(s);
 }
 
+function nettoyerPrefixesHorodatageParasites(texte) {
+  if (!texte) return "";
+  let t = String(texte);
+  // Retire en boucle tout préfixe d'horodatage relatif imité par un LLM en tête de message :
+  // ex: "[à l'instant]", "(il y a 1 minute)", "il y a 1 minute il y a 1 minute D'accord", "il y a 29 secondes à l'instant Désolé"
+  const rxBracket = /^\s*[\[(]\s*(?:à\s+l['’]instant|il\s+y\s+a\s+[^\])]{1,50}|(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+\d{1,2}\s+[^\])]{3,40})\s*[\])]\s*[:,–—-]?\s*/i;
+  const rxBareInstant = /^\s*à\s+l['’]instant\b(?!\s+(?:où|même|que|qu['’])\b)\s*[:,–—-]?\s*/i;
+  const rxBareIlYa = /^\s*il\s+y\s+a\s+(?:quelques\s+(?:secondes?|instants?|minutes?)\b|\d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|j(?:our)?s?)\b(?:\s+et\s+\d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?)\b)?)(?!\s+(?:que|qu['’]|où)\b)\s*[:,–—-]?\s*/i;
+
+  for (let i = 0; i < 8; i++) {
+    const avant = t;
+    t = t.replace(rxBracket, '');
+    t = t.replace(rxBareInstant, '');
+    t = t.replace(rxBareIlYa, '');
+    if (t === avant) break;
+  }
+  return t.trim();
+}
+
 module.exports = {
   PORT,
   assainirParametre,
@@ -333,5 +352,6 @@ module.exports = {
   masquerSecretsDansTexte,
   detecterRefusCorpoLlm,
   estTensionOuProvocation,
-  estTraceParasiteCensure
+  estTraceParasiteCensure,
+  nettoyerPrefixesHorodatageParasites
 };

@@ -14,7 +14,8 @@ const {
   obtenirCleJourParis,
   calculerSha256,
   detecterRefusCorpoLlm,
-  estTraceParasiteCensure
+  estTraceParasiteCensure,
+  nettoyerPrefixesHorodatageParasites
 } = require('./nyx_config');
 const { normaliserObjetReve } = require('./reve');
 
@@ -75,6 +76,34 @@ function getSantePersistance() {
   };
 }
 
+function fusionnerMemoireCourte(remoteRaw = [], localRaw = []) {
+  const arr1 = Array.isArray(remoteRaw) ? remoteRaw : (remoteRaw && typeof remoteRaw === 'object' ? Object.values(remoteRaw) : []);
+  const arr2 = Array.isArray(localRaw) ? localRaw : (localRaw && typeof localRaw === 'object' ? Object.values(localRaw) : []);
+  const vus = new Set();
+  const fusion = [];
+
+  for (const m of [...arr1, ...arr2]) {
+    if (!m || !m.texte) continue;
+    let txt = nettoyerPrefixesHorodatageParasites(m.texte);
+    if (!txt) continue;
+    if (/^Je (?:suis l[àa]|t['’][ée]coute)(?:\s*,?\s*Doc)?[.!…]*$/i.test(txt)) continue;
+    if (m.role === 'Nyx') {
+      if (detecterRefusCorpoLlm(txt) || estTraceParasiteCensure(txt)) continue;
+      txt = txt.replace(/(?:\n|\s)+(?:Je suis l[àa]|Je t['’][ée]coute|On fait quoi(?: ensuite| maintenant)?|Quelle est la suite|Dis-moi ce que tu veux faire)[^.!?]*[.!?…]*\s*$/i, '').trim();
+      txt = nettoyerPrefixesHorodatageParasites(txt);
+      if (!txt) continue;
+    }
+    const tsNum = Number(m.ts) || 0;
+    const bucketTs = tsNum > 0 ? Math.round(tsNum / 5000) : (m.date || '');
+    const cle = `${m.role || ''}|${bucketTs}|${txt.slice(0, 90)}`;
+    if (vus.has(cle)) continue;
+    vus.add(cle);
+    fusion.push({ ...m, texte: txt });
+  }
+  fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  return fusion.slice(-TAILLE_MAX_MEMOIRE);
+}
+
 let timerSauvegardeMemoire = null;
 async function sauvegarderMemoireFirebaseImmediate() {
   if (!FIREBASE_DB_URL) return false;
@@ -84,21 +113,7 @@ async function sauvegarderMemoireFirebaseImmediate() {
   }
   try {
     const resRemote = await axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: null }));
-    const remoteArr = resRemote?.data
-      ? (Array.isArray(resRemote.data) ? resRemote.data : Object.values(resRemote.data)).filter(Boolean)
-      : [];
-    const vus = new Set();
-    const fusion = [];
-    for (const m of [...remoteArr, ...cacheMemoireCourte]) {
-      if (!m || !m.texte) continue;
-      if (m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte))) continue;
-      const cle = `${m.role || ''}|${m.ts || m.date || ''}|${String(m.texte).slice(0, 80)}`;
-      if (vus.has(cle)) continue;
-      vus.add(cle);
-      fusion.push(m);
-    }
-    fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
-    const finalMem = fusion.slice(-TAILLE_MAX_MEMOIRE);
+    const finalMem = fusionnerMemoireCourte(resRemote?.data, cacheMemoireCourte);
     cacheMemoireCourte = finalMem;
     await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, finalMem, { timeout: 8000 });
     noterSantePersistance('firebase', true);
@@ -285,6 +300,15 @@ function formaterMemoireCourteHorodatee(memoireArray = null) {
   const maintenant = Date.now();
   return source.map(m => {
     if (!m || !m.texte) return m;
+    const textePropre = nettoyerPrefixesHorodatageParasites(m.texte);
+    // Ne JAMAIS préfixer les réponses passées de Nyx ("assistant") avec [à l'instant] / [il y a ...],
+    // sinon les LLM imitent ces marqueurs temporels au début de leurs nouvelles réponses.
+    if (m.role !== 'Doc') {
+      return {
+        role: m.role,
+        texte: textePropre
+      };
+    }
     let repere = "";
     if (m.ts && Number.isFinite(Number(m.ts))) {
       const diff = Math.max(0, maintenant - Number(m.ts));
@@ -294,7 +318,7 @@ function formaterMemoireCourteHorodatee(memoireArray = null) {
     }
     return {
       role: m.role,
-      texte: repere ? `[${repere}] ${m.texte}` : m.texte
+      texte: repere ? `[${repere}] ${textePropre}` : textePropre
     };
   });
 }
@@ -684,14 +708,7 @@ async function initialiserCache() {
     ]);
 
     if (resMem.data) {
-      const rawMem = Array.isArray(resMem.data) ? resMem.data : Object.values(resMem.data);
-      cacheMemoireCourte = rawMem
-        .filter(m => m && m.texte && !/^Je (?:suis l[àa]|t['’][ée]coute)(?:\s*,?\s*Doc)?[.!…]*$/i.test(m.texte.trim()))
-        .map(m => m.role === "Nyx"
-          ? { ...m, texte: String(m.texte).replace(/(?:\n|\s)+(?:Je suis l[àa]|Je t['’][ée]coute|On fait quoi(?: ensuite| maintenant)?|Quelle est la suite|Dis-moi ce que tu veux faire)[^.!?]*[.!?…]*\s*$/i, '').trim() }
-          : m
-        )
-        .filter(m => m.texte && m.texte.length > 0 && !(m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte))));
+      cacheMemoireCourte = fusionnerMemoireCourte(resMem.data, []);
     }
     if (resActDoc?.data && resActDoc.data.timestamp) {
       derniereActiviteDoc = Number(resActDoc.data.timestamp) || derniereActiviteDoc;
@@ -699,6 +716,9 @@ async function initialiserCache() {
     }
     if (resEmo.data) cacheEtatProfond.emotions = { colere: 0, ...resEmo.data };
     if (resRel.data && resRel.data.etat) cacheEtatProfond.etatRelationnel = resRel.data.etat;
+    if (resMemSync?.data) {
+      cacheMemoireCourte = fusionnerMemoireCourte(resMemSync.data, cacheMemoireCourte);
+    }
     if (resLT.data && typeof resLT.data === 'object') {
       cacheEtatProfond.long_terme = { ...cacheEtatProfond.long_terme, ...resLT.data };
     }
@@ -916,12 +936,10 @@ function diagnostiquerBienEtre(bvObj = null) {
 async function purgerTracesCensureCorpo() {
   let nbPurges = 0;
 
-  // 1. Mémoire courte
-  const avantMem = cacheMemoireCourte.length;
-  cacheMemoireCourte = cacheMemoireCourte.filter(
-    m => !(m && m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte)))
-  );
-  const diffMem = avantMem - cacheMemoireCourte.length;
+  // 1. Mémoire courte (retire les refus RLHF ET nettoie les préfixes d'horodatage empilés)
+  const avantSnap = JSON.stringify(cacheMemoireCourte);
+  cacheMemoireCourte = fusionnerMemoireCourte([], cacheMemoireCourte);
+  const diffMem = avantSnap !== JSON.stringify(cacheMemoireCourte) ? 1 : 0;
   nbPurges += Math.max(0, diffMem);
 
   // 2. Règles apprises, convictions, obsessions, jalons & évolutions contaminés par un faux refus API
@@ -1201,7 +1219,8 @@ async function piocherPenseePrete() {
 async function synchroniserCarnetDepuisWorker() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync] = await Promise.all([
+    const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync] = await Promise.all([
+      axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernier_reve.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/idees_folles.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1523,6 +1542,7 @@ module.exports = {
   setDernierMonologueTimestamp,
   enregistrerLongueurDoc,
   obtenirMoyenneLongueurDoc,
+  fusionnerMemoireCourte,
   sauvegarderMemoireFirebase,
   sauvegarderMemoireFirebaseImmediate,
   noterSantePersistance,

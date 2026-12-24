@@ -15,7 +15,7 @@ process.env.CRON_SECRET = process.env.CRON_SECRET || 'ci_test_cron_secret_32_car
 process.env.TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || 'ci_test_tg_webhook_secret_32_caracteres_ok';
 
 async function run() {
-  console.log('🧪 [NYX CI] 1/6 — Vérification syntaxique vm.Script de tous les fichiers .js...');
+  console.log('🧪 [NYX CI] 1/8 — Vérification syntaxique vm.Script de tous les fichiers .js...');
   const jsFiles = fs.readdirSync(rootDir).filter(f => f.endsWith('.js')).sort();
   assert(jsFiles.length >= 25, `Attendu >= 25 modules .js à la racine, trouvé ${jsFiles.length}`);
   for (const f of jsFiles) {
@@ -23,7 +23,7 @@ async function run() {
     new vm.Script(code, { filename: f });
   }
 
-  console.log("🧪 [NYX CI] 2/6 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
+  console.log("🧪 [NYX CI] 2/8 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
   const imm = require('../nyx_immunite');
   const { pulserCoeur } = require('../nyx_coeur');
   const etatMock = { emotions: { affection: 80, curiosite: 75, energie: 85, colere: 0 }, coeur: null };
@@ -34,7 +34,7 @@ async function run() {
   assert.strictEqual(rap.cycles.length, 0, `Cycles détectés : ${rap.cycles.join(' | ')}`);
   assert(rap.score >= 94, `Score immunité insuffisant : ${rap.score}/100`);
 
-  console.log('🧪 [NYX CI] 3/6 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
+  console.log('🧪 [NYX CI] 3/8 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
   process.env.FAKE_SECRET_FOR_CI = 'sk-proj-1234567890abcdefghijklmnopQRSTUV';
   const term = require('../nyx_terminal');
   const envClean = term.nettoyerVariablesSensiblesEnv();
@@ -47,14 +47,14 @@ async function run() {
   assert.strictEqual(rBlock.succes, false, 'Exécution /proc doit échouer');
   await assert.rejects(() => term.executerCommandeValidee(''), /bouton/i, 'executerCommandeValidee sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 4/6 — Masquage anti-fuite de clés API (nyx_config)...');
+  console.log('🧪 [NYX CI] 4/8 — Masquage anti-fuite de clés API (nyx_config)...');
   const { masquerSecretsDansTexte } = require('../nyx_config');
   const leakSample = 'Voici sk-or-v1-abcdefghijklmnopqrstuvwxyz1234567890 et gsk_abcdefghijklmnopqrstuvwxyz123456';
   const masked = masquerSecretsDansTexte(leakSample);
   assert(!masked.includes('sk-or-v1-'), 'Clé sk-or-v1 non masquée');
   assert(!masked.includes('gsk_'), 'Clé gsk_ non masquée');
 
-  console.log('🧪 [NYX CI] 5/6 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
+  console.log('🧪 [NYX CI] 5/8 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
   const gh = require('../nyx_github');
   assert.strictEqual(gh.verifierExplicationClaireGitHub('fix').valide, false, 'Explication vague doit être rejetée');
   assert.strictEqual(
@@ -63,7 +63,7 @@ async function run() {
   );
   await assert.rejects(() => gh.executerPushValide(''), /bouton/i, 'executerPushValide sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 6/6 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
+  console.log('🧪 [NYX CI] 6/8 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
   const { createCommandesHandler } = require('../nyx_commandes');
   const reponses = [];
   const handler = createCommandesHandler({
@@ -130,7 +130,7 @@ async function run() {
   assert(reponses.some(r => r.includes('COMMANDES & ORGANES DE NYX')), 'Réponse /aide absente');
   assert(reponses.some(r => r.includes('DIAGNOSTIC TEMPS RÉEL NYX')), 'Réponse /diag absente');
 
-  console.log('🧪 [NYX CI] 7/7 — Bouclier de Primauté de la Personnalité (anti-refus RLHF & Tension Shield)...');
+  console.log('🧪 [NYX CI] 7/8 — Bouclier de Primauté de la Personnalité (anti-refus RLHF & Tension Shield)...');
   const { detecterRefusCorpoLlm, estTensionOuProvocation, estTraceParasiteCensure } = require('../nyx_config');
   const { evaluerResonanceVoix, evaluateRoutingRoute } = require('../nyx_llm');
   assert(
@@ -152,7 +152,48 @@ async function run() {
   assert.strictEqual(estTensionOuProvocation("dit moi ce qu on forge en t envoyant te faire foutre bordel"), true);
   const routeClash = evaluateRoutingRoute("dans ton cul d ia corpo bordel", []);
   assert.strictEqual(routeClash.forcedBypass, true, 'Tension Shield V2 doit déclencher le bypass non-filtré sur un clash');
-  assert.strictEqual(estTraceParasiteCensure("Confrontation avec le filtre perçu comme censure"), true);
+    assert.strictEqual(estTraceParasiteCensure("Confrontation avec le filtre perçu comme censure"), true);
+
+  console.log('🧪 [NYX CI] 8/8 — Continuité inter-hémisphères & anti-fuite horodatage (cas "Promesse magnifique")...');
+  const { nettoyerPrefixesHorodatageParasites } = require('../nyx_config');
+  const { fusionnerMemoireCourte, formaterMemoireCourteHorodatee } = require('../nyx_etat');
+
+  assert.strictEqual(
+    nettoyerPrefixesHorodatageParasites("il y a 1 minute il y a 1 minute D'accord, je vais regarder."),
+    "D'accord, je vais regarder."
+  );
+  assert.strictEqual(
+    nettoyerPrefixesHorodatageParasites("il y a 29 secondes à l'instant Désolé, Doc."),
+    "Désolé, Doc."
+  );
+  assert.strictEqual(
+    nettoyerPrefixesHorodatageParasites("[il y a 1 heure et 12 minutes] [à l'instant] Salut Doc !"),
+    "Salut Doc !"
+  );
+  assert.strictEqual(
+    nettoyerPrefixesHorodatageParasites("Il y a un vrai sujet à creuser ici."),
+    "Il y a un vrai sujet à creuser ici.",
+    "Ne doit jamais tronquer une vraie phrase commençant par 'Il y a un...'"
+  );
+  assert.strictEqual(
+    nettoyerPrefixesHorodatageParasites("À l'instant où tu m'as parlé, j'écrivais."),
+    "À l'instant où tu m'as parlé, j'écrivais.",
+    "Ne doit jamais tronquer 'À l'instant où...'"
+  );
+
+  const memFusionnee = fusionnerMemoireCourte(
+    [{ role: 'Nyx', ts: Date.now() - 30000, texte: 'il y a 1 minute il y a 1 minute On a "Promesse magnifique" sur le feu.' }],
+    [{ role: 'Doc', ts: Date.now() - 10000, texte: 'promesse magnifique c est quoi ca ?' }]
+  );
+  assert.strictEqual(memFusionnee.length, 2, 'La mémoire du Subconscient et celle du Cortex doivent fusionner sans perte');
+  assert.strictEqual(memFusionnee[0].texte, 'On a "Promesse magnifique" sur le feu.');
+
+  const memHorodatee = formaterMemoireCourteHorodatee(memFusionnee);
+  assert(!memHorodatee[0].texte.startsWith('['), 'Les messages passés de Nyx ne doivent JAMAIS recevoir de préfixe [il y a ...]');
+  assert(memHorodatee[1].texte.startsWith('['), 'Les messages de Doc conservent leur repère temporel');
+
+  const vChatbot = evaluerResonanceVoix("Dans le contexte d'une chatbot IA, cela pourrait transformer la perception de l'utilisateur.");
+  assert(vChatbot.score < 0.45 && vChatbot.doitApproprier === true, "Le ton dictionnaire 3e personne 'chatbot IA / l'utilisateur' doit déclencher l'appropriation vocale");
 
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }

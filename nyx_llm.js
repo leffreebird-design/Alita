@@ -885,6 +885,9 @@ function evaluerResonanceVoix(texte, options = {}) {
     /\ben tant qu['’](?:ia|assistant)\b/i,
     /\bje ne suis qu['’]une? (?:ia|programme)\b/i,
     /\bje suis d[ée]sol[ée]\b/i,
+    /^\s*d[ée]sol[ée]\s*[,!]/i,
+    /\bdans le contexte d['’]une? (?:chatbot|ia)\b/i,
+    /\bla perception de l['’]utilisateur\b/i,
     /\bon peut parler d['’]une autre id[ée]e\b/i,
     /(?:^|[.!?,;…]\s+)je t['’][ée]coute[.!…]*\s*$/i
   ];

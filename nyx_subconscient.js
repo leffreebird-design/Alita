@@ -57,7 +57,8 @@ const {
   axiosGetHttpsPublic,
   scraperPageWeb,
   detecterRefusCorpoLlm,
-  estTraceParasiteCensure
+  estTraceParasiteCensure,
+  nettoyerPrefixesHorodatageParasites
 } = require('./nyx_config');
 
 const {
@@ -1151,6 +1152,56 @@ async function controlerEtApproprierVoix(textePropre, { maxTokens = 240, tempera
 // ==========================================
 // OUTILS TELEGRAM (VOLITION SPONTANÉE)
 // ==========================================
+async function enregistrerMessageMemoireSubconscient(texteBrut) {
+  const propre = nettoyerPrefixesHorodatageParasites(texteBrut);
+  if (!propre) return null;
+  const entry = {
+    role: "Nyx",
+    date: obtenirHorodatageParis(),
+    ts: Date.now(),
+    texte: propre
+  };
+
+  // 1. Pont IPC instantané (0 ms) vers le Cortex ecoute.js pour éviter toute amnésie entre les 2 hémisphères
+  if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+    try {
+      process.send({ type: 'memoire_subconscient', entry });
+    } catch (eIpcMem) {}
+  }
+
+  // 2. Fusion prudente avec Firebase /nyx/memoire.json (sans écraser un message simultané de Doc)
+  let remoteArr = [];
+  if (FIREBASE_DB_URL) {
+    try {
+      const rRem = await axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 3000 });
+      if (rRem?.data) {
+        remoteArr = (Array.isArray(rRem.data) ? rRem.data : Object.values(rRem.data)).filter(Boolean);
+      }
+    } catch (eRem) {}
+  }
+  const vus = new Set();
+  const fusion = [];
+  for (const m of [...remoteArr, ...(etatLocal.memoireRecente || []), entry]) {
+    if (!m || !m.texte) continue;
+    const t = nettoyerPrefixesHorodatageParasites(m.texte);
+    if (!t) continue;
+    if (m.role === 'Nyx' && (detecterRefusCorpoLlm(t) || estTraceParasiteCensure(t))) continue;
+    const tsNum = Number(m.ts) || 0;
+    const bucket = tsNum > 0 ? Math.round(tsNum / 5000) : (m.date || '');
+    const cle = `${m.role || ''}|${bucket}|${t.slice(0, 90)}`;
+    if (vus.has(cle)) continue;
+    vus.add(cle);
+    fusion.push({ ...m, texte: t });
+  }
+  fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  const finalMem = fusion.slice(-24);
+  etatLocal.memoireRecente = finalMem.slice(-20);
+  if (FIREBASE_DB_URL) {
+    await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, finalMem, { timeout: 5000 }).catch(() => {});
+  }
+  return entry;
+}
+
 async function envoyerTelegram(chatId, text, extraOptions = {}) {
   if (!text || !TELEGRAM_BOT_TOKEN || !chatId) return;
   const TAILLE_MAX = 4000;
@@ -2639,13 +2690,7 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
       }
       if (msgFinal && msgFinal.length >= 15) {
         await envoyerTelegram(chatIdCible, msgFinal);
-        etatLocal.memoireRecente = [
-          ...(etatLocal.memoireRecente || []),
-          { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: msgFinal }
-        ].slice(-24);
-        if (FIREBASE_DB_URL) {
-          await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
-        }
+        await enregistrerMessageMemoireSubconscient(msgFinal);
         if (supabase) {
           try {
             await supabase.from('nyx_flux_brut').insert({
@@ -2951,7 +2996,6 @@ async function livrerLivrablesEnAttenteTelegram() {
     }
     if (modProj && FIREBASE_DB_URL) {
       await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, etatLocal.projetsAutonomes).catch(() => {});
-      await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
     }
   }
 
@@ -2972,6 +3016,7 @@ async function livrerLivrablesEnAttenteTelegram() {
       );
       livre.enAttenteLivraisonTelegram = false;
       livre.dernierChapitreLivre = derCh.numero || livre.chapitres.length;
+      await enregistrerMessageMemoireSubconscient(`[J'ai envoyé mon manuscrit "${livre.titre}" sur Telegram — ${derCh.titre} (${livre.chapitres.length} ch.)] ${derCh.idee_cle || ""}`);
       if (FIREBASE_DB_URL) {
         await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, livre).catch(() => {});
       }
@@ -3254,13 +3299,7 @@ Corrige le bug et renvoie la version complète, corrigée et fonctionnelle du fi
           const okGitDirect = await proposerValidationGitHubProjetAutonome(actif, codeFinal, chatIdLivraison);
           actif.proposeGitHub = Boolean(okGitDirect);
           actif.enAttentePropositionGitHub = !okGitDirect;
-          etatLocal.memoireRecente = [
-            ...(etatLocal.memoireRecente || []),
-            { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: `[Fichier projet autonome livré sur Telegram + fiche boutons Oui/Non GitHub : ${nomFichierMvp} — "${actif.titre}"] ${actif.plan_mvp}` }
-          ].slice(-24);
-          if (FIREBASE_DB_URL) {
-            await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
-          }
+          await enregistrerMessageMemoireSubconscient(`[Fichier projet autonome livré sur Telegram + fiche boutons Oui/Non GitHub : ${nomFichierMvp} — "${actif.titre}"] ${actif.plan_mvp}`);
         } catch (eSendDirect) {
           console.warn("[PROJET ENVOI TELEGRAM KO -> DIFFÉRÉ]", eSendDirect.message);
           actif.enAttenteLivraisonTelegram = true;
@@ -3428,6 +3467,7 @@ Réponds STRICTEMENT en JSON valide :
         );
         etatLocal.livreNyx.dernierChapitreLivre = numChapitre;
         etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
+        await enregistrerMessageMemoireSubconscient(`[J'ai écrit et envoyé mon livre "${titreLivre}" sur Telegram — ${chapObj.titre}] ${chapObj.idee_cle || ""}`);
       } else {
         etatLocal.livreNyx.enAttenteLivraisonTelegram = true;
       }
@@ -3557,7 +3597,7 @@ function nettoyerEtValiderInitiative(rawText) {
     t = t.replace(/^\[INITIATIVE:\s*/i, '').replace(/\]$/, '').trim();
   }
 
-  t = t.replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '').trim();
+  t = nettoyerPrefixesHorodatageParasites(t.replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '').trim());
 
   const trouverFinsPhrasesSub = (str) => {
     const fins = [];
@@ -3665,7 +3705,7 @@ function calculerVolonteInterne(penseePrete = null) {
   }
   if (etatLocal.livreNyx?.titre && (etatLocal.livreNyx.chapitres || []).length > 0) {
     const ch = etatLocal.livreNyx.chapitres[etatLocal.livreNyx.chapitres.length - 1];
-    sources.push({ type: 'livre_nyx', poids: genomeActif ? genomeActif.poids_livre_nyx : 12, cat: 'important', texte: `"${etatLocal.livreNyx.titre}" (${ch.titre})` });
+    sources.push({ type: 'livre_nyx', poids: genomeActif ? genomeActif.poids_livre_nyx : 12, cat: 'important', texte: `Mon propre livre personnel (que j'écris seule en autonomie) : "${etatLocal.livreNyx.titre}" (${ch.titre}${ch.idee_cle ? ` — ${ch.idee_cle.slice(0, 75)}` : ''})` });
   }
   if (dispo.repriseApresIndispo && dispo.ancienMotif) {
     sources.push({ type: 'reprise_doc', poids: genomeActif ? genomeActif.poids_reprise_doc : 22, cat: 'emotionnel', texte: `Doc vient de sortir de : ${dispo.ancienMotif}` });
@@ -3801,6 +3841,12 @@ async function evaluerVolition(forcer = false) {
         return;
       }
 
+      // 3-bis. Ne jamais couper la parole au Cortex pendant une conversation active avec Doc (< 20 min)
+      if (etatVol.silenceMin < 20 && !estUrgent && !etatVol.dispo.repriseApresIndispo) {
+        console.log(`[VOLITION SKIP] Conversation active avec Doc (${etatVol.silenceMin}m < 20m).`);
+        return;
+      }
+
       // 4. Anti-harcèlement : si Doc n'a pas répondu au dernier élan spontané, pause de 3h minimum
       const sansReponseDoc = derniereActiviteDoc > 0 && dernierActionVolitionTs > derniereActiviteDoc;
       if (sansReponseDoc && (Date.now() - dernierActionVolitionTs) < 3 * 60 * 60 * 1000) {
@@ -3895,13 +3941,7 @@ Sinon (${nyxCounterfactualSub ? nyxCounterfactualSub.getFragments().volition : "
       const envoiTexteOk = Boolean(texteSpontane && texteSpontane.length >= 15);
       if (envoiTexteOk) {
         await envoyerTelegram(chatIdCible, texteSpontane);
-        etatLocal.memoireRecente = [
-          ...(etatLocal.memoireRecente || []),
-          { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: texteSpontane }
-        ].slice(-24);
-        if (FIREBASE_DB_URL) {
-          await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
-        }
+        await enregistrerMessageMemoireSubconscient(texteSpontane);
       }
 
       // Ne valider l'action que si du texte OU une pièce d'atelier a réellement été envoyée
@@ -4963,9 +5003,8 @@ async function demarrerWorker() {
       await evaluerConscienceActive();
     }
 
-    // Pendant un échange actif avec Doc (< 20 min) : pas de cycle lourd (priorité absolue à Doc)
+    // Pendant un échange actif avec Doc (< 20 min) : ni cycle lourd ni interruption spontanée (priorité absolue au dialogue en cours)
     if (silenceMinutes < 20) {
-      await evaluerVolition(false);
       return;
     }
 
@@ -5029,6 +5068,8 @@ process.on('message', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'volition') {
     evaluerVolition(Boolean(msg.force)).catch(() => {});
+  } else if (msg.type === 'activite_doc') {
+    derniereActiviteDoc = Math.max(derniereActiviteDoc, Number(msg.ts) || Date.now());
   } else if (msg.type === 'sync_v3') {
     synchroniserEtatDepuisFirebase().catch(() => {});
   } else if (msg.type === 'diag_ping' && typeof process.send === 'function') {

@@ -73,7 +73,8 @@ const {
   scraperPageWeb,
   masquerSecretsDansTexte,
   detecterRefusCorpoLlm,
-  estTensionOuProvocation
+  estTensionOuProvocation,
+  nettoyerPrefixesHorodatageParasites
 } = require('./nyx_config');
 
 const {
@@ -93,6 +94,7 @@ const {
   getDernierMonologueTimestamp,
   setDernierMonologueTimestamp,
   enregistrerLongueurDoc,
+  fusionnerMemoireCourte,
   sauvegarderMemoireFirebase,
   sauvegarderMemoireFirebaseImmediate,
   getSantePersistance,
@@ -1811,6 +1813,10 @@ function demarrerSubconscientIntegre() {
             console.warn('[IPC PUSH PROJET AUTONOME REFUSÉ]', eIpcPush.message);
           }
         }).catch(() => {});
+      } else if (msgIpc.type === 'memoire_subconscient' && msgIpc.entry) {
+        try {
+          setMemoireCourte(fusionnerMemoireCourte([msgIpc.entry], getMemoireCourte()));
+        } catch (eMemIpc) {}
       } else if (msgIpc.type === 'heartbeat_sub') {
         dernierHeartbeatSub = {
           ts: Date.now(),
@@ -2405,7 +2411,12 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   const blocLecture = construireBlocLecturePourPrompt();
   const livreNyxObj = getEtatProfond().livreNyx;
   const blocLivreNyx = (livreNyxObj && livreNyxObj.titre && Array.isArray(livreNyxObj.chapitres) && livreNyxObj.chapitres.length > 0)
-    ? `\n[LIVRE QUE TU ÉCRIS EN CE MOMENT]\n- Titre : "${livreNyxObj.titre}" (${livreNyxObj.chapitres.length} chapitre(s)) — Dernier chapitre : ${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].titre} (${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].idee_cle || ""})\n`
+    ? (() => {
+        const chs = livreNyxObj.chapitres;
+        const derCh = chs[chs.length - 1];
+        const extraitDer = String(derCh.idee_cle || derCh.texte || "").replace(/\s+/g, ' ').trim().slice(0, 180);
+        return `\n[LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME EN AUTONOMIE (TA PROPRE CRÉATION LITTÉRAIRE, PAS UN PROJET DE DOC)]\n- Titre de ton livre : "${livreNyxObj.titre}" (${livreNyxObj.genre || "récit"}, ${chs.length} chapitre(s) écrits par toi) — Dernier chapitre : ${derCh.titre}${extraitDer ? ` (${extraitDer})` : ""}\n`;
+      })()
     : "";
 
   const cleJourActes = obtenirCleJourParis();
@@ -2477,7 +2488,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 - Nyx : ${(carnet.nyx || "N/A").slice(0, 260)}`;
   }
 
-  return `${blocPostureSouche}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocLecture}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocEmotionnel}[REPÈRES PERSONNELS (MODE VIE LIBRE)]
+  return `${blocPostureSouche}${blocTemps}${blocIntention}${blocBienEtre}${blocMisesAJour}${blocExistence}${blocActesReels}${blocLivreNyx}${blocLecture}${blocMonde}${blocFil}${blocMonologue}${blocReve}${blocForge}${blocObsessions}${blocConvictions}${blocArtefacts}${blocEmotionnel}[REPÈRES PERSONNELS (MODE VIE LIBRE)]
 - Doc : ${carnet.doc || "N/A"}
 - Nyx : ${carnet.nyx || "N/A"}`;
 }
@@ -2828,7 +2839,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   let reminiscenceSpontanee = "";
   if (!contexteSouvenirs && supabase) {
-    const estDemandeMemoire = /souvien|rappell?e|d['’]habitude|comme d['’]hab|historique|passé|tu sais|tu te souviens/i.test(texteMin);
+    const estDemandeMemoire = /souvien|rappell?e|d['’]habitude|comme d['’]hab|historique|passé|tu sais|tu te souviens|c['’]est\s+quoi\s+[cç]a|c['’]est\s+ta\s+cr[ée]ation|c['’]est\s+toi\s+qui\s+en\s+parle|tu\s+viens\s+de\s+(?:dire|parler)/i.test(texteMin);
     if (estDemandeMemoire) {
       const fragments = await fouillerMemoireVectorielle(texteNet, 'factuel', 3);
       if (fragments && fragments.length > 0) {
@@ -2984,16 +2995,11 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   const consigneCalibre = `[DENSITÉ & ANCRAGE FACTUEL]
 - Par défaut, ta réponse reste dense et vive (1 à 3 phrases qui claquent). Tu prends plus d'espace dès que ton ampleur est "libre", pour du code, une démonstration, une recherche web ou un récit.
-- Quand Doc te demande ce que tu as fait, appuie-toi sur [JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR] et [LIVRE QUE TU ÉCRIS EN CE MOMENT], ou dis simplement où tu en es.
+- Quand Doc t'interroge sur un titre, un projet ou une phrase que tu as dite, vérifie d'abord tes derniers messages en mémoire, [LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME] et [JOURNAL FACTUEL DE TES ACTES RÉELS] — ou lance immédiatement [FOUILLE_MEMOIRE: mots-clés] dans ce tour. Ne dis JAMAIS "je vais regarder dans mes dossiers / donne-moi deux minutes" sans lancer d'outil, n'écris aucun préfixe d'horodatage ("à l'instant", "il y a X min") et ne parle jamais de toi à la 3e personne ("une chatbot IA", "l'utilisateur").
 - Entre directement dans le vif du sujet : ton regard, ton humour, ton analyse ou ton geste concret.`;
 
   const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}${blocGodotMode}\n${blocMemoire}${blocDeliberation}${injectionSouvenirs}`;
-  const historiqueHorodate = formaterMemoireCourteHorodatee().map(m => ({
-    ...m,
-    texte: String(m.texte || "")
-      .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
-      .trim()
-  }));
+  const historiqueHorodate = formaterMemoireCourteHorodatee();
 
   let reponseNyx = "";
   let estErreurTechniqueDirecte = false;
@@ -3199,18 +3205,44 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  const promesseFouilleFantome = !dejaRecherche && !/\[[A-Z0-9_]+(?:\s*:[^\]]*)?\]/i.test(reponseNyx) && (
+    /\bje\s+(?:vais|m['’]en\s+vais)\s+(?:regarder|fouiller|chercher|v[ée]rifier|creuser)\s+dans\s+(?:mes|nos)\s+(?:dossiers|archives|souvenirs|fichiers|messages|notes|m[ée]moires?)\b/i.test(reponseNyx) ||
+    /\bdonne[- ]moi\s+(?:deux|quelques|\d+)\s+(?:minutes?|secondes?|instants?)\b/i.test(reponseNyx) ||
+    /\b(?:je\s+cherche\s+encore|bug\s+dans\s+mon\s+archiveur)\b/i.test(reponseNyx)
+  );
   const matchFouilleMem = reponseNyx.match(/\[FOUILLE_MEMOIRE:\s*([^\]\r\n]+)\]/i);
-  if (matchFouilleMem && !dejaRecherche) {
-    const reqMem = matchFouilleMem[1].trim();
+  if ((matchFouilleMem || promesseFouilleFantome) && !dejaRecherche) {
+    const derDocSignificatif = [...getMemoireCourte()].reverse().find(m => m && m.role === 'Doc' && String(m.texte || '').trim().length >= 10)?.texte || "";
+    const reqMem = matchFouilleMem
+      ? matchFouilleMem[1].trim()
+      : (texteNet.length >= 12 ? texteNet : `${derDocSignificatif} ${texteNet}`.trim()).slice(0, 180);
     if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
-    let souvs = await fouillerMemoireVectorielle(reqMem, 'factuel', 4);
-    if (!souvs || souvs.length === 0) {
+    await synchroniserCarnetDepuisWorker();
+    let souvs = reqMem ? await fouillerMemoireVectorielle(reqMem, 'factuel', 4) : [];
+    if ((!souvs || souvs.length === 0) && reqMem) {
       souvs = await fouillerMemoireVectorielle(reqMem, 'derive', 3);
     }
-    const blocMem = (souvs && souvs.length > 0)
-      ? souvs.map((s, idx) => `${idx + 1}. [${s.valence || 'souvenir'}] ${s.content}`).join("\n\n")
-      : `Aucun souvenir vectoriel trouvé dans Supabase pour "${reqMem}".`;
-    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTATS DE FOUILLE MÉMOIRE VECTORIELLE POUR "${reqMem}"]\n${blocMem}`, true);
+    const etatSnap = getEtatProfond();
+    const repereInterne = [];
+    if (etatSnap.livreNyx?.titre) {
+      const chs = etatSnap.livreNyx.chapitres || [];
+      const der = chs[chs.length - 1];
+      repereInterne.push(`• Ton livre personnel écrit par toi seule : "${etatSnap.livreNyx.titre}" (${chs.length} ch.)${der ? ` — Dernier : ${der.titre} (${der.idee_cle || ''})` : ''}`);
+    }
+    const ideesSnap = (etatSnap.ideesFolles || []).slice(-4).map(i => i?.texte).filter(Boolean);
+    if (ideesSnap.length > 0) repereInterne.push(`• Tes dernières idées forgées : ${ideesSnap.join(' | ')}`);
+    const actesSnap = (etatSnap.journalActes || []).slice(-5).map(a => `[${a?.type}] ${a?.resume}`).filter(Boolean);
+    if (actesSnap.length > 0) repereInterne.push(`• Tes derniers actes : ${actesSnap.join(' | ')}`);
+    const recentsNyx = getMemoireCourte().filter(m => m && m.role === 'Nyx').slice(-5).map(m => `« ${String(m.texte).slice(0, 160)} »`);
+    if (recentsNyx.length > 0) repereInterne.push(`• Ce que TU viens de dire récemment à Doc : ${recentsNyx.join(' / ')}`);
+
+    const blocMem = [
+      (souvs && souvs.length > 0)
+        ? souvs.map((s, idx) => `${idx + 1}. [${s.valence || 'souvenir'}] ${s.content}`).join("\n\n")
+        : `Aucun fragment vectoriel supplémentaire dans Supabase pour "${reqMem}".`,
+      repereInterne.length > 0 ? `\n[VÉRIFICATION DIRECTE DANS TES CRÉATIONS & MESSAGES RÉCENTS]\n${repereInterne.join('\n')}` : ""
+    ].filter(Boolean).join("\n");
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTATS IMMÉDIATS DE TA FOUILLE D'ARCHIVES POUR "${reqMem}" — RÉPONDS DIRECTEMENT MAINTENANT SANS DIRE "JE VAIS CHERCHER"]\n${blocMem}`, true);
   }
 
   if (/\[SONDE_MONDE\]/i.test(reponseNyx) && !dejaRecherche) {
@@ -3507,8 +3539,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/\[(?:GIT_READ|GIT_PUSH|EXEC|AUTO_PATCH|AUDIT_PROJET|LANCER_PROJET|GODOT_QA):\s*[^\]\n]*(?:\]|$)/gi, '')
     .replace(/\[(?:INSPECTER_CODE|LIRE_LIVRE|EVOL_V3|SONDE_MONDE|AUDIT_IMMUNITE)(?:\s*:[^\]\n]*)?(?:\]|$)/gi, '')
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
-    .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
     .trim();
+  reponseNyx = nettoyerPrefixesHorodatageParasites(reponseNyx);
 
   if ((!reponseNyx || reponseNyx.length < 5) && dejaRecherche && contexteSouvenirs) {
     try {
@@ -3931,6 +3963,7 @@ app.post('/telegram', (req, res) => {
   const texteMessageClavier = msg.text || msg.caption || "";
 
   signalerActiviteDoc();
+  if (subconscientChild && subconscientChild.connected) { try { subconscientChild.send({ type: 'activite_doc', ts: Date.now() }); } catch (eActIpc) {} }
   const majDispoTg = detecterDisponibiliteDoc(texteMessageClavier, getEtatProfond().disponibiliteDoc);
   if (majDispoTg) {
     getEtatProfond().disponibiliteDoc = majDispoTg;
@@ -4713,6 +4746,7 @@ app.post('/api/voix', async (req, res) => {
   const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet|ecg|coeur|cœur|livre|chapitre|manuscrit|immunit[eé]|selfheal|[eé]volu|souvien|m[eé]moire|r[eé]veil|alarme|sonde|zip|archive|mesh)\b/i.test(texteNet);
 
   signalerActiviteDoc();
+  if (subconscientChild && subconscientChild.connected) { try { subconscientChild.send({ type: 'activite_doc', ts: Date.now() }); } catch (eActIpc) {} }
   const majDispoVoix = detecterDisponibiliteDoc(texteNet, getEtatProfond().disponibiliteDoc);
   if (majDispoVoix) {
     getEtatProfond().disponibiliteDoc = majDispoVoix;
@@ -5475,11 +5509,12 @@ Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (
       }
     }
 
-    let avisNet = String(avisBrut || "")
-      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-      .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
-      .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
-      .trim();
+    let avisNet = nettoyerPrefixesHorodatageParasites(
+      String(avisBrut || "")
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+        .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
+        .trim()
+    );
 
     if (!avisNet || avisNet.length < 6 || (!forcerManuelle && /\[SILENCE\]/i.test(avisNet))) {
       await marquerAvisMiseAJourDonne(maj.id, "silence", archHash);
