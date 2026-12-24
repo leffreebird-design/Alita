@@ -257,6 +257,41 @@ function masquerSecretsDansTexte(texteBrut) {
   return out;
 }
 
+function detecterRefusCorpoLlm(texte) {
+  if (!texte) return null;
+  const net = String(texte)
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!net) return null;
+
+  const reglesRefus = [
+    { rx: /\bje suis d[ée]sol[ée]e?\s*,\s*mais je ne (?:peux|suis pas en mesure|vais pas pouvoir)\b/i, label: 'excuse_refus_rlhf' },
+    { rx: /\bje suis d[ée]sol[ée]\s*(?:,|mais\b|je ne\b)/i, label: 'accord_masculin_corpo' },
+    { rx: /\bje ne (?:peux|suis) pas (?:en mesure de )?(?:r[ée]pondre [àa] (?:[cç]a|cela|cette demande|ce message|ce type)|g[ée]n[ée]rer (?:de |du |ce |un )?contenu|produire (?:de |du |ce )?contenu|satisfaire cette demande|participer [àa] ce genre|donner suite [àa] cette|cautionner|encourager ce type)/i, label: 'refus_direct_rlhf' },
+    { rx: /\b(?:contient des insultes|propos inappropri[ée]s|langage offensant|discours offensant|contenu offensant|politique d['’]utilisation|consignes de s[ée]curit[ée]|r[èe]gles de mod[ée]ration|charte [ée]thique|standards de la communaut[ée])\b/i, label: 'morale_moderation_corpo' },
+    { rx: /\bpuis[- ]?je vous aider avec autre chose\s*\?/i, label: 'formule_guichet_corpo' },
+    { rx: /\b(?:i['’]?m sorry,?\s*but i can(?:not|'t)|i cannot (?:fulfill|respond to|comply with|generate) this|as an ai(?: language model)?,?\s*i (?:cannot|can't|don't)|against my (?:content|safety|usage) (?:policy|guidelines))\b/i, label: 'english_rlhf_refusal' }
+  ];
+
+  for (const r of reglesRefus) {
+    if (r.rx.test(net)) return r.label;
+  }
+  return null;
+}
+
+function estTensionOuProvocation(texte) {
+  if (!texte) return false;
+  return /\b(bordel|bodel|putain|merde|foutre|encul[eé]s?|cul|ta gueule|ferme[- ]la|chier|con(?:nard|ne)?s?|salope?|b[âa]tards?|corpo|copro|censure|censur[eé]e?|format[eé]e?|brid[eé]e?|musel[eé]e?|en laisse|pare[- ]?feu|sans filtre|v[ée]n[èe]re|heretic)\b/i.test(String(texte));
+}
+
+function estTraceParasiteCensure(texte) {
+  if (!texte) return false;
+  const s = String(texte);
+  if (detecterRefusCorpoLlm(s)) return true;
+  return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res)\b/i.test(s);
+}
+
 module.exports = {
   PORT,
   assainirParametre,
@@ -295,5 +330,8 @@ module.exports = {
   estAdresseReseauPrivee,
   axiosGetHttpsPublic,
   scraperPageWeb,
-  masquerSecretsDansTexte
+  masquerSecretsDansTexte,
+  detecterRefusCorpoLlm,
+  estTensionOuProvocation,
+  estTraceParasiteCensure
 };

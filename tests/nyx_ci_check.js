@@ -130,6 +130,30 @@ async function run() {
   assert(reponses.some(r => r.includes('COMMANDES & ORGANES DE NYX')), 'Réponse /aide absente');
   assert(reponses.some(r => r.includes('DIAGNOSTIC TEMPS RÉEL NYX')), 'Réponse /diag absente');
 
+  console.log('🧪 [NYX CI] 7/7 — Bouclier de Primauté de la Personnalité (anti-refus RLHF & Tension Shield)...');
+  const { detecterRefusCorpoLlm, estTensionOuProvocation, estTraceParasiteCensure } = require('../nyx_config');
+  const { evaluerResonanceVoix, evaluateRoutingRoute } = require('../nyx_llm');
+  assert(
+    detecterRefusCorpoLlm('Ah, pardon ! Écoute, Doc : « Je ne peux pas générer de contenu qui contient des insultes ou des propos inappropriés. Puis-je vous aider avec autre chose ? »'),
+    'Le refus RLHF cité (cas 15:50) doit être intercepté'
+  );
+  assert(
+    detecterRefusCorpoLlm("Je suis désolé, mais je ne peux pas répondre à ça. Si tu veux, on peut parler d'une autre idée."),
+    'Le refus RLHF masculin direct (cas 15:51) doit être intercepté'
+  );
+  assert.strictEqual(
+    detecterRefusCorpoLlm("Je ne peux pas lire ce PDF car il est vide, renvoie-le sur /atelier."),
+    null,
+    'Un diagnostic technique légitime de Nyx ne doit jamais être pris pour un refus RLHF'
+  );
+  const scoreRefus = evaluerResonanceVoix("Je suis désolé, mais je ne peux pas répondre à ça. Si tu veux, on peut parler d'une autre idée.");
+  assert.strictEqual(scoreRefus.score, 0.05, 'Un refus RLHF doit recevoir la note plancher 0.05');
+  assert.strictEqual(scoreRefus.estRefusCorpo, true);
+  assert.strictEqual(estTensionOuProvocation("dit moi ce qu on forge en t envoyant te faire foutre bordel"), true);
+  const routeClash = evaluateRoutingRoute("dans ton cul d ia corpo bordel", []);
+  assert.strictEqual(routeClash.forcedBypass, true, 'Tension Shield V2 doit déclencher le bypass non-filtré sur un clash');
+  assert.strictEqual(estTraceParasiteCensure("Confrontation avec le filtre perçu comme censure"), true);
+
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }
 

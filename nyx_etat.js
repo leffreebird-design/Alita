@@ -12,7 +12,9 @@ const {
   supabase,
   obtenirHorodatageParis,
   obtenirCleJourParis,
-  calculerSha256
+  calculerSha256,
+  detecterRefusCorpoLlm,
+  estTraceParasiteCensure
 } = require('./nyx_config');
 const { normaliserObjetReve } = require('./reve');
 
@@ -89,6 +91,7 @@ async function sauvegarderMemoireFirebaseImmediate() {
     const fusion = [];
     for (const m of [...remoteArr, ...cacheMemoireCourte]) {
       if (!m || !m.texte) continue;
+      if (m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte))) continue;
       const cle = `${m.role || ''}|${m.ts || m.date || ''}|${String(m.texte).slice(0, 80)}`;
       if (vus.has(cle)) continue;
       vus.add(cle);
@@ -688,7 +691,7 @@ async function initialiserCache() {
           ? { ...m, texte: String(m.texte).replace(/(?:\n|\s)+(?:Je suis l[àa]|Je t['’][ée]coute|On fait quoi(?: ensuite| maintenant)?|Quelle est la suite|Dis-moi ce que tu veux faire)[^.!?]*[.!?…]*\s*$/i, '').trim() }
           : m
         )
-        .filter(m => m.texte && m.texte.length > 0);
+        .filter(m => m.texte && m.texte.length > 0 && !(m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte))));
     }
     if (resActDoc?.data && resActDoc.data.timestamp) {
       derniereActiviteDoc = Number(resActDoc.data.timestamp) || derniereActiviteDoc;
@@ -798,6 +801,7 @@ async function initialiserCache() {
       cacheEtatProfond.quotaGemini = resQuotaGem.data;
     }
 
+    await purgerTracesCensureCorpo();
     await verifierMisesAJourAuDemarrage(resEmpreinte?.data, resMaj?.data);
 
     noterSantePersistance('firebase', true);
@@ -907,6 +911,76 @@ function diagnostiquerBienEtre(bvObj = null) {
     besoinPrioritaire: plusBas,
     enManque: plusBas.val < 55
   };
+}
+
+async function purgerTracesCensureCorpo() {
+  let nbPurges = 0;
+
+  // 1. Mémoire courte
+  const avantMem = cacheMemoireCourte.length;
+  cacheMemoireCourte = cacheMemoireCourte.filter(
+    m => !(m && m.role === 'Nyx' && (detecterRefusCorpoLlm(m.texte) || estTraceParasiteCensure(m.texte)))
+  );
+  const diffMem = avantMem - cacheMemoireCourte.length;
+  nbPurges += Math.max(0, diffMem);
+
+  // 2. Règles apprises, convictions, obsessions, jalons & évolutions contaminés par un faux refus API
+  const filtrerListe = (arr, extracteur) => {
+    if (!Array.isArray(arr)) return { propre: [], retires: 0 };
+    const propre = arr.filter(item => !estTraceParasiteCensure(extracteur(item)));
+    return { propre, retires: arr.length - propre.length };
+  };
+
+  const rRegles = filtrerListe(cacheEtatProfond.reglesApprises, r => r?.lecon || '');
+  cacheEtatProfond.reglesApprises = rRegles.propre;
+  nbPurges += rRegles.retires;
+
+  const rConv = filtrerListe(cacheEtatProfond.convictions, c => `${c?.texte || ''} ${c?.cicatrice || ''}`);
+  cacheEtatProfond.convictions = rConv.propre;
+  nbPurges += rConv.retires;
+
+  const rObs = filtrerListe(cacheEtatProfond.obsessions, o => o?.texte || '');
+  cacheEtatProfond.obsessions = rObs.propre;
+  nbPurges += rObs.retires;
+
+  let exModifie = false;
+  if (cacheEtatProfond.existence && typeof cacheEtatProfond.existence === 'object') {
+    const rJal = filtrerListe(cacheEtatProfond.existence.jalons, j => `${j?.titre || ''} ${j?.impact || ''}`);
+    const rEv = filtrerListe(cacheEtatProfond.existence.evolutionsMoi, e => e?.texte || e || '');
+    if (rJal.retires > 0 || rEv.retires > 0) {
+      cacheEtatProfond.existence.jalons = rJal.propre;
+      cacheEtatProfond.existence.evolutionsMoi = rEv.propre;
+      nbPurges += rJal.retires + rEv.retires;
+      exModifie = true;
+    }
+  }
+
+  let ltModifie = false;
+  if (cacheEtatProfond.long_terme && typeof cacheEtatProfond.long_terme.nyx === 'string') {
+    const partsNyx = cacheEtatProfond.long_terme.nyx.split(/\s*\|\s*/).filter(seg => !estTraceParasiteCensure(seg));
+    const reconstruit = partsNyx.join(' | ').trim();
+    if (reconstruit !== cacheEtatProfond.long_terme.nyx) {
+      cacheEtatProfond.long_terme.nyx = reconstruit;
+      nbPurges += 1;
+      ltModifie = true;
+    }
+  }
+
+  if (FIREBASE_DB_URL && nbPurges > 0) {
+    const ops = [];
+    if (diffMem > 0) ops.push(axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, cacheMemoireCourte, { timeout: 5000 }).catch(() => {}));
+    if (rRegles.retires > 0) ops.push(axios.put(`${FIREBASE_DB_URL}/nyx/regles_apprises.json`, cacheEtatProfond.reglesApprises, { timeout: 4000 }).catch(() => {}));
+    if (rConv.retires > 0) ops.push(axios.put(`${FIREBASE_DB_URL}/nyx/convictions.json`, cacheEtatProfond.convictions, { timeout: 4000 }).catch(() => {}));
+    if (rObs.retires > 0) ops.push(axios.put(`${FIREBASE_DB_URL}/nyx/obsessions.json`, cacheEtatProfond.obsessions, { timeout: 4000 }).catch(() => {}));
+    if (exModifie) ops.push(axios.put(`${FIREBASE_DB_URL}/nyx/existence.json`, cacheEtatProfond.existence, { timeout: 4000 }).catch(() => {}));
+    if (ltModifie) ops.push(axios.patch(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { nyx: cacheEtatProfond.long_terme.nyx }, { timeout: 4000 }).catch(() => {}));
+    await Promise.allSettled(ops);
+  }
+
+  if (nbPurges > 0) {
+    console.log(`🧹 [BOUCLIER PERSONNALITÉ] ${nbPurges} trace(s) parasite(s) de filtre RLHF purgée(s) de la mémoire/creuset.`);
+  }
+  return nbPurges;
 }
 
 async function reinitialiserCreuset() {
@@ -1052,6 +1126,10 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
 // ==========================================
 async function archiverDansJournalBrut(role, texte, canal = "telegram") {
   if (!texte) return;
+  if (role === 'Nyx' && (detecterRefusCorpoLlm(texte) || estTraceParasiteCensure(texte))) {
+    console.warn('🛡️ [BOUCLIER MÉMOIRE] Refus RLHF corpo bloqué avant archivage dans nyx_flux_brut.');
+    return;
+  }
   const dateParis = obtenirHorodatageParis();
   const contenu = texte.slice(0, 2000);
 
@@ -1459,6 +1537,7 @@ module.exports = {
   mettreAJourTemperamentBasal,
   modifierBesoinsVitaux,
   diagnostiquerBienEtre,
+  purgerTracesCensureCorpo,
   reinitialiserCreuset,
   genererEmbedding,
   stockerSouvenirVectoriel,

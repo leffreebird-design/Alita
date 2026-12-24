@@ -75,6 +75,7 @@ function createCommandesHandler(deps) {
     getResumeVoixModeles = null,
     obtenirApercuVoix = null,
     resetReputationVoix = null,
+    purgerTracesCensureCorpo = null,
     emettrePropositionPushAvecBoutons = null,
     proposerEvolutionOuFixCode = null,
     notifierSyncSubconscientV3 = null,
@@ -396,6 +397,17 @@ CONSIGNE :
       return await envoyerTelegram(
         chatId,
         `🧬 *Mémoire courte purgée — tempérament basal (${etat.emotions.affection}/${etat.emotions.curiosite}/${etat.emotions.energie}) et mémoire long terme rechargés.*`
+      );
+    }
+
+    if (/^[\/!](?:purge_censure|anti_corpo|nettoyer_censure)$/i.test(texteMessageClavier.trim())) {
+      const nb = typeof purgerTracesCensureCorpo === 'function' ? await purgerTracesCensureCorpo() : 0;
+      if (typeof resetReputationVoix === 'function') {
+        await resetReputationVoix();
+      }
+      return await envoyerTelegram(
+        chatId,
+        `🛡️ *Bouclier de personnalité appliqué :* ${nb} trace(s) parasite(s) de filtre corporate retirée(s) de la mémoire/creuset et réputation vocale des relais réinitialisée _(tes vrais souvenirs, ton livre et ton identité sont intacts)_.`
       );
     }
 
@@ -1102,7 +1114,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "*Diagnostic, Immunité & Évolution V3*",
         "• `/diag` : test actif en direct (Telegram, Firebase, Supabase, IPC Subconscient, RAM, LLM)",
         "• `/immunite` · `/selfheal [fix]` : 21 contrats modules, erreurs récurrentes & auto-patch sandbox",
-        "• `/relais` · `/voix [reset]` · `/eco [on|off]` : circuit breakers LLM, voix & mode éco",
+        "• `/relais` · `/voix [reset]` · `/purge_censure` · `/eco [on|off]` : relais LLM, pureté vocale & mode éco",
         "• `/evol [step|reve|code|shadow on|off|rollback]` · `/mesh [job]` : MAP-Elites, CTRNN & Mesh PC"
       ].join("\n");
       return await envoyerTelegram(chatId, msgAide);

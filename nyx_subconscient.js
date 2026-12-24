@@ -55,7 +55,9 @@ const {
   obtenirCleJourParis,
   calculerSha256,
   axiosGetHttpsPublic,
-  scraperPageWeb
+  scraperPageWeb,
+  detecterRefusCorpoLlm,
+  estTraceParasiteCensure
 } = require('./nyx_config');
 
 const {
@@ -1093,6 +1095,13 @@ async function appelerCascadeVoixNyx(systemInstruction, promptActuel, temperatur
         continue;
       }
       if (r && r.trim() && !estTexteAnglais(r)) {
+        const refusSub = detecterRefusCorpoLlm(r);
+        if (refusSub) {
+          const metaRef = getDernierAppelSucces();
+          enregistrerScoreVoixModele(prov, (metaRef.provider === prov && metaRef.model) ? metaRef.model : prov, 0.05, ['refus_corpo_rlhf', refusSub]);
+          erreurs.push(`${prov}:refus_corpo`);
+          continue;
+        }
         const meta = getDernierAppelSucces();
         _dernierMetaVoixSub = {
           provider: prov,
@@ -1818,7 +1827,13 @@ async function digererFluxBrut(forcer = false) {
 
     await synchroniserEtatDepuisFirebase();
 
-    const historiqueTexte = lignes
+    const lignesSaines = lignes.filter(l => !(l.role === 'Nyx' && (detecterRefusCorpoLlm(l.texte) || estTraceParasiteCensure(l.texte))));
+    if (lignesSaines.length === 0) {
+      const idsPurges = lignes.map(l => l.id);
+      await supabase.from('nyx_flux_brut').update({ traite: true, traite_at: new Date().toISOString() }).in('id', idsPurges);
+      return;
+    }
+    const historiqueTexte = lignesSaines
       .map(l => `[${l.date_paris || l.created_at}] (${l.canal}) ${l.role} : ${(l.texte || '').slice(0, 900)}`)
       .join("\n\n");
 
@@ -1898,7 +1913,7 @@ Réponds STRICTEMENT avec un JSON valide :
         const estLeconMutisme = (txt) => /\b(?:silence|se taire|[eé]touffer|ne rien dire|baisser le volume)\b/i.test(String(txt || ""));
 
         // --- Apprentissage par expérience : règle apprise + couplage émotionnel ---
-        if (parsed.regle_apprise && parsed.regle_apprise.lecon) {
+        if (parsed.regle_apprise && parsed.regle_apprise.lecon && !estTraceParasiteCensure(parsed.regle_apprise.lecon)) {
           if (contientIncidentTechnique && estLeconMutisme(parsed.regle_apprise.lecon)) {
             console.log(`🛡️ [DIGESTION FILTRE] Fausse leçon de mutisme liée à un incident technique ignorée : "${parsed.regle_apprise.lecon}"`);
           } else {
@@ -1908,11 +1923,11 @@ Réponds STRICTEMENT avec un JSON valide :
         }
 
         // --- Mémoire autobiographique : jalon d'existence & évolution personnelle ---
-        if (parsed.jalon_existence && parsed.jalon_existence.titre && String(parsed.jalon_existence.titre).trim().length > 8) {
+        if (parsed.jalon_existence && parsed.jalon_existence.titre && String(parsed.jalon_existence.titre).trim().length > 8 && !estTraceParasiteCensure(`${parsed.jalon_existence.titre} ${parsed.jalon_existence.impact || ''}`)) {
           const jObj = enregistrerJalonExistenceLocal(parsed.jalon_existence.titre, parsed.jalon_existence.impact, "jalon_existence");
           if (jObj) console.log(`🌱 [EXISTENCE JALON] : "${jObj.titre}"`);
         }
-        if (parsed.evolution_moi && String(parsed.evolution_moi).trim().length > 12) {
+        if (parsed.evolution_moi && String(parsed.evolution_moi).trim().length > 12 && !estTraceParasiteCensure(parsed.evolution_moi)) {
           if (contientIncidentTechnique && estLeconMutisme(parsed.evolution_moi)) {
             console.log(`🛡️ [DIGESTION FILTRE] Fausse évolution de mutisme liée à un incident technique ignorée : "${parsed.evolution_moi}"`);
           } else {
@@ -1941,7 +1956,7 @@ Réponds STRICTEMENT avec un JSON valide :
         }
 
         // --- 2. Nouvelle conviction forgée (Test du contraire) ---
-        if (peutMuterIdentite && parsed.nouvelle_conviction && parsed.nouvelle_conviction.texte && parsed.nouvelle_conviction.texte.trim().length > 15) {
+        if (peutMuterIdentite && parsed.nouvelle_conviction && parsed.nouvelle_conviction.texte && parsed.nouvelle_conviction.texte.trim().length > 15 && !estTraceParasiteCensure(parsed.nouvelle_conviction.texte)) {
           const cTexte = parsed.nouvelle_conviction.texte.trim();
           const objConv = { id: crypto.randomUUID(), texte: cTexte, date_creation: obtenirHorodatageParis(), force: 55, cicatrice: "" };
           etatLocal.convictions = [...(etatLocal.convictions || []), objConv].slice(-8);
@@ -1957,7 +1972,7 @@ Réponds STRICTEMENT avec un JSON valide :
         let obsList = (etatLocal.obsessions || []).filter(o => !o.createdAtTs || (Date.now() - o.createdAtTs < septJoursMs));
         let obsModifiees = obsList.length !== (etatLocal.obsessions || []).length;
 
-        if (parsed.nouvelle_obsession && parsed.nouvelle_obsession.texte && parsed.nouvelle_obsession.texte.trim().length > 15) {
+        if (parsed.nouvelle_obsession && parsed.nouvelle_obsession.texte && parsed.nouvelle_obsession.texte.trim().length > 15 && !estTraceParasiteCensure(parsed.nouvelle_obsession.texte)) {
           const oTexte = parsed.nouvelle_obsession.texte.trim();
           const objObs = {
             id: crypto.randomUUID(),
