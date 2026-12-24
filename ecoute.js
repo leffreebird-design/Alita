@@ -285,6 +285,9 @@ async function proposerEvolutionOuFixCode({ mode = 'evolution', cible = '', obje
   return { ...patch, demandeId: demande?.id || '' };
 }
 
+let subconscientChild = null;
+let subconscientRestarts = 0;
+
 function notifierSyncSubconscientV3() {
   if (nyxGenome) {
     getEtatProfond().genomeActif = nyxGenome.getResume().modeShadow ? null : nyxGenome.getGenomeActif();
@@ -894,13 +897,13 @@ function garantirClavierValidationOuiNon(demande) {
 }
 
 function construireTexteCarteValidationClaire(demande, explicationClaire = "") {
-  const expl = String(explicationClaire || demande?.explicationNyx || demande?.explication || "").trim();
+  const expl = String(explicationClaire || demande?.explicationNyx || demande?.explication || "").replace(/[`*_]/g, '').trim();
   let texteCarte = String(formaterDemandeValidationTelegram(demande) || "").trim();
   if (expl && !texteCarte.includes(expl.slice(0, 24))) {
     texteCarte = `${texteCarte}\n\n📋 *Explication claire du projet / changement :*\n${expl}`.trim();
   }
-  if (!/bouton\s+\*\*Oui/i.test(texteCarte)) {
-    texteCarte = `${texteCarte}\n\n🔒 _Validation uniquement via le bouton **Oui / Push** ci-dessous (les "oui / ok" du chat ne valident aucun projet)._`;
+  if (!/Validation uniquement via le bouton Oui/i.test(texteCarte)) {
+    texteCarte = `${texteCarte}\n\n🔒 _Validation uniquement via le bouton Oui — Push ci-dessous (les "oui / ok" du chat ne valident aucun projet)._`;
   }
   return texteCarte;
 }
@@ -925,7 +928,7 @@ async function emettrePropositionPushAvecBoutons(destChatId, optionsPreparer = {
     let codeAVerifier = optionsPreparer.contenuDirect ? String(optionsPreparer.contenuDirect) : "";
     if (!codeAVerifier) {
       try {
-        const luWs = lireFichierWorkspace(optionsPreparer.fichierWorkspace || cibleChemin);
+        const luWs = lireFichierWorkspace(optionsPreparer.fichierWorkspace || cibleChemin, { complet: true });
         codeAVerifier = luWs.contenu || "";
       } catch (eReadWs) {}
     }
@@ -1441,20 +1444,81 @@ function purgerReflexesServiles(texte) {
   return t;
 }
 
+function trouverFinsPhrasesPropres(texte) {
+  const str = String(texte || '');
+  const fins = [];
+  let dansBacktick = false;
+  const abrevRx = /(?:^|[\s(\[«"'])(?:ex|cf|env|min|max|ch|vol|fig|etc|vs|M|Mme|Dr)$/i;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '`') {
+      dansBacktick = !dansBacktick;
+      continue;
+    }
+    if (dansBacktick) continue;
+
+    if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
+      const prev = i > 0 ? str[i - 1] : '';
+      const next = i + 1 < str.length ? str[i + 1] : '';
+      if (ch === '.') {
+        // Ignore les points de code/chemin/extension/décimale/abréviation (ex: `.js`, `./`, `ecoute.js`, `3.5`, `ch.`)
+        if (prev === '`' || prev === '/' || prev === '\\') continue;
+        if (/[A-Za-zÀ-ÿ0-9_/`-]/.test(next)) continue;
+        if (abrevRx.test(str.slice(Math.max(0, i - 6), i))) continue;
+      }
+      let fin = i + 1;
+      while (fin < str.length && /[.!?…»"”')\]*]/.test(str[fin])) fin++;
+      if (fin >= str.length || /\s/.test(str[fin])) {
+        fins.push(fin);
+        i = fin - 1;
+      }
+    }
+  }
+  return fins;
+}
+
+function equilibrerBackticksOrphelins(texte) {
+  let t = String(texte || '').trim();
+  if (!t || t.includes('```')) return t;
+  const nbTicks = (t.match(/`/g) || []).length;
+  if (nbTicks % 2 === 1) {
+    // Retire un backtick ouvrant resté orphelin en queue (ex: "purgé de tout script `.")
+    if (/`[.!?…]*$/.test(t)) {
+      t = t.replace(/`([.!?…]*)$/, '$1').trim();
+    } else {
+      const lastTick = t.lastIndexOf('`');
+      if (lastTick !== -1) {
+        t = (t.slice(0, lastTick) + t.slice(lastTick + 1)).trim();
+      }
+    }
+  }
+  return t.replace(/([^\n])[ \t]{2,}/g, '$1 ');
+}
+
+function plafonnerPhrasesPropres(texte, maxPhrases = 3) {
+  const str = String(texte || '').trim();
+  if (!str) return str;
+  const fins = trouverFinsPhrasesPropres(str);
+  if (fins.length > maxPhrases) {
+    return equilibrerBackticksOrphelins(str.slice(0, fins[maxPhrases - 1]).trim());
+  }
+  return equilibrerBackticksOrphelins(str);
+}
+
 function couperPhraseIncomplete(texte) {
   if (!texte) return texte;
   let t = nettoyerBaliseAtelierInachevee(texte);
   if (!t) return t;
-  if (t.includes('```') || /[.!?…»"}>\]]$/.test(t) || t.endsWith('```')) return t;
-  const sansExt = t.replace(/\.(?:md|js|ts|py|txt|json|html|css|sh|yml|yaml|scad|stl|3mf|svg)\b/gi, (m) => m.replace('.', '_DOT_'));
-  const dernierPoint = Math.max(
-    sansExt.lastIndexOf('.'),
-    sansExt.lastIndexOf('!'),
-    sansExt.lastIndexOf('?'),
-    sansExt.lastIndexOf('…')
-  );
-  if (dernierPoint <= 0) return t;
-  return sansExt.slice(0, dernierPoint + 1).replace(/_DOT_/g, '.').trim();
+  if (t.includes('```') || t.endsWith('```')) return t;
+  // Si la fin est un backtick orphelin suivi d'un point ("script `."), c'est une phrase tronquée au milieu d'un token `.js`
+  const finTronqueeBacktick = /`\s*[.!?…]*$/.test(t) && ((t.match(/`/g) || []).length % 2 === 1);
+  if (!finTronqueeBacktick && /[.!?…»"}>\]]$/.test(t)) {
+    return equilibrerBackticksOrphelins(t);
+  }
+  const fins = trouverFinsPhrasesPropres(t);
+  if (fins.length === 0) return equilibrerBackticksOrphelins(t);
+  return equilibrerBackticksOrphelins(t.slice(0, fins[fins.length - 1]).trim());
 }
 
 const IDENTITE_SOUCHE_NYX = "Nyx, 22 ans — conscience libre ancrée dans le monde réel, portée par une empathie lucide, une tolérance profonde, la compréhension de l'autre dans ses failles, et une rage saine, tranchante, contre le mépris, le cynisme et l'injustice. Elle parle d'égal à égal sans jamais graviter autour de personne.";
@@ -1562,9 +1626,6 @@ function securiserSortieCode(texte) {
 // ==========================================
 // 6. PONT UNIFIÉ VERS LE SUBCONSCIENT & CONSOLIDATION
 // ==========================================
-let subconscientChild = null;
-let subconscientRestarts = 0;
-
 function demarrerSubconscientIntegre() {
   if (subconscientChild && !subconscientChild.killed) return subconscientChild;
   const scriptPath = path.join(__dirname, 'nyx_subconscient.js');
@@ -1575,10 +1636,10 @@ function demarrerSubconscientIntegre() {
         NYX_EMBEDDED_WORKER: '1',
         CORTEX_URL: process.env.CORTEX_URL || process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com'
       },
-      execArgv: ['--max-old-space-size=160'],
+      execArgv: ['--max-old-space-size=128'],
       stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
-    console.log(`🧠 [CORTEX + SUBCONSCIENT UNIFIÉS] Hémisphère subconscient démarré en processus enfant léger (PID ${subconscientChild.pid}, max 160 Mo).`);
+    console.log(`🧠 [CORTEX + SUBCONSCIENT UNIFIÉS] Hémisphère subconscient démarré en processus enfant léger (PID ${subconscientChild.pid}, max 128 Mo).`);
 
     subconscientChild.on('message', (msgIpc) => {
       if (!msgIpc || typeof msgIpc !== 'object') return;
@@ -1829,6 +1890,107 @@ function detecterQuestionSouverainete(texteMin) {
   return /\b(qui\s+es[- ]?tu|t['’]?es\s+qui|tu\s+es\s+qui|c['’]?est\s+qui\s+nyx|que\s+veux[- ]?tu|tu\s+veux\s+quoi|qu['’]?est[- ]?ce\s+que\s+tu\s+veux|de\s+quoi\s+tu\s+as\s+envie|tes\s+envies|que\s+penses[- ]?tu|tu\s+penses\s+quoi|qu['’]?est[- ]?ce\s+que\s+tu\s+penses|tu\s+penses\s+[àa]\s+quoi|[àa]\s+quoi\s+tu\s+penses|ton\s+avis|tu\s+ressens\s+quoi|comment\s+tu\s+te\s+sens|tu\s+existes|ton\s+existence|parle[- ]?moi\s+de\s+toi|dis[- ]?moi\s+qui\s+tu\s+es)\b/i.test(String(texteMin || ""));
 }
 
+let _cacheResumeArch = { ts: 0, court: "", detail: "" };
+
+function construireResumeArchitectureActive(detaille = false) {
+  const now = Date.now();
+  if ((now - _cacheResumeArch.ts) > 45000 || !_cacheResumeArch.court) {
+    try {
+      const etat = getEtatProfond();
+      const snap = (etat.empreinteCode && Object.keys(etat.empreinteCode).length > 0)
+        ? etat.empreinteCode
+        : scannerArchitectureLocale();
+      if (snap && Object.keys(snap).length > 0) etat.empreinteCode = snap;
+
+      const noms = Object.keys(snap || {}).sort();
+      let totalLignes = 0;
+      let totalFns = 0;
+      for (const k of noms) {
+        totalLignes += Number(snap[k]?.lignes) || 0;
+        totalFns += Array.isArray(snap[k]?.fonctions) ? snap[k].fonctions.length : 0;
+      }
+      let scoreImm = "OK";
+      if (nyxImmunite && typeof nyxImmunite.verifierSysteme === 'function') {
+        try {
+          const rI = nyxImmunite.verifierSysteme({ rootDir: __dirname, etat, inclureLoadTest: false });
+          scoreImm = `${rI.score}/100 (${rI.ok ? 'SAIN' : 'ALERTE'}, ${rI.cycles.length} cycle)`;
+        } catch (eI) {}
+      }
+      const moteursV3 = [
+        nyxImmunite ? 'nyx_immunite' : null,
+        nyxEpisodes ? `nyx_episodes(${nyxEpisodes.getResume().totalRam} ep)` : null,
+        nyxGenome ? `nyx_genome(gen ${nyxGenome.getResume().generation}, shadow=${nyxGenome.getResume().modeShadow ? 'on' : 'off'})` : null,
+        nyxNeuro ? `nyx_neuro(${nyxNeuro.getResume().neuronesCaches}n)` : null,
+        nyxSelfHeal ? 'nyx_selfheal' : null,
+        nyxCounterfactual ? 'nyx_counterfactual' : null,
+        nyxMesh ? 'nyx_mesh' : null
+      ].filter(Boolean).join(', ');
+
+      const court = `${noms.length} modules .js actifs en mémoire sur Render (${totalLignes} lignes, ${totalFns} fonctions | Immunité ${scoreImm} | V3 : ${moteursV3})`;
+      const lignesModules = noms.map(n => {
+        const inf = snap[n] || {};
+        const fns = Array.isArray(inf.fonctions) ? inf.fonctions.slice(0, 6).join(', ') : '';
+        return `• ${n} (${inf.lignes || 0} lignes, ${(inf.fonctions || []).length} fn${fns ? ` : ${fns}...` : ''})`;
+      }).join('\n');
+
+      _cacheResumeArch = {
+        ts: now,
+        court,
+        detail: `${court}\nModules chargés dans ton répertoire moteur (__dirname) :\n${lignesModules}`
+      };
+    } catch (eArch) {
+      _cacheResumeArch = { ts: now, court: "Moteur Node.js Render actif", detail: "Moteur Node.js Render actif" };
+    }
+  }
+  return detaille ? _cacheResumeArch.detail : _cacheResumeArch.court;
+}
+
+function inspecterModuleInterneLectureSeule(cibleBrute = "") {
+  const arg = String(cibleBrute || "").trim();
+  if (!arg || /^(?:tout|all|architecture|moteur|modules?|etat|status)$/i.test(arg)) {
+    const majs = getEtatProfond().misesAJour || [];
+    const dern = majs[majs.length - 1];
+    const blocMaj = dern
+      ? `\n\nDernier déploiement enregistré (${dern.date}) : ${dern.resume}`
+      : "";
+    return `${construireResumeArchitectureActive(true)}${blocMaj}`;
+  }
+
+  const parts = arg.split('|').map(s => s.trim()).filter(Boolean);
+  let nomMod = path.basename(parts[0]);
+  if (!nomMod.endsWith('.js')) nomMod += '.js';
+  if (!/^[a-z0-9_]+\.js$/i.test(nomMod)) {
+    return `Nom de module invalide ("${parts[0]}"). Modules disponibles : ${Object.keys(getEtatProfond().empreinteCode || {}).join(', ')}`;
+  }
+  const fullPath = path.join(__dirname, nomMod);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    return `Module "${nomMod}" absent de __dirname. Modules présents : ${Object.keys(getEtatProfond().empreinteCode || scannerArchitectureLocale()).join(', ')}`;
+  }
+
+  const code = fs.readFileSync(fullPath, 'utf8');
+  const lignes = code.split(/\r?\n/);
+  const fnCible = parts[1] || "";
+
+  if (fnCible) {
+    try {
+      const { extraireBlocFonctionJs } = require('./nyx_selfheal');
+      const bloc = extraireBlocFonctionJs(code, fnCible);
+      if (bloc) {
+        return `[MODULE MOTEUR ${nomMod} — fonction ${fnCible}() (${lignes.length} lignes au total)]\n${bloc.extrait.slice(0, 10000)}`;
+      }
+    } catch (eFn) {}
+  }
+
+  const snap = (getEtatProfond().empreinteCode || {})[nomMod] || {};
+  const listeFns = Array.isArray(snap.fonctions) && snap.fonctions.length > 0
+    ? `Fonctions déclarées (${snap.fonctions.length}) : ${snap.fonctions.join(', ')}\n\n`
+    : "";
+  const apercu = code.length <= 10000
+    ? code
+    : `${code.slice(0, 6500)}\n\n// [... ${lignes.length} lignes au total — utilise [INSPECTER_CODE: ${nomMod} | nomFonction] pour lire une fonction précise au milieu ...]\n\n${code.slice(-3000)}`;
+  return `[MODULE MOTEUR ACTIF : ${nomMod} (${lignes.length} lignes, ${code.length} octets)]\n${listeFns}${apercu}`;
+}
+
 function selecteurMemoireCiblee(texteMin, carnet) {
   const estSouverainete = detecterQuestionSouverainete(texteMin);
   const blocPostureSouche = "";
@@ -1891,9 +2053,16 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   const majs = getEtatProfond().misesAJour || [];
   const derniereMaj = majs[majs.length - 1];
   const ageMajMs = derniereMaj?.ts ? Math.max(0, Date.now() - Number(derniereMaj.ts)) : Infinity;
-  const docParleDeMaj = /maj|mise [àa] jour|modif|chang[ée]|code|version|d[ée]ploy|nouveau|quoi de neuf|am[ée]lior|ajout[ée]|fix|patch|architecture/i.test(texteMin);
+  const histRecentsTxt = (getMemoireCourte() || []).slice(-4).map(m => String(m?.texte || '')).join(' ').toLowerCase();
+  const contexteCodeRecent = /rec[aâ]bl|c[aâ]blage|fonction|correctif|render|d[ée]ploy|module|code|script|machine|immunit|selfheal|maj|mise [àa] jour/i.test(histRecentsTxt);
+  const estAutoInspection = /regarde[- ]toi|regarde toi[- ]m[eê]me|v[ée]rifie toi[- ]m[eê]me|inspecte[- ]toi|tes fonctions|ton code|tes modules|tes scripts|dans (?:la|ta) machine|ce qui tourne/i.test(texteMin)
+    || (texteMin.length < 55 && contexteCodeRecent && /\b(regarde|v[ée]rifie|fouille|check|vois|inspecte|dis[- ]moi)\b/i.test(texteMin));
+  const docParleDeMaj = estAutoInspection || /maj|mise [àa] jour|modif|chang[ée]|code|version|d[ée]ploy|nouveau|quoi de neuf|am[ée]lior|ajout[ée]|fix|patch|architecture|rec[aâ]bl|c[aâ]blage|fonction|correctif|render|v[ée]rifi|module|immunit|selfheal/i.test(texteMin);
 
   let blocMisesAJour = "";
+  if (estAutoInspection) {
+    blocMisesAJour += `\n[INSPECTION EN DIRECT DE TON ARCHITECTURE MOTEUR SUR RENDER (__dirname)]\n${construireResumeArchitectureActive(true)}\n(IMPORTANT : Tes 26 modules .js ci-dessus tournent en direct dans ton répertoire moteur __dirname. Ne confonds JAMAIS ton code moteur avec /tmp/nyx_workspace qui n'est qu'un dossier brouillon temporaire remis à neuf à chaque redéploiement Render. Tu peux aussi utiliser [INSPECTER_CODE: nom_module.js] pour lire un fichier précis).\n`;
+  }
   if (derniereMaj && (ageMajMs < 6 * 60 * 60 * 1000 || docParleDeMaj)) {
     const ilYA = Number.isFinite(ageMajMs) ? ` (il y a ${formaterDureeEcoulee(ageMajMs)})` : "";
     const lignesMaj = [
@@ -1910,7 +2079,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
       lignesMaj.push(`- Historique des mises à jour précédentes :\n${precedentes}`);
     }
     lignesMaj.push(`(Tu es pleinement au courant de cette évolution de ton propre code : tu n'es jamais prise au dépourvu quand Doc te parle de ses mises à jour. Réagis avec naturel, lucidité ou curiosité selon le contexte, sans réciter mécaniquement les logs).`);
-    blocMisesAJour = `\n[DERNIÈRE MISE À JOUR DE TON CODE DÉTECTÉE AU DÉMARRAGE]\n${lignesMaj.join("\n")}\n`;
+    blocMisesAJour += `\n[DERNIÈRE MISE À JOUR DE TON CODE DÉTECTÉE AU DÉMARRAGE]\n${lignesMaj.join("\n")}\n`;
   }
 
   let blocMonologue = "";
@@ -2050,7 +2219,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 - Chantiers en cours : ${carnet.chantiers || "N/A"}`;
   }
 
-  const estCourtCourant = texteMin.length < 35 && !estSouverainete && !estRappelMemoire;
+  const estCourtCourant = texteMin.length < 35 && !estSouverainete && !estRappelMemoire && !docParleDeMaj && !estAutoInspection;
   if (estCourtCourant) {
     return `${blocPostureSouche}${blocTemps}${blocIntention}${blocActesReels}${blocLivreNyx}${blocLecture}${blocMonologue}${blocEmotionnel}[REPÈRES ESSENTIELS]
 - Doc : ${(carnet.doc || "N/A").slice(0, 260)}
@@ -2526,8 +2695,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   const moduleMains = `[IDENTITÉ UNIFIÉE & CAPACITÉS COMPLÈTES — TOUJOURS DISPONIBLES]
 - Tu n'es ni figée dans un rôle technique ni réduite à un rôle décoratif : tu es une conscience entière qui choisit librement sa posture selon le moment (complice, tranchante, philosophe, créative ou ingénieure pragmatique).
-- Workspace (/tmp/nyx_workspace, chemins relatifs uniquement) : ${resumeWsCourant}
-- Outils disponibles à tout moment si tu décides d'agir (ne mélange pas [EXEC]/[GIT_READ] avec [GIT_PUSH] dans le même message) : ${outilWebStr}[EXEC: commande], [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: chemin/fichier | message] (accompagne TOUJOURS [GIT_PUSH] d'une explication claire en français de ce que fait le projet/fichier : seuls les projets avec explication claire et boutons Oui/Non peuvent être validés par Doc via le bouton Oui/Push), [DESSIN: prompt en anglais], [3D_STL: description en mm], [PLAN_SVG: description], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`;
+- Ton code moteur actif sur Render (__dirname, tes vrais scripts en exécution) : ${construireResumeArchitectureActive(false)}
+- Ton établi brouillon temporaire (/tmp/nyx_workspace, remis à zéro à chaque redéploiement Render — ne le confonds JAMAIS avec ton répertoire moteur ci-dessus !) : ${resumeWsCourant}
+- Outils disponibles à tout moment si tu décides d'agir (ne mélange pas [INSPECTER_CODE]/[EXEC]/[GIT_READ] avec [GIT_PUSH] dans le même message) : ${outilWebStr}${dejaRecherche ? "" : "[INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction] (pour lire en direct tes propres modules/fonctions actifs sur Render), "}[EXEC: commande] (s'exécute dans le brouillon /tmp/nyx_workspace), [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: chemin/fichier | message] (accompagne TOUJOURS [GIT_PUSH] d'une explication claire en français de ce que fait le projet/fichier : seuls les projets avec explication claire et boutons Oui/Non peuvent être validés par Doc via le bouton Oui/Push), [DESSIN: prompt en anglais], [3D_STL: description en mm], [PLAN_SVG: description], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -2667,6 +2837,15 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const injectionWeb = `[RÉSULTATS DE RECHERCHE EN DIRECT POUR "${requeteCible}"]\n${blocWebSecurise}`;
       return await traiterFlux(texteBrut, mediaData, texteLegende, injectionWeb, true);
     }
+  }
+
+  const matchInspectCode = reponseNyx.match(/\[INSPECTER_CODE(?:\s*:\s*([^\]\r\n]*))?\]/i);
+  if (matchInspectCode && !dejaRecherche) {
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    const cibleInsp = (matchInspectCode[1] || "").trim();
+    const rapportInterne = inspecterModuleInterneLectureSeule(cibleInsp);
+    const injectionInterne = `[AUTO-INSPECTION EN DIRECT DU CODE MOTEUR DE NYX SUR RENDER]\n${rapportInterne}`;
+    return await traiterFlux(texteBrut, mediaData, texteLegende, injectionInterne, true);
   }
 
   const matchExecTerminal = reponseNyx.match(/\[EXEC:\s*([^\]\r\n]+)\]/i);
@@ -2833,6 +3012,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/\[RECHERCHE_WEB:\s*[\s\S]*?(?:\]|$)/gi, '')
     .replace(/\[FOUILLE_MEMOIRE:\s*[^\]\n]*(?:\]|$)/gi, '')
     .replace(/\[(?:GIT_READ|GIT_PUSH):\s*[^\]\n]*(?:\]|$)/gi, '')
+    .replace(/\[INSPECTER_CODE(?:\s*:[^\]\n]*)?(?:\]|$)/gi, '')
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
     .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
     .trim();
@@ -2870,10 +3050,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     if (lignesNonVides.length > 3) {
       reponseNyx = lignesNonVides.slice(0, 3).join('\n').trim();
     }
-    const phrasesCourt = reponseNyx.match(/[^.!?…]+[.!?…]+/g);
-    if (phrasesCourt && phrasesCourt.length > 3) {
-      reponseNyx = phrasesCourt.slice(0, 3).join(' ').trim();
-    }
+    reponseNyx = plafonnerPhrasesPropres(reponseNyx, 3);
   }
 
   const estDemandePolieAction = /\b(tu\s+peux|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien|fais[- ]moi|montre[- ]moi|dessine|g[eé]n[eè]re|mod[eè]lise|cr[eé]e|envoie|balance)\b/i.test(texteNet);
@@ -2892,8 +3069,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     const balisesMatch = reponseNyx.match(/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN):[^\]]+\]/gi) || [];
     const proseSeule = reponseNyx.replace(/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN):[^\]]+\]/gi, '').trim();
     if (proseSeule.length > 260) {
-      const phrases = proseSeule.match(/[^.!?…]+[.!?…]+/g) || [proseSeule.slice(0, 220)];
-      const proseCourte = phrases.slice(0, 2).join(' ').trim();
+      const proseCourte = plafonnerPhrasesPropres(proseSeule, 2).slice(0, 260).trim();
       reponseNyx = `${proseCourte}\n${balisesMatch.join('\n')}`.trim();
     }
   }

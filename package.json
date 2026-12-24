@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "ecoute.js",
   "scripts": {
-    "start": "node --max-old-space-size=384 ecoute.js"
+    "start": "node --max-old-space-size=256 ecoute.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

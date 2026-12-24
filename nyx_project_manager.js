@@ -186,7 +186,12 @@ Réponds STRICTEMENT avec un JSON valide :
     const jsonTxt = extraireJsonPropre(rep);
     if (!jsonTxt) throw new Error("Audit de lucidité illisible.");
 
-    const raw = JSON.parse(jsonTxt);
+    let raw;
+    try {
+      raw = JSON.parse(jsonTxt);
+    } catch (eJsonAudit) {
+      throw new Error("Audit de lucidité JSON mal formé.");
+    }
     const s = raw.scores || {};
     const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
     const scores = {

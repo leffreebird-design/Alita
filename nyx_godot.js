@@ -389,7 +389,7 @@ function listerProjetsGodotWorkspace(io = {}) {
     if (p === `${rootDir}/project.godot`) {
       info.hasProjectGodot = true;
       try {
-        const lu = fnRead(p);
+        const lu = fnRead(p, { complet: true });
         const mScene = String(lu.contenu || '').match(/run\/main_scene\s*=\s*"([^"]+)"/);
         if (mScene) info.mainScene = mScene[1];
       } catch (e) {}
@@ -433,7 +433,7 @@ function collecterProjetGodotWorkspace(dossierBrut, io = {}) {
       continue;
     }
     try {
-      const lu = fnRead(p);
+      const lu = fnRead(p, { complet: true });
       const oct = Buffer.byteLength(lu.contenu, 'utf8');
       if (totalOctets + oct > MAX_OCTETS_BUNDLE) {
         ignored.push(rel);

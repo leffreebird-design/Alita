@@ -40,40 +40,88 @@ function extraireNomsFonctionsDeclarees(code) {
 function extraireBlocFonctionJs(codeSource, nomFonction) {
   const src = String(codeSource || '');
   if (!src || !nomFonction) return null;
-  const rx = new RegExp(`(^|\\r?\\n)([ \\t]*(?:async\\s+)?function\\s+${nomFonction.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\([^)]*\\)\\s*\\{)`, 'm');
+  const nomEsc = nomFonction.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp(`(^|\\r?\\n)([ \\t]*(?:async\\s+)?function\\s+${nomEsc}\\s*\\()`, 'm');
   const m = rx.exec(src);
   if (!m) return null;
 
   const startIdx = m.index + (m[1] ? m[1].length : 0);
-  const braceOpenIdx = src.indexOf('{', startIdx);
-  if (braceOpenIdx === -1) return null;
+  const parenOpenIdx = src.indexOf('(', startIdx);
+  if (parenOpenIdx === -1) return null;
 
-  let depth = 0;
-  let i = braceOpenIdx;
   const n = src.length;
-  while (i < n) {
-    const ch = src[i];
-    const nxt = i + 1 < n ? src[i + 1] : '';
+  const sauterLitteralOuCommentaire = (idx, prevSig) => {
+    const ch = src[idx];
+    const nxt = idx + 1 < n ? src[idx + 1] : '';
     if (ch === '/' && nxt === '/') {
-      while (i < n && src[i] !== '\n') i++;
-      continue;
+      let k = idx + 2;
+      while (k < n && src[k] !== '\n') k++;
+      return { nextIdx: k, newPrev: prevSig };
     }
     if (ch === '/' && nxt === '*') {
-      i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      i += 2;
-      continue;
+      let k = idx + 2;
+      while (k < n && !(src[k] === '*' && src[k + 1] === '/')) k++;
+      return { nextIdx: Math.min(n, k + 2), newPrev: prevSig };
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       const q = ch;
-      i++;
-      while (i < n) {
-        if (src[i] === '\\') { i += 2; continue; }
-        if (src[i] === q) { i++; break; }
-        i++;
+      let k = idx + 1;
+      while (k < n) {
+        if (src[k] === '\\') { k += 2; continue; }
+        if (src[k] === q) { k++; break; }
+        k++;
       }
-      continue;
+      return { nextIdx: k, newPrev: 'STR' };
     }
+    if (ch === '/' && (prevSig === '' || '(=,:;[!&|?{~+-*%^<>'.includes(prevSig))) {
+      let k = idx + 1;
+      let inClass = false;
+      while (k < n) {
+        if (src[k] === '\\') { k += 2; continue; }
+        if (src[k] === '\n') break;
+        if (src[k] === '[') inClass = true;
+        else if (src[k] === ']') inClass = false;
+        else if (src[k] === '/' && !inClass) {
+          k++;
+          while (k < n && /[a-z]/i.test(src[k])) k++;
+          return { nextIdx: k, newPrev: 'RE' };
+        }
+        k++;
+      }
+    }
+    return null;
+  };
+
+  // 1. Traverser proprement les parenthèses (...) des paramètres (gère fn = () => {} ou destructuring { a = 1 })
+  let pDepth = 0;
+  let cursor = parenOpenIdx;
+  let prevSig = '(';
+  while (cursor < n) {
+    const skip = sauterLitteralOuCommentaire(cursor, prevSig);
+    if (skip) { cursor = skip.nextIdx; prevSig = skip.newPrev; continue; }
+    const ch = src[cursor];
+    if (!/\s/.test(ch)) prevSig = ch;
+    if (ch === '(') pDepth++;
+    else if (ch === ')') {
+      pDepth--;
+      if (pDepth === 0) { cursor++; break; }
+    }
+    cursor++;
+  }
+
+  // 2. Trouver l'accolade ouvrante du corps de fonction
+  while (cursor < n && /\s/.test(src[cursor])) cursor++;
+  if (cursor >= n || src[cursor] !== '{') return null;
+
+  // 3. Traverser le corps { ... } de la fonction
+  let depth = 0;
+  let i = cursor;
+  prevSig = '{';
+  while (i < n) {
+    const skip = sauterLitteralOuCommentaire(i, prevSig);
+    if (skip) { i = skip.nextIdx; prevSig = skip.newPrev; continue; }
+    const ch = src[i];
+    if (!/\s/.test(ch)) prevSig = ch;
     if (ch === '{') depth++;
     else if (ch === '}') {
       depth--;
@@ -242,9 +290,9 @@ function createSelfHealEngine(deps = {}) {
     // 2. Si le fichier dépasse 26 Ko, cibler uniquement la fonction concernée pour garantir 0 troncature !
     let blocFnCible = null;
     if (codeOriginal.length > 26000) {
-      const fns = [...extraireNomsFonctionsDeclarees(codeOriginal)];
-      const texteRef = `${cible} ${objectifOuErreur}`.toLowerCase();
-      const fnMatch = fns.find(fn => texteRef.includes(fn.toLowerCase()));
+      const fns = [...extraireNomsFonctionsDeclarees(codeOriginal)].sort((a, b) => b.length - a.length);
+      const texteRef = `${cible} ${objectifOuErreur}`;
+      const fnMatch = fns.find(fn => new RegExp(`\\b${fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(texteRef));
       if (fnMatch) {
         blocFnCible = extraireBlocFonctionJs(codeOriginal, fnMatch);
       }

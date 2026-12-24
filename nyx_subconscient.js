@@ -77,59 +77,6 @@ const {
   setGenomeEngine
 } = require('./nyx_llm');
 
-// Moteurs V3 légers partagés avec le Cortex (< 1 Mo RAM, compatibles --max-old-space-size=160)
-let nyxImmuniteSub = null;
-let nyxEpisodesSub = null;
-let nyxGenomeSub = null;
-let nyxNeuroSub = null;
-let nyxSelfHealSub = null;
-let nyxCounterfactualSub = null;
-try { nyxImmuniteSub = require('./nyx_immunite'); } catch (e) {}
-try {
-  const { createEpisodesEngine } = require('./nyx_episodes');
-  nyxEpisodesSub = createEpisodesEngine({
-    supabase,
-    axios,
-    firebaseDbUrl: FIREBASE_DB_URL,
-    obtenirHorodatageParis,
-    nodeId: process.env.NYX_EMBEDDED_WORKER === '1' ? 'render-subconscient' : 'render-worker'
-  });
-  if (typeof setEpisodesEngine === 'function') setEpisodesEngine(nyxEpisodesSub);
-} catch (e) {}
-try {
-  const { createGenomeEngine } = require('./nyx_genome');
-  nyxGenomeSub = createGenomeEngine({ supabase, axios, firebaseDbUrl: FIREBASE_DB_URL, modeShadow: true });
-  if (typeof setGenomeEngine === 'function') setGenomeEngine(nyxGenomeSub);
-} catch (e) {}
-try {
-  const { createNeuroEngine } = require('./nyx_neuro');
-  nyxNeuroSub = createNeuroEngine({ modeShadow: true });
-} catch (e) {}
-try {
-  const { createSelfHealEngine } = require('./nyx_selfheal');
-  nyxSelfHealSub = createSelfHealEngine({ nyxImmunite: nyxImmuniteSub, getEtatProfond: () => etatLocal, obtenirHorodatageParis, rootDir: __dirname });
-} catch (e) {}
-try {
-  const { createCounterfactualEngine } = require('./nyx_counterfactual');
-  nyxCounterfactualSub = createCounterfactualEngine({
-    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeGratuiteStrict(sys, prompt, temp, maxTok, false),
-    obtenirHorodatageParis,
-    firebaseDbUrl: FIREBASE_DB_URL,
-    axios
-  });
-} catch (e) {}
-
-function enregistrerEpisodeSubconscient(ep = {}) {
-  try {
-    if (nyxEpisodesSub) {
-      nyxEpisodesSub.enregistrerEpisodeComplet({ ...ep, etat: etatLocal });
-    }
-    if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
-      process.send({ type: 'episode_subconscient', payload: ep });
-    }
-  } catch (eEpSub) {}
-}
-
 // ==========================================
 // ÉTAT LOCAL SYNCHRONISÉ (LECTURE FRAÎCHE)
 // ==========================================
@@ -190,6 +137,60 @@ let etatLocal = {
   disponibiliteDoc: null,
   memoireRecente: []
 };
+
+// Moteurs V3 légers partagés avec le Cortex (< 1 Mo RAM, compatibles --max-old-space-size=128)
+let nyxImmuniteSub = null;
+let nyxEpisodesSub = null;
+let nyxGenomeSub = null;
+let nyxNeuroSub = null;
+let nyxSelfHealSub = null;
+let nyxCounterfactualSub = null;
+try { nyxImmuniteSub = require('./nyx_immunite'); } catch (e) {}
+try {
+  const { createEpisodesEngine } = require('./nyx_episodes');
+  nyxEpisodesSub = createEpisodesEngine({
+    supabase,
+    axios,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    obtenirHorodatageParis,
+    nodeId: process.env.NYX_EMBEDDED_WORKER === '1' ? 'render-subconscient' : 'render-worker'
+  });
+  if (typeof setEpisodesEngine === 'function') setEpisodesEngine(nyxEpisodesSub);
+} catch (e) {}
+try {
+  const { createGenomeEngine } = require('./nyx_genome');
+  nyxGenomeSub = createGenomeEngine({ supabase, axios, firebaseDbUrl: FIREBASE_DB_URL, modeShadow: true });
+  if (typeof setGenomeEngine === 'function') setGenomeEngine(nyxGenomeSub);
+} catch (e) {}
+try {
+  const { createNeuroEngine } = require('./nyx_neuro');
+  nyxNeuroSub = createNeuroEngine({ modeShadow: true });
+} catch (e) {}
+try {
+  const { createSelfHealEngine } = require('./nyx_selfheal');
+  nyxSelfHealSub = createSelfHealEngine({ nyxImmunite: nyxImmuniteSub, getEtatProfond: () => etatLocal, obtenirHorodatageParis, rootDir: __dirname });
+} catch (e) {}
+try {
+  const { createCounterfactualEngine } = require('./nyx_counterfactual');
+  nyxCounterfactualSub = createCounterfactualEngine({
+    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeGratuiteStrict(sys, prompt, temp, maxTok, false),
+    obtenirHorodatageParis,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    axios
+  });
+} catch (e) {}
+
+function enregistrerEpisodeSubconscient(ep = {}) {
+  try {
+    if (nyxEpisodesSub) {
+      nyxEpisodesSub.enregistrerEpisodeComplet({ ...ep, etat: etatLocal });
+    }
+    if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+      process.send({ type: 'episode_subconscient', payload: ep });
+    }
+  } catch (eEpSub) {}
+}
+
 
 let docChatIdFallback = null;
 let derniereActiviteDoc = 0;
@@ -2965,7 +2966,8 @@ Réponds STRICTEMENT en JSON valide :
       const brutIdea = await appelerCascadeGratuiteStrict("Architecte logicielle Nyx (Étape 1 Conception).", promptEtape1, 0.55, 450, true);
       const mIdea = String(brutIdea || "").match(/\{[\s\S]*\}/);
       if (!mIdea) return;
-      const idea = JSON.parse(mIdea[0].replace(/[\n\r\t]/g, ' '));
+      let idea = null;
+      try { idea = JSON.parse(mIdea[0].replace(/[\n\r\t]/g, ' ')); } catch (eIdeaJson) { return; }
       if (!idea.titre || !idea.objectif) return;
 
       let auditLucidite = null;
@@ -3495,23 +3497,48 @@ function nettoyerEtValiderInitiative(rawText) {
 
   t = t.replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '').trim();
 
+  const trouverFinsPhrasesSub = (str) => {
+    const fins = [];
+    let dansBacktick = false;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '`') { dansBacktick = !dansBacktick; continue; }
+      if (dansBacktick) continue;
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
+        const prev = i > 0 ? str[i - 1] : '';
+        const next = i + 1 < str.length ? str[i + 1] : '';
+        if (ch === '.' && (prev === '`' || prev === '/' || prev === '\\' || /[A-Za-zÀ-ÿ0-9_/`]/.test(next))) continue;
+        let fin = i + 1;
+        while (fin < str.length && /[.!?…»"”')\]*]/.test(str[fin])) fin++;
+        if (fin >= str.length || /\s/.test(str[fin])) {
+          fins.push(fin);
+          i = fin - 1;
+        }
+      }
+    }
+    return fins;
+  };
+
   const finValide = /[.!?…»"}\)\*`\p{Extended_Pictographic}][\uFE0F]*$/u;
-  if (t && !finValide.test(t) && !/__ATELIER_\d+__$/.test(t)) {
-    const dernierPoint = Math.max(t.lastIndexOf('.'), t.lastIndexOf('!'), t.lastIndexOf('?'), t.lastIndexOf('…'));
-    if (dernierPoint > 0) {
-      t = t.slice(0, dernierPoint + 1).trim();
+  if (t && (!finValide.test(t) || /`\.$/.test(t)) && !/__ATELIER_\d+__$/.test(t)) {
+    const fins = trouverFinsPhrasesSub(t);
+    if (fins.length > 0) {
+      t = t.slice(0, fins[fins.length - 1]).trim();
     } else {
       console.log(`[VOLITION DROP:TRONQUE] "${t.slice(0, 120)}"`);
       t = "";
     }
   }
 
-  // Plafond à 3 phrases complètes pour éviter les pavés spontanés sur Telegram
+  // Plafond à 3 phrases complètes sans couper les .js / backticks ni doubler les espaces
   if (t && balisesAtelier.length === 0) {
-    const phrases = t.match(/[^.!?…]+[.!?…]+/g);
-    if (phrases && phrases.length > 3) {
-      t = phrases.slice(0, 3).join(' ').trim();
+    const fins = trouverFinsPhrasesSub(t);
+    if (fins.length > 3) {
+      t = t.slice(0, fins[2]).trim();
     }
+  }
+  if (t && ((t.match(/`/g) || []).length % 2 === 1)) {
+    t = t.replace(/`+([.!?…]*)$/, '$1').trim();
   }
 
   if (estTexteAnglais(t)) {
@@ -4531,10 +4558,11 @@ Réponds STRICTEMENT avec un JSON valide :
 {"intention": "Une phrase vive à la 1re personne (15 à 35 mots)", "domaine": "musique|lecture|creation|curiosite|existence", "requete_matin": "requête web courte (3-6 mots) si tu veux chercher un morceau, un livre ou un sujet maintenant, sinon vide"}`;
 
     const brut = await appelerCascadeGratuiteStrict("Éveil matinal de Nyx.", promptMatin, 0.82, 160);
-    const match = brut.match(/\{[\s\S]*\}/);
+    const match = String(brut || "").match(/\{[\s\S]*\}/);
     if (!match) return;
 
-    const parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' '));
+    let parsed = null;
+    try { parsed = JSON.parse(match[0].replace(/[\n\r\t]/g, ' ')); } catch (eMatinJson) { return; }
     const intentionTxt = String(parsed.intention || "").trim().slice(0, 240);
     if (intentionTxt.length < 12) return;
 
@@ -4658,7 +4686,8 @@ Réponds STRICTEMENT en JSON valide :
     const m = String(brut || "").match(/\{[\s\S]*\}/);
     if (!m) return;
 
-    const decision = JSON.parse(m[0].replace(/[\n\r\t]/g, ' '));
+    let decision = null;
+    try { decision = JSON.parse(m[0].replace(/[\n\r\t]/g, ' ')); } catch (eArbJson) { return; }
     const actionChoisie = String(decision.action || "").toUpperCase().trim();
     const amorce = String(decision.amorce || "").trim();
     const raison = String(decision.raison_causale || "").trim();

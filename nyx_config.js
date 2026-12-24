@@ -69,7 +69,8 @@ const GOOGLE_TTS_API_KEY = assainirParametre(process.env.GOOGLE_TTS_API_KEY);
 const TELEGRAM_BOT_TOKEN = assainirParametre(process.env.TELEGRAM_BOT_TOKEN);
 const TELEGRAM_WEBHOOK_SECRET = assainirParametre(process.env.TELEGRAM_WEBHOOK_SECRET).replace(/[^A-Za-z0-9_-]/g, '');
 const FIREBASE_DB_URL = process.env.FIREBASE_DB_URL ? assainirParametre(process.env.FIREBASE_DB_URL).replace(/\/$/, '') : null;
-const DOC_CHAT_ID = process.env.DOC_CHAT_ID ? parseInt(assainirParametre(process.env.DOC_CHAT_ID)) : null;
+const _parsedDocChatId = process.env.DOC_CHAT_ID ? parseInt(assainirParametre(process.env.DOC_CHAT_ID), 10) : NaN;
+const DOC_CHAT_ID = Number.isFinite(_parsedDocChatId) ? _parsedDocChatId : null;
 // Secret API indépendant du token Telegram. Sans CRON_SECRET, les routes privées restent fermées.
 const CRON_SECRET = assainirParametre(process.env.CRON_SECRET);
 

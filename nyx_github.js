@@ -236,7 +236,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
       const items = [];
       let totalOctets = 0;
       for (const relPath of fichiersDossier) {
-        const lu = lireFichierWorkspace(relPath);
+        const lu = lireFichierWorkspace(relPath, { complet: true });
         const oct = Buffer.byteLength(lu.contenu, 'utf8');
         totalOctets += oct;
         items.push({
@@ -289,7 +289,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
   } else {
     const cibleWs = fichierWorkspace || cheminNorm;
     try {
-      const lu = lireFichierWorkspace(cibleWs);
+      const lu = lireFichierWorkspace(cibleWs, { complet: true });
       contenuFinal = lu.contenu;
     } catch (eWsRead) {
       const dispos = listerWorkspace().filter(f => f.type === 'file').map(f => f.path);
@@ -508,19 +508,21 @@ function formaterDemandeValidationTelegram(demande) {
     ? `DOSSIER (${demande.nbFichiers} fichiers)`
     : (demande.nouveauFichier ? "CRÉATION" : "MODIFICATION");
   const expl = String(demande.explicationNyx || demande.explication || "").trim();
+  const diffPropre = String(demande.apercuDiff || "").replace(/```/g, "'''").slice(0, 1400);
+  const explPropre = expl.replace(/[`*_]/g, '');
   return [
     `🛑 *PUSH GITHUB EN ATTENTE (${demande.id})*`,
     `• *Dépôt :* \`${demande.repo}\` _(${demande.branche})_`,
     `• *Cible (${actionType}) :* \`${demande.chemin}\` _(${demande.octets} octets)_`,
-    `• *Commit :* "${demande.messageCommit}"`,
+    `• *Commit :* "${String(demande.messageCommit || '').replace(/[`*_]/g, '')}"`,
     demande.qaStatus ? (demande.qaStatus.status === 'passed'
       ? `• *QA Godot PC :* ✅ Validé (${demande.qaStatus.resume || 'compilation + rendu OK'})`
       : (demande.qaStatus.status === 'failed'
           ? `• *QA Godot PC :* ⚠️ Échec QA (${demande.qaStatus.resume || 'erreurs détectées'})`
           : `• *QA Godot PC :* ℹ️ Non vérifié (${demande.qaStatus.resume || 'PC local hors ligne'})`)) : "",
-    expl ? `\n📋 *Explication claire du projet / changement :*\n${expl}` : "",
-    `\n*Aperçu :*\n\`\`\`\n${String(demande.apercuDiff || "").slice(0, 1400)}\n\`\`\``,
-    `\n🔒 _Validation uniquement via le bouton **Oui — Push** ci-dessous (les "oui / ok" de la conversation ne valident aucun projet)._`
+    explPropre ? `\n📋 *Explication claire du projet / changement :*\n${explPropre}` : "",
+    `\n*Aperçu :*\n\`\`\`\n${diffPropre}\n\`\`\``,
+    `\n🔒 _Validation uniquement via le bouton Oui — Push ci-dessous (les "oui / ok" de la conversation ne valident aucun projet)._`
   ].filter(Boolean).join('\n');
 }
 
@@ -538,10 +540,10 @@ function construireClavierValidationGitHub(demande) {
 }
 
 function verifierAuthGitHub(req, res, next) {
+  // En-tête Authorization Bearer uniquement (aucun ?token= en query string pour éviter les fuites en logs HTTP)
   const tokenHeader = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-  const fourni = tokenHeader || assainirParametre(req.query?.token);
-  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(fourni, CRON_SECRET)) {
-    return res.status(401).json({ erreur: "Accès refusé. Token CRON_SECRET invalide." });
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenHeader, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès refusé. Header Authorization Bearer CRON_SECRET requis." });
   }
   next();
 }

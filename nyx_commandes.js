@@ -146,8 +146,8 @@ function createCommandesHandler(deps) {
       return;
     }
 
-    if (/^[\/](?:sonde|perception|fenetre)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
-      const argSonde = (texteMessageClavier.trim().replace(/^[\/](?:sonde|perception|fenetre)\s*/i, '')).trim();
+    if (/^[\/!](?:sonde|perception|fenetre)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const argSonde = (texteMessageClavier.trim().replace(/^[\/!](?:sonde|perception|fenetre)\s*/i, '')).trim();
       if (/^https?:\/\//i.test(argSonde)) {
         const majSources = await ajouterOuModifierSourcePerception(argSonde, argSonde, true);
         return await envoyerTelegram(chatId, `🌐 *Source ajoutée à la fenêtre ouverte de Nyx* (${majSources.length} flux actifs) :\n\`${argSonde}\``);
@@ -577,8 +577,8 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, "🛑 *Exécution locale supprimée.* Glisse un `.zip` directement ici ou colle un lien Google Drive.");
     }
 
-    if (/^[\/](?:audit_projet|evaluer_projet|jauge_projet)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
-      const ideeAudit = texteMessageClavier.replace(/^[\/](?:audit_projet|evaluer_projet|jauge_projet)\s*/i, '').trim();
+    if (/^[\/!](?:audit_projet|evaluer_projet|jauge_projet)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const ideeAudit = texteMessageClavier.replace(/^[\/!](?:audit_projet|evaluer_projet|jauge_projet)\s*/i, '').trim();
       if (!ideeAudit) {
         return await envoyerTelegram(chatId, "🧭 Précise l'idée de projet après `/audit_projet` pour que je la passe au crible (intérêt réel /30, faisabilité /20, viabilité /20, coût /15, réalisme /15).");
       }

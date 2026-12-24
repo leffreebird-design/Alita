@@ -368,16 +368,29 @@
       previewContainer.style.display = 'none';
     });
 
-    // 2. RENDU DU CHAT HUD
+    // 2. RENDU DU CHAT HUD (DOM sécurisé anti-XSS : préserve le code et les chevrons < >)
     function appendChatBubble(role, text, imageB64 = null) {
       const bubble = document.createElement('div');
-      bubble.className = `msg ${role.toLowerCase()}`;
-      
-      let html = `<div class="msg-author">${role.toUpperCase()}</div><div>${text.replace(/\n/g, '<br>')}</div>`;
-      if (imageB64) {
-        html += `<img src="${imageB64}">`;
+      const roleSafe = String(role || 'nyx').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'nyx';
+      bubble.className = `msg ${roleSafe}`;
+
+      const authorEl = document.createElement('div');
+      authorEl.className = 'msg-author';
+      authorEl.textContent = String(role || 'NYX').toUpperCase();
+      bubble.appendChild(authorEl);
+
+      const bodyEl = document.createElement('div');
+      bodyEl.style.whiteSpace = 'pre-wrap';
+      bodyEl.textContent = String(text ?? '');
+      bubble.appendChild(bodyEl);
+
+      if (imageB64 && /^(?:data:image\/[a-zA-Z0-9.+-]+;base64,|blob:|\/)/.test(String(imageB64))) {
+        const imgEl = document.createElement('img');
+        imgEl.src = String(imageB64);
+        imgEl.alt = 'Visuel Nyx';
+        bubble.appendChild(imgEl);
       }
-      bubble.innerHTML = html;
+
       chatBox.appendChild(bubble);
       chatBox.scrollTop = chatBox.scrollHeight;
     }

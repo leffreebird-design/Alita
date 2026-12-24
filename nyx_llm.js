@@ -243,7 +243,15 @@ function enregistrerBasculeMoteur(nomMoteur, raison = "nominal", modeContextuel 
 // ==========================================
 let cacheModelesGemini = { ts: 0, liste: [] };
 let cacheModelesVenice = { ts: 0, liste: [] };
+let cacheModelesVeniceImage = { ts: 0, liste: [] };
 let cacheModelesMistral = { ts: 0, liste: [] };
+let cacheModelesOpenRouter = { ts: 0, liste: [] };
+let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
+let openRouterProviderCooldown = 0;
+let mistralProviderCooldown = 0;
+let cacheModelesGroq = { ts: 0, tier1: [], tier2: [], liste: [] };
+let groqModelesCooldowns = {}; // { modelId: tsFinCooldown }
+let groqLastForcedRefreshTs = 0;
 let _modelesRetires = {}; // { "provider__model": { provider, model, raison, ts, expireAt } }
 let _cataloguesSyncTs = 0;
 let _cataloguesSyncEnCours = false;
@@ -374,6 +382,9 @@ function retirerModeleDefinitivement(provider, model, raison = "404/deprecated")
   } else if (p === 'venice') {
     cacheModelesVenice.liste = cacheModelesVenice.liste.filter(id => id !== m);
     cacheModelesVenice.ts = 0;
+  } else if (p === 'venice_image') {
+    cacheModelesVeniceImage.liste = cacheModelesVeniceImage.liste.filter(id => id !== m);
+    cacheModelesVeniceImage.ts = 0;
   } else if (p === 'groq') {
     cacheModelesGroq.liste = cacheModelesGroq.liste.filter(id => id !== m);
     cacheModelesGroq.tier1 = cacheModelesGroq.tier1.filter(id => id !== m);
@@ -510,10 +521,26 @@ async function getModelesVeniceActifs(filtreRegex = null, forcerRefresh = false)
         timeout: 8000
       });
       const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+      const scoreVenice = (id) => {
+        let s = 0;
+        if (/venice-uncensored|dolphin/i.test(id)) s += 48;
+        else if (/gemini|llama-3\.3|deepseek|mistral|hermes|nous/i.test(id)) s += 44;
+        else if (/llama|qwen/i.test(id)) s += 30;
+        const mSz = String(id).match(/(?:^|[-_/])(\d+)b(?:[-_:]|$)/i);
+        if (mSz) {
+          const sz = parseInt(mSz[1], 10);
+          if (sz >= 70) s += 35;
+          else if (sz >= 24) s += 22;
+          else if (sz <= 4) s -= 40;
+        }
+        if (/embed|tts|audio|vision-only|guard/i.test(id)) s -= 120;
+        return s;
+      };
       const actifs = raw
         .filter(m => !m.type || m.type === "text")
         .map(m => String(m.id || "").trim())
-        .filter(id => id && !estModeleRetire('venice', id));
+        .filter(id => id && !estModeleRetire('venice', id))
+        .sort((a, b) => scoreVenice(b) - scoreVenice(a));
       if (actifs.length > 0) {
         const uniq = [...new Set(actifs)];
         cacheModelesVenice = { ts: now, liste: uniq };
@@ -1114,10 +1141,7 @@ async function rechercherWebTavily(query) {
 
 // 9. CONNECTEURS LLM INDIVIDUELS
 // ==========================================
-let cacheModelesOpenRouter = { ts: 0, liste: [] };
-let openRouterCooldowns = {}; // { modelId: tsFinCooldown }
-let openRouterProviderCooldown = 0;
-let mistralProviderCooldown = 0;
+// Caches OpenRouter & Mistral initialisés en tête de module
 
 async function getModelesOpenRouterCandidats(modelCible, forcerRefresh = false) {
   await synchroniserCataloguesFirebase(false);
@@ -1409,9 +1433,7 @@ async function appelerGoogleGeminiTexte(systemInstruction, historiqueMessages, p
   }
 }
 
-let cacheModelesGroq = { ts: 0, tier1: [], tier2: [], liste: [] };
-let groqModelesCooldowns = {}; // { modelId: tsFinCooldown }
-let groqLastForcedRefreshTs = 0;
+// Caches Groq initialisés en tête de module
 
 async function getModelesGroqActifs(forcerRefresh = false) {
   if (!GROQ_API_KEY) return [];
@@ -1681,11 +1703,18 @@ async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessag
   }
 }
 
-async function appelerVeniceDark(systemInstruction, historiqueMessages, promptActuel, temperature = 0.3) {
-  return await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemInstruction, historiqueMessages, promptActuel, null, temperature, 18000);
+async function choisirModeleVeniceDark() {
+  if (MODEL_DARK_PRIMARY && !estModeleRetire('venice', MODEL_DARK_PRIMARY)) return MODEL_DARK_PRIMARY;
+  const sansFiltre = await getModelesVeniceActifs(/venice-uncensored|dolphin|uncensored|hermes|nous/i);
+  if (sansFiltre.length > 0) return sansFiltre[0];
+  const tous = await getModelesVeniceActifs();
+  return tous[0] || "";
 }
 
-let cacheModelesVeniceImage = { ts: 0, liste: [] };
+async function appelerVeniceDark(systemInstruction, historiqueMessages, promptActuel, temperature = 0.3) {
+  const modDark = await choisirModeleVeniceDark();
+  return await appelerVeniceMultiTour(modDark, systemInstruction, historiqueMessages, promptActuel, null, temperature, 18000);
+}
 
 async function getModelesVeniceImageActifs(forcerRefresh = false) {
   if (!VENICE_API_KEY) return [];
@@ -2122,7 +2151,8 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
     if (!skipVenice && (cibleAlt === 'venice' || cibleAlt === 'venice_dark') && VENICE_API_KEY) {
       try {
-        const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
+        const modDark = await choisirModeleVeniceDark();
+        const res = await appelerVeniceMultiTour(modDark, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
         if (res && res.trim().length > 0) {
           return finaliserReponseDiscussion(res, "Venice", `bypass préventif (${raisonsStr})`, "libre", "venice");
         }
@@ -2155,7 +2185,8 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
     if (prov === 'venice' && !skipVenice && VENICE_API_KEY) {
       if (estVenere) {
         try {
-          const res = await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
+          const modDark = await choisirModeleVeniceDark();
+        const res = await appelerVeniceMultiTour(modDark, systemBase, historique, prompt, null, tempDiscussion, 9500, plafondTokens);
           if (res && res.trim().length > 0) {
             return finaliserReponseDiscussion(res, "Venice", raisonFallback || "humeur électrique / sans filtre", "souche", "venice");
           }

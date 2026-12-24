@@ -178,7 +178,8 @@ function verifierContratsModules(rootDir = __dirname, inclureLoadTest = false) {
       try {
         const mod = require(chemin);
         for (const exp of spec.exports) {
-          if (mod[exp] === undefined) manquants.push(`${exp}(runtime)`);
+          const estClasseDirecte = (typeof mod === 'function' && (mod.name === exp || spec.exports.length === 1));
+          if (!estClasseDirecte && mod[exp] === undefined) manquants.push(`${exp}(runtime)`);
         }
       } catch (eLoad) {
         avertissements.push(`Chargement runtime impossible pour ${fichier} : ${eLoad.message}`);

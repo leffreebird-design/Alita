@@ -89,16 +89,19 @@ function ecrireFichierWorkspace(cheminRelatif, contenu) {
   };
 }
 
-function lireFichierWorkspace(cheminRelatif) {
+function lireFichierWorkspace(cheminRelatif, options = {}) {
   const src = resoudreCheminWorkspace(cheminRelatif);
   if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
     throw new Error(`Fichier introuvable : ${cheminRelatif}`);
   }
   const brut = fs.readFileSync(src, 'utf8');
+  const complet = Boolean(options && (options.complet === true || options.maxChars === 0));
+  const plafond = complet ? brut.length : Math.max(1000, Number(options?.maxChars) || 24000);
   return {
     chemin: path.relative(WORKSPACE_ROOT, src),
-    contenu: brut.slice(0, 24000),
-    tronque: brut.length > 24000
+    contenu: complet ? brut : brut.slice(0, plafond),
+    tailleTotale: brut.length,
+    tronque: !complet && brut.length > plafond
   };
 }
 
