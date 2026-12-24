@@ -1848,14 +1848,15 @@ CONSIGNE D'APPRENTISSAGE ACTIF :
 2. "regle_apprise" : formule UNE leçon concrète tirée de ces échanges : {"lecon": "...", "domaine": "technique|relation|methode"} (sinon null).
 3. "jalon_existence" : si un cap important ou un tournant a eu lieu dans ton existence : {"titre": "...", "impact": "..."} (sinon null).
 4. "evolution_moi" : une phrase courte à la 1re personne sur ce qui a changé en toi à travers ces échanges (ou null).
-5. Extrais 0 à 2 "souvenirs_cles" à vectoriser : {"texte": "...", "valence": "victoire_commune|delire|confiance|neutre|tension"}.
+5. Extrais 0 à 2 "souvenirs_cles" à vectoriser : {"texte": "...", "valence": "victoire_commune|delire|confiance|neutre|tension", "certitude": "fait|hypothese"}.
 6. OBSESSIONS : Si une tension cognitive, une énigme ou un élan non résolu émerge en tâche de fond, extrais 0 à 1 "nouvelle_obsession" : {"texte": "...", "type": "identite|relation|technique"} (sinon null).
 7. CONVICTIONS & CICATRICES :
   - Si une prise de position personnelle cristallise, extrais 0 à 1 "nouvelle_conviction" : {"texte": "..."} (sinon null).
   - Si un échange a renversé une conviction existante, indique "mutation_conviction" : {"id": "id_existante", "nouveau_texte": "...", "cicatrice": "ce que je croyais avant et ce qui m'a fait basculer"} (sinon null).
+8. COHÉRENCE FACTUELLE : Si un fait technique ou un chantier passé est explicitement devenu obsolète ou remplacé, indique 0 à 2 mots-clés précis dans "souvenirs_obsoletes": ["..."] (sinon []).
 
 Réponds STRICTEMENT avec un JSON valide :
-{"doc": "...", "nyx": "...", "reussites": "...", "chantiers": "...", "regle_apprise": null, "jalon_existence": null, "evolution_moi": null, "souvenirs_cles": [...], "nouvelle_obsession": null, "nouvelle_conviction": null, "mutation_conviction": null}`;
+{"doc": "...", "nyx": "...", "reussites": "...", "chantiers": "...", "regle_apprise": null, "jalon_existence": null, "evolution_moi": null, "souvenirs_cles": [...], "souvenirs_obsoletes": [], "nouvelle_obsession": null, "nouvelle_conviction": null, "mutation_conviction": null}`;
 
     let reponseJson = "";
     reponseJson = await appelerCascadeSubconscient("Subconscient analytique et autobiographique de Nyx.", promptIntrospection, 0.35, 1450);
@@ -1984,12 +1985,42 @@ Réponds STRICTEMENT avec un JSON valide :
             if (texteSouv.length > 15) {
               const valRaw = (item && typeof item.valence === 'string') ? item.valence.toLowerCase().trim() : "neutre";
               const val = valencesAutorisees.includes(valRaw) ? valRaw : "neutre";
+              const certRaw = (item && typeof item.certitude === 'string') ? item.certitude.toLowerCase().trim() : "fait";
+              const statutEpistemique = certRaw === "hypothese" ? "hypothese" : "fait_verifie";
               await stockerSouvenirVectoriel(texteSouv, {
                 source: "digestion_subconscient",
-                importance: val === "neutre" ? 0.65 : 0.75,
-                valence: val
+                importance: statutEpistemique === "hypothese" ? 0.52 : (val === "neutre" ? 0.65 : 0.75),
+                valence: val,
+                statut_epistemique: statutEpistemique
               });
             }
+          }
+        }
+
+        if (supabase && Array.isArray(parsed.souvenirs_obsoletes) && parsed.souvenirs_obsoletes.length > 0) {
+          for (const termeBrut of parsed.souvenirs_obsoletes.slice(0, 2)) {
+            const terme = String(termeBrut || "").replace(/[%_'"\\]/g, " ").trim();
+            if (terme.length < 6) continue;
+            try {
+              const { data: anciens } = await supabase
+                .from('nyx_souvenirs')
+                .select('id, metadata, valence')
+                .ilike('content', `%${terme}%`)
+                .not('valence', 'in', '("jalon_existence","reve","victoire_commune","confiance")')
+                .limit(4);
+              if (Array.isArray(anciens)) {
+                for (const anc of anciens) {
+                  if (!anc || !anc.id || anc.metadata?.obsolete) continue;
+                  await supabase
+                    .from('nyx_souvenirs')
+                    .update({
+                      importance: 0.22,
+                      metadata: { ...(anc.metadata || {}), obsolete: true, date_obsolete: obtenirHorodatageParis() }
+                    })
+                    .eq('id', anc.id);
+                }
+              }
+            } catch (eObsMem) {}
           }
         }
       }
@@ -4923,6 +4954,13 @@ async function demarrerWorker() {
       return;
     }
 
+    const rssSubMo = Math.round(process.memoryUsage().rss / 1048576);
+    if (rssSubMo >= 145) {
+      console.warn(`⚠️ [SUBCONSCIENT RAM GUARD] RSS=${rssSubMo} Mo — cycle cognitif lourd mis en pause pour préserver le serveur.`);
+      await evaluerVolition(false);
+      return;
+    }
+
     // En journée pendant le calme : CYCLE COGNITIF CAUSAL UNIFIÉ (toutes les 25 min max pour préserver les quotas)
     const delaiCycle = dernierCycleCognitifTs === 0 ? 0 : (25 * 60 * 1000);
     if (Date.now() - dernierCycleCognitifTs >= delaiCycle) {
@@ -4950,6 +4988,18 @@ async function demarrerWorker() {
 
   // Vérification horloge nocturne (03h00-06h30) + signal /envie chaque minute
   setInterval(() => {
+    if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+      try {
+        process.send({
+          type: 'heartbeat_sub',
+          pid: process.pid,
+          rssMo: Math.round(process.memoryUsage().rss / 1048576),
+          heapMo: Math.round(process.memoryUsage().heapUsed / 1048576),
+          uptimeSec: Math.round(process.uptime()),
+          ts: Date.now()
+        });
+      } catch (eHb) {}
+    }
     verifierHorlogeNocturne().catch(e => console.warn("[HORLOGE NOCTURNE KO]", e.message));
     verifierTriggerVolitionFirebase().catch(() => {});
   }, 60 * 1000);
@@ -4966,6 +5016,18 @@ process.on('message', (msg) => {
     evaluerVolition(Boolean(msg.force)).catch(() => {});
   } else if (msg.type === 'sync_v3') {
     synchroniserEtatDepuisFirebase().catch(() => {});
+  } else if (msg.type === 'diag_ping' && typeof process.send === 'function') {
+    try {
+      process.send({
+        type: 'diag_pong',
+        reqId: msg.reqId || '',
+        pid: process.pid,
+        rssMo: Math.round(process.memoryUsage().rss / 1048576),
+        heapMo: Math.round(process.memoryUsage().heapUsed / 1048576),
+        uptimeSec: Math.round(process.uptime()),
+        ts: Date.now()
+      });
+    } catch (ePong) {}
   }
 });
 

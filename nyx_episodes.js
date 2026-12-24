@@ -239,11 +239,37 @@ function createEpisodesEngine(deps = {}) {
               charge++;
             }
           }
-          return charge;
         }
       } catch (e) {
         console.warn('[V3 SUPABASE] sync nyx_llm_health exception:', e?.message || e);
       }
+      try {
+        const { data: edgesData, error: edgesErr } = await supabase
+          .from('nyx_causal_edges')
+          .select('*')
+          .order('updated_at', { ascending: false })
+          .limit(MAX_CAUSAL_EDGES);
+        if (!edgesErr && Array.isArray(edgesData)) {
+          for (const row of edgesData) {
+            if (!row || !row.edge_key) continue;
+            if (!causalEdges.has(row.edge_key)) {
+              causalEdges.set(row.edge_key, {
+                key: String(row.edge_key),
+                situation: String(row.situation || ''),
+                action: String(row.action || ''),
+                consequence: String(row.consequence || ''),
+                valence: Number(row.valence) || 0,
+                confiance: Number(row.confidence) || 0.55,
+                occurrences: Number(row.occurrences) || 1,
+                updatedAt: row.updated_at ? (new Date(row.updated_at).getTime() || Date.now()) : Date.now()
+              });
+            }
+          }
+        }
+      } catch (eEdges) {
+        console.warn('[V3 SUPABASE] sync nyx_causal_edges exception:', eEdges?.message || eEdges);
+      }
+      if (charge > 0) return charge;
     }
     if (firebaseDbUrl && axios) {
       try {

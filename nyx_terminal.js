@@ -4,11 +4,15 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
+const axios = require('axios');
 const {
   CRON_SECRET,
+  FIREBASE_DB_URL,
   comparerTokenSecurise,
   assainirParametre,
-  obtenirHorodatageParis
+  obtenirHorodatageParis,
+  masquerSecretsDansTexte
 } = require('./nyx_config');
 
 const WORKSPACE_ROOT = process.env.NYX_WORKSPACE_DIR
@@ -131,32 +135,28 @@ function listerWorkspace(sousDossier = "") {
   return resultats;
 }
 
+function verifierCommandeAutoriseeSandbox(cmdBrute) {
+  const cmd = String(cmdBrute || "").trim();
+  const dirMoteurEsc = __dirname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rxInterdit = new RegExp(
+    `(?:rm\\s+-rf\\s+\\/(?:\\s|$)|:\\(\\)\\{\\s*:\\|:&\\s*\\};:|shutdown|reboot|mkfs|dd\\s+if=|\\/proc\\b|\\bPPID\\b|process\\.ppid|\\/etc\\/shadow|(?:^|[\\s'"=/])\\.env\\b|${dirMoteurEsc})`,
+    'i'
+  );
+  return !rxInterdit.test(cmd);
+}
+
 function nettoyerVariablesSensiblesEnv() {
-  const envPropre = { ...process.env };
-  const clesSensibles = [
-    'TELEGRAM_BOT_TOKEN',
-    'TELEGRAM_WEBHOOK_SECRET',
-    'CRON_SECRET',
-    'FIREBASE_DB_URL',
-    'SUPABASE_KEY',
-    'VENICE_API_KEY',
-    'OPENROUTER_API_KEY',
-    'MISTRAL_API_KEY',
-    'GEMINI_API_KEY',
-    'GEMINI_API_KEY_FREE',
-    'GEMINI_API_KEY_PAID',
-    'GOOGLE_API_KEY',
-    'GROQ_API_KEY',
-    'TAVILY_API_KEY',
-    'GOOGLE_TTS_API_KEY',
-    'GITHUB_TOKEN'
-  ];
-  for (const k of clesSensibles) {
-    delete envPropre[k];
-  }
-  envPropre.NYX_WORKSPACE = WORKSPACE_ROOT;
-  envPropre.TERM = 'xterm-256color';
-  return envPropre;
+  // Liste blanche stricte : aucune variable secrète présente ou future de process.env ne traverse vers le shell enfant
+  return {
+    PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    HOME: WORKSPACE_ROOT,
+    LANG: process.env.LANG || 'C.UTF-8',
+    LC_ALL: process.env.LC_ALL || 'C.UTF-8',
+    TZ: process.env.TZ || 'Europe/Paris',
+    NODE_ENV: process.env.NODE_ENV || 'production',
+    NYX_WORKSPACE: WORKSPACE_ROOT,
+    TERM: 'xterm-256color'
+  };
 }
 
 function executerCommandeTerminal(commandeBrute, options = {}) {
@@ -172,13 +172,13 @@ function executerCommandeTerminal(commandeBrute, options = {}) {
     });
   }
 
-  // Blocage des commandes destructrices hors workspace
-  if (/(?:rm\s+-rf\s+\/(?:\s|$)|:\(\)\{\s*:\|:&\s*\};:|shutdown|reboot|mkfs|dd\s+if=)/i.test(cmd)) {
+  // Blocage déterministe des commandes destructrices ou d'accès hors sandbox (/proc, $PPID, /etc/shadow, .env, __dirname)
+  if (!verifierCommandeAutoriseeSandbox(cmd)) {
     return Promise.resolve({
       succes: false,
       code: 126,
       stdout: "",
-      stderr: "Commande bloquée par protection système.",
+      stderr: "Commande bloquée par isolation sécurité (accès hors sandbox /proc ou système interdit).",
       cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/"
     });
   }
@@ -256,8 +256,8 @@ function executerCommandeTerminal(commandeBrute, options = {}) {
       const resultat = {
         succes: code === 0 && !tueParTimeout,
         code: code ?? (tueParTimeout ? 124 : 1),
-        stdout: stdout.slice(0, MAX_OUTPUT_CHARS).trimEnd(),
-        stderr: stderr.slice(0, MAX_OUTPUT_CHARS).trimEnd(),
+        stdout: masquerSecretsDansTexte(stdout.slice(0, MAX_OUTPUT_CHARS).trimEnd()),
+        stderr: masquerSecretsDansTexte(stderr.slice(0, MAX_OUTPUT_CHARS).trimEnd()),
         cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/",
         dureeMs: Date.now() - debutTs
       };
@@ -287,6 +287,90 @@ function executerCommandeTerminal(commandeBrute, options = {}) {
       resolve(resultat);
     });
   });
+}
+
+let fileExecPending = [];
+
+async function listerCommandesExecEnAttente() {
+  if (FIREBASE_DB_URL) {
+    try {
+      const res = await axios.get(`${FIREBASE_DB_URL}/nyx/exec_queue.json`, { timeout: 3000 });
+      if (res.data) {
+        const arr = Array.isArray(res.data) ? res.data : Object.values(res.data);
+        fileExecPending = arr.filter(it => it && it.id && it.statut === 'en_attente').slice(-10);
+      } else {
+        fileExecPending = [];
+      }
+    } catch (e) {}
+  }
+  return fileExecPending.filter(it => it && it.id && it.statut === 'en_attente');
+}
+
+async function sauvegarderFileExecPending(liste) {
+  fileExecPending = (Array.isArray(liste) ? liste : []).filter(Boolean).slice(-10);
+  if (FIREBASE_DB_URL) {
+    if (fileExecPending.length > 0) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/exec_queue.json`, fileExecPending, { timeout: 3500 }).catch(() => {});
+    } else {
+      await axios.delete(`${FIREBASE_DB_URL}/nyx/exec_queue.json`, { timeout: 3500 }).catch(() => {});
+    }
+  }
+}
+
+async function preparerCommandeExecValidation({ cmd, explicationNyx = "" } = {}) {
+  assurerWorkspace();
+  const cmdPropre = String(cmd || "").trim();
+  if (!cmdPropre) throw new Error("Commande shell vide.");
+  if (!verifierCommandeAutoriseeSandbox(cmdPropre)) {
+    throw new Error("Commande refusée par l'isolation sécurité (accès hors sandbox /proc ou système interdit).");
+  }
+
+  const fileActuelle = await listerCommandesExecEnAttente();
+  const demande = {
+    id: crypto.randomUUID().slice(0, 8),
+    statut: 'en_attente',
+    date: obtenirHorodatageParis(),
+    cmd: cmdPropre.slice(0, 600),
+    cwd: path.relative(WORKSPACE_ROOT, cwdCourant) || "/",
+    explicationNyx: String(explicationNyx || "").replace(/[`*_]/g, '').trim().slice(0, 360) || "Exécution demandée dans le sandbox /tmp/nyx_workspace."
+  };
+
+  const sansDoublon = fileActuelle.filter(it => it.cmd !== demande.cmd);
+  sansDoublon.push(demande);
+  await sauvegarderFileExecPending(sansDoublon);
+  return demande;
+}
+
+async function executerCommandeValidee(idAttendu = "") {
+  const idPropre = String(idAttendu || "").trim();
+  if (!idPropre) {
+    throw new Error("Validation refusée : seul un clic explicite sur le bouton '✅ Oui — Exécuter' peut lancer cette commande.");
+  }
+  const file = await listerCommandesExecEnAttente();
+  const demande = file.find(it => String(it?.id || "") === idPropre);
+  if (!demande || demande.statut !== 'en_attente') {
+    throw new Error(`Commande en attente "${idPropre}" introuvable ou déjà traitée.`);
+  }
+  const resultat = await executerCommandeTerminal(demande.cmd);
+  const restante = file.filter(it => it.id !== demande.id);
+  await sauvegarderFileExecPending(restante);
+  return {
+    id: demande.id,
+    cmd: demande.cmd,
+    explicationNyx: demande.explicationNyx,
+    resultat,
+    restants: restante.length
+  };
+}
+
+async function annulerCommandeExecEnAttente(idCible = "") {
+  const file = await listerCommandesExecEnAttente();
+  if (file.length === 0) return null;
+  const cible = idCible ? file.find(it => it.id === idCible) : file[file.length - 1];
+  if (!cible) return null;
+  const restante = file.filter(it => it.id !== cible.id);
+  await sauvegarderFileExecPending(restante);
+  return cible;
 }
 
 function verifierAuthTerminal(req, res, next) {
@@ -604,6 +688,25 @@ function monterRoutesTerminal(app) {
   app.get('/api/terminal/history', verifierAuthTerminal, (req, res) => {
     return res.json({ historique: historiqueTerminal.slice(-20) });
   });
+
+  app.get('/api/terminal/exec_pending', verifierAuthTerminal, async (req, res) => {
+    const queue = await listerCommandesExecEnAttente();
+    return res.json({ pending: queue[queue.length - 1] || null, queue });
+  });
+
+  app.post('/api/terminal/exec_approve', verifierAuthTerminal, async (req, res) => {
+    try {
+      const r = await executerCommandeValidee(req.body?.id || "");
+      return res.json({ succes: true, ...r });
+    } catch (e) {
+      return res.status(400).json({ erreur: e.message });
+    }
+  });
+
+  app.post('/api/terminal/exec_reject', verifierAuthTerminal, async (req, res) => {
+    const annule = await annulerCommandeExecEnAttente(req.body?.id || "");
+    return res.json({ succes: true, annule: annule ? annule.cmd : null });
+  });
 }
 
 module.exports = {
@@ -613,7 +716,13 @@ module.exports = {
   ecrireFichierWorkspace,
   lireFichierWorkspace,
   listerWorkspace,
+  verifierCommandeAutoriseeSandbox,
+  nettoyerVariablesSensiblesEnv,
   executerCommandeTerminal,
+  preparerCommandeExecValidation,
+  executerCommandeValidee,
+  annulerCommandeExecEnAttente,
+  listerCommandesExecEnAttente,
   setErrorListener,
   monterRoutesTerminal
 };

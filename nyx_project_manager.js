@@ -86,6 +86,7 @@ class ProjectManager {
     this.onEpisode = typeof services.onEpisode === 'function' ? services.onEpisode : null;
     this.godotHelpers = services.godotHelpers || null;
     this.lancerQaGodot = typeof services.lancerQaGodot === 'function' ? services.lancerQaGodot : null;
+    this.sauvegarderEtatProjet = typeof services.sauvegarderEtatProjet === 'function' ? services.sauvegarderEtatProjet : null;
 
     this.watchdogMs = Number(services.watchdogMs) > 0 ? Number(services.watchdogMs) : 10 * 60 * 1000;
     this.generationProjet = 0;
@@ -143,6 +144,30 @@ class ProjectManager {
     }, this.watchdogMs);
   }
 
+  persisterEtat() {
+    if (typeof this.sauvegarderEtatProjet !== 'function') return;
+    try {
+      const snap = this.estProjetActif() ? { ...this.projet, savedAt: Date.now() } : null;
+      Promise.resolve(this.sauvegarderEtatProjet(snap)).catch(() => {});
+    } catch (e) {}
+  }
+
+  restaurerEtatPersiste(raw, { reprendreAuto = true } = {}) {
+    if (!raw || typeof raw !== 'object' || !raw.actif || raw.statut !== 'en_cours' || !Array.isArray(raw.etapes)) {
+      return false;
+    }
+    if (raw.index >= raw.etapes.length) return false;
+    this.projet = {
+      ...etatProjetInitial(),
+      ...raw,
+      tentatives: 0
+    };
+    if (reprendreAuto) {
+      this.planifierEtape(() => this.executerEtapeCourante(), 4500);
+    }
+    return true;
+  }
+
   reinitialiser() {
     this.generationProjet++;
     for (const timer of this.timersEtapes) clearTimeout(timer);
@@ -150,6 +175,7 @@ class ProjectManager {
     this.timerWatchdog = null;
     this.projet = etatProjetInitial();
     this.nettoyerMission();
+    this.persisterEtat();
   }
 
 
@@ -340,16 +366,16 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
           etape.detail = JSON.stringify(etape.detail);
         }
         if (etape && etape.detail === null) etape.detail = undefined;
+        const actNorm = String(etape?.acteur || "NYX").trim().toUpperCase();
         if (!etape || !Number.isInteger(etape.id) || etape.id < 1 || ids.has(etape.id) ||
-            !["NYX", "BEN"].includes(String(etape.acteur || "").toUpperCase()) ||
+            actNorm !== "NYX" ||
             typeof etape.action !== "string" || !etape.action.trim() || etape.action.length > 2000 ||
             String(etape.detail || "").length > 12000) {
-          throw new Error("Une étape du plan est mal formée ou possède un acteur inconnu.");
+          throw new Error("Une étape du plan est mal formée (acteur NYX attendu).");
         }
+        etape.acteur = "NYX";
         ids.add(etape.id);
       }
-      // Ben n'existe plus : toute étape qui lui serait attribuée est reprise par Nyx
-      plan.etapes = plan.etapes.map(e => ({ ...e, acteur: "NYX" }));
 
       this.projet = {
         ...etatProjetInitial(),
@@ -361,6 +387,7 @@ Réponds STRICTEMENT par un JSON valide sous ce format :
         dossierGodot,
         statut: "en_cours"
       };
+      this.persisterEtat();
 
       let messagePlan = `📋 **Étude de faisabilité validée${modeGodotProjet ? ` (Godot 4 → \`${dossierGodot}/\`)` : ''} :**\n_${plan.analyse}_\n\n**Feuille de route :**\n`;
       plan.etapes.forEach((e) => {
@@ -528,6 +555,7 @@ Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est
     this.projet.tentatives = 0;
     this.projet.historiqueErreurs = [];
     this.projet.index++;
+    this.persisterEtat();
 
     await this.notifier(`✅ **Étape ${etape.id} validée.**`);
 

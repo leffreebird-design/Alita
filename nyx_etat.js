@@ -46,32 +46,73 @@ let consolidationEnCours = false;
 let condensationTravailEnCours = false;
 
 // [OPTIM + INTÉGRITÉ] Écriture Firebase fusionnée (préserve les initiatives spontanées du worker subconscient)
+const santePersistance = {
+  firebase: { okCount: 0, errCount: 0, consecutiveErr: 0, lastOkTs: 0, lastErrTs: 0, lastErr: "" },
+  supabase: { okCount: 0, errCount: 0, consecutiveErr: 0, lastOkTs: 0, lastErrTs: 0, lastErr: "" }
+};
+
+function noterSantePersistance(cible, ok, messageErr = "") {
+  const slot = santePersistance[cible];
+  if (!slot) return;
+  if (ok) {
+    slot.okCount += 1;
+    slot.consecutiveErr = 0;
+    slot.lastOkTs = Date.now();
+  } else {
+    slot.errCount += 1;
+    slot.consecutiveErr += 1;
+    slot.lastErrTs = Date.now();
+    slot.lastErr = String(messageErr || "erreur inconnue").slice(0, 180);
+  }
+}
+
+function getSantePersistance() {
+  return {
+    firebase: { ...santePersistance.firebase },
+    supabase: { ...santePersistance.supabase }
+  };
+}
+
 let timerSauvegardeMemoire = null;
+async function sauvegarderMemoireFirebaseImmediate() {
+  if (!FIREBASE_DB_URL) return false;
+  if (timerSauvegardeMemoire) {
+    clearTimeout(timerSauvegardeMemoire);
+    timerSauvegardeMemoire = null;
+  }
+  try {
+    const resRemote = await axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: null }));
+    const remoteArr = resRemote?.data
+      ? (Array.isArray(resRemote.data) ? resRemote.data : Object.values(resRemote.data)).filter(Boolean)
+      : [];
+    const vus = new Set();
+    const fusion = [];
+    for (const m of [...remoteArr, ...cacheMemoireCourte]) {
+      if (!m || !m.texte) continue;
+      const cle = `${m.role || ''}|${m.ts || m.date || ''}|${String(m.texte).slice(0, 80)}`;
+      if (vus.has(cle)) continue;
+      vus.add(cle);
+      fusion.push(m);
+    }
+    fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+    const finalMem = fusion.slice(-TAILLE_MAX_MEMOIRE);
+    cacheMemoireCourte = finalMem;
+    await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, finalMem, { timeout: 8000 });
+    noterSantePersistance('firebase', true);
+    return true;
+  } catch (e) {
+    noterSantePersistance('firebase', false, e.message);
+    console.warn("[FIREBASE MÉMOIRE KO]", e.message);
+    return false;
+  }
+}
+
 function sauvegarderMemoireFirebase() {
   if (!FIREBASE_DB_URL) return;
   clearTimeout(timerSauvegardeMemoire);
-  timerSauvegardeMemoire = setTimeout(async () => {
-    try {
-      const resRemote = await axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: null }));
-      const remoteArr = resRemote?.data
-        ? (Array.isArray(resRemote.data) ? resRemote.data : Object.values(resRemote.data)).filter(Boolean)
-        : [];
-      const vus = new Set();
-      const fusion = [];
-      for (const m of [...remoteArr, ...cacheMemoireCourte]) {
-        if (!m || !m.texte) continue;
-        const cle = `${m.role || ''}|${m.ts || m.date || ''}|${String(m.texte).slice(0, 80)}`;
-        if (vus.has(cle)) continue;
-        vus.add(cle);
-        fusion.push(m);
-      }
-      fusion.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
-      const finalMem = fusion.slice(-TAILLE_MAX_MEMOIRE);
-      cacheMemoireCourte = finalMem;
-      await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, finalMem, { timeout: 8000 });
-    } catch (e) {
-      console.warn("[FIREBASE MÉMOIRE KO]", e.message);
-    }
+  timerSauvegardeMemoire = setTimeout(() => {
+    timerSauvegardeMemoire = null;
+    sauvegarderMemoireFirebaseImmediate().catch(() => {});
   }, 1500);
 }
 
@@ -759,8 +800,10 @@ async function initialiserCache() {
 
     await verifierMisesAJourAuDemarrage(resEmpreinte?.data, resMaj?.data);
 
+    noterSantePersistance('firebase', true);
     console.log(`[CACHE INIT] Mémoire : ${cacheMemoireCourte.length} | Humeur : Colère ${cacheEtatProfond.emotions.colere} | Curiosité : ${cacheEtatProfond.emotions.curiosite} | Obsessions : ${cacheEtatProfond.obsessions.length} | Convictions : ${cacheEtatProfond.convictions.length} | Artefacts : ${cacheEtatProfond.artefacts.length}`);
   } catch (err) {
+    noterSantePersistance('firebase', false, err.message);
     console.warn("[CACHE] Erreur d'initialisation :", err.message);
   }
 }
@@ -940,8 +983,10 @@ async function stockerSouvenirVectoriel(texte, metadata = {}) {
       valence: metadata.valence || "neutre"
     });
     if (error) throw error;
+    noterSantePersistance('supabase', true);
     return true;
   } catch (err) {
+    noterSantePersistance('supabase', false, err.message);
     console.error("[VECTOR DB ERREUR INSERT]", err.message);
     return false;
   }
@@ -973,7 +1018,8 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
       const refDate = s.last_accessed_at || s.created_at;
       const ageJours = refDate ? Math.max(0, (maintenantMs - new Date(refDate).getTime()) / (1000 * 60 * 60 * 24)) : 0;
       const facteurOubli = Math.exp(-ageJours / demiVie);
-      const scoreEffectif = (Number(s.similarity) || 0.5) * (0.65 + 0.35 * imp * facteurOubli);
+      const penaliteObsolete = (s.metadata && s.metadata.obsolete) ? 0.38 : 1.0;
+      const scoreEffectif = (Number(s.similarity) || 0.5) * (0.65 + 0.35 * imp * facteurOubli) * penaliteObsolete;
       return { ...s, _scoreEffectif: scoreEffectif };
     }).sort((a, b) => b._scoreEffectif - a._scoreEffectif);
 
@@ -993,8 +1039,10 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
       }
     }
 
+    noterSantePersistance('supabase', true);
     return selection;
   } catch (err) {
+    noterSantePersistance('supabase', false, err.message);
     console.error("[VECTOR DB ERREUR MATCH]", err.message);
     return [];
   }
@@ -1398,6 +1446,9 @@ module.exports = {
   enregistrerLongueurDoc,
   obtenirMoyenneLongueurDoc,
   sauvegarderMemoireFirebase,
+  sauvegarderMemoireFirebaseImmediate,
+  noterSantePersistance,
+  getSantePersistance,
   formaterDureeEcoulee,
   getContexteTemporelEchange,
   formaterMemoireCourteHorodatee,

@@ -19,6 +19,10 @@ const mammoth = require('mammoth');
 const ProjectManager = require('./nyx_project_manager');
 const {
   executerCommandeTerminal,
+  preparerCommandeExecValidation,
+  executerCommandeValidee,
+  annulerCommandeExecEnAttente,
+  listerCommandesExecEnAttente,
   ecrireFichierWorkspace,
   lireFichierWorkspace,
   listerWorkspace,
@@ -29,6 +33,7 @@ const {
 const {
   lireFichierGitHub,
   preparerPushGitHub,
+  preparerRevertDernierPush,
   executerPushValide,
   annulerPushEnAttente,
   chargerPendingPushFirebase,
@@ -65,7 +70,8 @@ const {
   obtenirHorodatageParis,
   obtenirCleJourParis,
   axiosGetHttpsPublic,
-  scraperPageWeb
+  scraperPageWeb,
+  masquerSecretsDansTexte
 } = require('./nyx_config');
 
 const {
@@ -86,6 +92,8 @@ const {
   setDernierMonologueTimestamp,
   enregistrerLongueurDoc,
   sauvegarderMemoireFirebase,
+  sauvegarderMemoireFirebaseImmediate,
+  getSantePersistance,
   formaterDureeEcoulee,
   getContexteTemporelEchange,
   formaterMemoireCourteHorodatee,
@@ -366,8 +374,16 @@ const {
 // 1. INITIALISATION EXPRESS & VERROUS LOCAUX
 // ==========================================
 const app = express();
-app.use(express.json({ limit: '12mb' }));
-app.use(express.urlencoded({ extended: true, limit: '12mb' }));
+const _jsonParser12Mo = express.json({ limit: '12mb' });
+const _urlParser12Mo = express.urlencoded({ extended: true, limit: '12mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/atelier/upload') return next();
+  return _jsonParser12Mo(req, res, next);
+});
+app.use((req, res, next) => {
+  if (req.path === '/api/atelier/upload') return next();
+  return _urlParser12Mo(req, res, next);
+});
 
 let consolidationEnCours = false;
 let condensationTravailEnCours = false;
@@ -392,13 +408,28 @@ function formaterErreurHttp(err, contexte = 'API') {
   console.error(`[HTTP DEBUG] [${contexte}]${status}`, url || '(no url)', '|', detail);
   return `${detail}${url ? `\n(${url})` : ''}`;
 }
-async function envoyerTelegram(chatId, text, extraOptions = {}) {
-  if (!text || !TELEGRAM_BOT_TOKEN) return;
-  const TAILLE_MAX = 4000;
+function protegerIdentifiantsMarkdownTelegram(texteBrut) {
+  const str = String(texteBrut || "");
+  if (!str || !str.includes('_')) return str;
+  const segments = str.split(/(```[\s\S]*?```|`[^`\r\n]+`)/g);
+  return segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg;
+    return seg.replace(
+      /(^|[\s(\[«"'])((?:\/tmp\/nyx_workspace(?:\/[A-Za-z0-9._/-]*)?)|(?:\bnyx_[a-z0-9_]+(?:\.js|\.sql|\.md)?\b)|(?:\b[a-z0-9]+_[a-z0-9_]+\.(?:js|py|md|sql|json|tscn|gd|stl|3mf|scad|svg|zip)\b))/gi,
+      '$1`$2`'
+    );
+  }).join('');
+}
 
-  for (let i = 0; i < text.length; i += TAILLE_MAX) {
-    const bloc = text.slice(i, i + TAILLE_MAX);
-    const isLast = (i + TAILLE_MAX) >= text.length;
+async function envoyerTelegram(chatId, text, extraOptions = {}) {
+  if (!text || !TELEGRAM_BOT_TOKEN || !chatId) return false;
+  const texteSain = protegerIdentifiantsMarkdownTelegram(masquerSecretsDansTexte(text));
+  const TAILLE_MAX = 4000;
+  let toutEnvoye = true;
+
+  for (let i = 0; i < texteSain.length; i += TAILLE_MAX) {
+    const bloc = texteSain.slice(i, i + TAILLE_MAX);
+    const isLast = (i + TAILLE_MAX) >= texteSain.length;
     const extra = isLast ? extraOptions : {};
     try {
       const urlTelegram = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
@@ -410,13 +441,18 @@ async function envoyerTelegram(chatId, text, extraOptions = {}) {
       }, { timeout: 12000 });
     } catch (err) {
       const urlTelegramFallback = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
-      await axios.post(urlTelegramFallback, {
+      const okFb = await axios.post(urlTelegramFallback, {
         chat_id: chatId,
-        text: bloc,
+        text: masquerSecretsDansTexte(text).slice(i, i + TAILLE_MAX),
         ...extra
-      }, { timeout: 12000 }).catch(e => console.error("[TELEGRAM ERREUR]", e.message));
+      }, { timeout: 12000 }).then(() => true).catch(e => {
+        console.error("[TELEGRAM ERREUR]", e.message);
+        return false;
+      });
+      if (!okFb) toutEnvoye = false;
     }
   }
+  return toutEnvoye;
 }
 
 async function afficherFrappeTelegram(chatId) {
@@ -1475,14 +1511,13 @@ const projetManager = new ProjectManager({
       chatId: DOC_CHAT_ID
     });
   },
-  validerEtSecuriserMission,
-  setMission: (action) => {
-    const validation = validerEtSecuriserMission(action);
-    if (!validation.valide || !validation.action) {
-      throw new Error(validation.erreur || "Mission refusée : format invalide.");
+  sauvegarderEtatProjet: async (snap) => {
+    if (!FIREBASE_DB_URL) return;
+    if (snap && snap.actif) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/projet_actif.json`, snap, { timeout: 5000 }).catch(() => {});
+    } else {
+      await axios.delete(`${FIREBASE_DB_URL}/nyx/projet_actif.json`, { timeout: 5000 }).catch(() => {});
     }
-    setMissionEnAttente({ action: validation.action, statut: "attente", chatId: DOC_CHAT_ID });
-    if (FIREBASE_DB_URL) axios.put(`${FIREBASE_DB_URL}/nyx/mission.json`, getMissionEnAttente(), { timeout: 8000 }).catch(e => console.error("[MISSION FIREBASE KO]", e.message));
   },
   nettoyerMission: () => {
     setMissionEnAttente(null);
@@ -1699,6 +1734,52 @@ function securiserSortieCode(texte) {
 // ==========================================
 // 6. PONT UNIFIÉ VERS LE SUBCONSCIENT & CONSOLIDATION
 // ==========================================
+let dernierHeartbeatSub = { ts: 0, pid: 0, rssMo: 0, heapMo: 0, uptimeSec: 0 };
+const _attentesPongSub = new Map();
+
+function pingSubconscientIpc(timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    if (!subconscientChild || !subconscientChild.connected || subconscientChild.killed) {
+      return resolve({ ok: false, raison: 'processus enfant non connecté', dernierHeartbeatSub });
+    }
+    const reqId = `ping_${Date.now()}_${Math.random().toString(16).slice(2, 7)}`;
+    const t0 = Date.now();
+    const timer = setTimeout(() => {
+      _attentesPongSub.delete(reqId);
+      resolve({ ok: false, raison: `timeout IPC > ${timeoutMs}ms`, dernierHeartbeatSub });
+    }, timeoutMs);
+
+    _attentesPongSub.set(reqId, (pong) => {
+      clearTimeout(timer);
+      dernierHeartbeatSub = {
+        ts: Date.now(),
+        pid: pong.pid || subconscientChild?.pid || 0,
+        rssMo: Number(pong.rssMo) || 0,
+        heapMo: Number(pong.heapMo) || 0,
+        uptimeSec: Number(pong.uptimeSec) || 0
+      };
+      resolve({ ok: true, latenceMs: Date.now() - t0, ...dernierHeartbeatSub });
+    });
+
+    try {
+      subconscientChild.send({ type: 'diag_ping', reqId });
+    } catch (eSend) {
+      clearTimeout(timer);
+      _attentesPongSub.delete(reqId);
+      resolve({ ok: false, raison: eSend.message, dernierHeartbeatSub });
+    }
+  });
+}
+
+setInterval(() => {
+  if (!subconscientChild || subconscientChild.killed) return;
+  if (dernierHeartbeatSub.ts > 0 && (Date.now() - dernierHeartbeatSub.ts) > 6 * 60 * 1000) {
+    console.warn('⚠️ [WATCHDOG SUBCONSCIENT] Aucun heartbeat IPC depuis > 6 min — redémarrage préventif du worker enfant.');
+    dernierHeartbeatSub.ts = Date.now();
+    try { subconscientChild.kill('SIGTERM'); } catch (eK) {}
+  }
+}, 2 * 60 * 1000);
+
 function demarrerSubconscientIntegre() {
   if (subconscientChild && !subconscientChild.killed) return subconscientChild;
   const scriptPath = path.join(__dirname, 'nyx_subconscient.js');
@@ -1712,6 +1793,7 @@ function demarrerSubconscientIntegre() {
       execArgv: ['--max-old-space-size=128'],
       stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
+    dernierHeartbeatSub = { ts: Date.now(), pid: subconscientChild.pid || 0, rssMo: 0, heapMo: 0, uptimeSec: 0 };
     console.log(`🧠 [CORTEX + SUBCONSCIENT UNIFIÉS] Hémisphère subconscient démarré en processus enfant léger (PID ${subconscientChild.pid}, max 128 Mo).`);
 
     subconscientChild.on('message', (msgIpc) => {
@@ -1726,6 +1808,18 @@ function demarrerSubconscientIntegre() {
             console.warn('[IPC PUSH PROJET AUTONOME REFUSÉ]', eIpcPush.message);
           }
         }).catch(() => {});
+      } else if (msgIpc.type === 'heartbeat_sub') {
+        dernierHeartbeatSub = {
+          ts: Date.now(),
+          pid: msgIpc.pid || subconscientChild?.pid || 0,
+          rssMo: Number(msgIpc.rssMo) || 0,
+          heapMo: Number(msgIpc.heapMo) || 0,
+          uptimeSec: Number(msgIpc.uptimeSec) || 0
+        };
+      } else if (msgIpc.type === 'diag_pong' && msgIpc.reqId && _attentesPongSub.has(msgIpc.reqId)) {
+        const resolvePong = _attentesPongSub.get(msgIpc.reqId);
+        _attentesPongSub.delete(msgIpc.reqId);
+        resolvePong(msgIpc);
       } else if (msgIpc.type === 'episode_subconscient' && msgIpc.payload && nyxEpisodes) {
         try {
           nyxEpisodes.enregistrerEpisodeComplet({ ...msgIpc.payload, etat: getEtatProfond() });
@@ -2861,7 +2955,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 - Fédération Mesh : ${construireStatutMeshLive()}
 - Interfaces web actives : ${urlBaseNyx}/app (voix & lunettes) · ${urlBaseNyx}/atelier (sas 100 Mo) · ${urlBaseNyx}/terminal (shell & commits) · ${urlBaseNyx}/demo (portfolio volatile)
 - Établi brouillon (/tmp/nyx_workspace, temporaire — distinct de __dirname) : ${resumeWsCourant}
-- Mains & outils directs (ne mélange pas une balise de lecture/requête avec [GIT_PUSH] dans le même tour) : ${outilWebStr}${dejaRecherche ? "" : "[FOUILLE_MEMOIRE: requête], [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction], [EXEC: commande], [GIT_READ: owner/repo | chemin], [SONDE_MONDE], [AUDIT_IMMUNITE], "}[ARCHIVER_MEMOIRE: souvenir], [GIT_PUSH: chemin | message] (toujours accompagné d'une explication claire en français : validé uniquement par Doc via le bouton Oui/Push), [DESSIN: prompt anglais], [3D_STL: cotes en mm], [3D_3MF: cotes en mm], [PLAN_SVG: schéma coté], [ECG_COEUR], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
+- Mains & outils directs (ne mélange pas une balise de lecture/requête avec [GIT_PUSH] dans le même tour) : ${outilWebStr}${dejaRecherche ? "" : "[FOUILLE_MEMOIRE: requête], [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction], [EXEC: commande shell Linux dans /tmp/nyx_workspace] (soumis à validation bouton Oui/Non de Doc — n'y mets JAMAIS un nom de module .js interne comme nyx_terminal.js), [GIT_READ: owner/repo | chemin], [SONDE_MONDE], [AUDIT_IMMUNITE], "}[ARCHIVER_MEMOIRE: souvenir], [GIT_PUSH: chemin | message] (toujours accompagné d'une explication claire en français : validé uniquement par Doc via le bouton Oui/Push), [DESSIN: prompt anglais], [3D_STL: cotes en mm], [3D_3MF: cotes en mm], [PLAN_SVG: schéma coté], [ECG_COEUR], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -3012,21 +3106,54 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     return await traiterFlux(texteBrut, mediaData, texteLegende, injectionInterne, true);
   }
 
+  let avaitExecMisEnAttente = false;
   const matchExecTerminal = reponseNyx.match(/\[EXEC:\s*([^\]\r\n]+)\]/i);
   if (matchExecTerminal && !dejaRecherche) {
     const cmdTerminal = matchExecTerminal[1].trim();
     if (/^commande(?:\s+shell.*)?$/i.test(cmdTerminal)) {
       reponseNyx = reponseNyx.replace(matchExecTerminal[0], '').trim();
+    } else if (/^(?:nyx_[a-z0-9_]+(?:\.js)?|ecoute\.js|atelier\.js|lecture\.js|reve\.js|listerWorkspace|lireFichierWorkspace)\b/i.test(cmdTerminal)) {
+      if (/nyx_terminal|listerWorkspace/i.test(cmdTerminal)) {
+        const itemsAuto = listerWorkspace();
+        const txtAuto = itemsAuto.length > 0
+          ? itemsAuto.map(it => it.type === 'dir' ? `📁 ${it.path}` : `📄 ${it.path} (${it.size} octets)`).join('\n')
+          : '(Le dossier brouillon /tmp/nyx_workspace est actuellement vide)';
+        return await traiterFlux(texteBrut, mediaData, texteLegende, `[CONTENU DE /tmp/nyx_workspace LU EN DIRECT]\n${txtAuto}`, true);
+      }
+      const modAuto = cmdTerminal.split(/\s+/)[0];
+      const rapAuto = inspecterModuleInterneLectureSeule(modAuto);
+      return await traiterFlux(texteBrut, mediaData, texteLegende, `[AUTO-INSPECTION DU MODULE INTERNE ${modAuto}]\n${rapAuto}`, true);
     } else {
-      if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
-      const resExec = await executerCommandeTerminal(cmdTerminal);
-      const sortieFormatee = [
-        `Commande exécutée : \`${cmdTerminal}\` (code ${resExec.code}, cwd: ${resExec.cwd}, ${resExec.dureeMs || 0}ms)`,
-        resExec.stdout ? `STDOUT :\n${resExec.stdout}` : "",
-        resExec.stderr ? `STDERR :\n${resExec.stderr}` : ""
-      ].filter(Boolean).join("\n\n");
-      const injectionTerminal = `[RÉSULTAT DU TERMINAL DE NYX]\n${encapsulerContenuExterne(sortieFormatee, `terminal:${cmdTerminal}`)}`;
-      return await traiterFlux(texteBrut, mediaData, texteLegende, injectionTerminal, true);
+      reponseNyx = reponseNyx.replace(matchExecTerminal[0], '').trim();
+      const destExec = DOC_CHAT_ID || getDernierDocChatId();
+      try {
+        const proseExplExec = reponseNyx.replace(/\[[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320)
+          || `Demande suite au message de Doc : "${texteNet.slice(0, 140)}"`;
+        const demExec = await preparerCommandeExecValidation({
+          cmd: cmdTerminal,
+          explicationNyx: proseExplExec
+        });
+        avaitExecMisEnAttente = true;
+        if (destExec) {
+          const carteExec = [
+            `🛡️ *COMMANDE SHELL EN ATTENTE (${demExec.id})*`,
+            `• *Sandbox :* \`/tmp/nyx_workspace\` _(cwd: \`${demExec.cwd}\` · env isolé)_`,
+            `• *Commande :*\n\`\`\`bash\n${demExec.cmd}\n\`\`\``,
+            `• *Contexte :* ${demExec.explicationNyx}`,
+            `\n🔒 _Validation uniquement via le bouton Oui — Exécuter ci-dessous._`
+          ].join('\n');
+          await envoyerTelegram(destExec, carteExec, {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: `✅ Oui — Exécuter (${demExec.id})`, callback_data: `exec_ok:${demExec.id}` },
+                { text: "🛑 Non — Annuler", callback_data: `exec_non:${demExec.id}` }
+              ]]
+            }
+          });
+        }
+      } catch (ePrepExec) {
+        reponseNyx = `${reponseNyx}\n\n⚠️ *Commande shell refusée :* ${ePrepExec.message}`.trim();
+      }
     }
   }
 
@@ -3291,7 +3418,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  let avaitActionDirecteDansTour = Boolean(avaitGitPushDansTour);
+  let avaitActionDirecteDansTour = Boolean(avaitGitPushDansTour || avaitExecMisEnAttente);
 
   const matchArchivage = reponseNyx.match(/(?:\[|\*\*)ARCHIVER_MEMOIRE:\s*([\s\S]*?)(?:\]|\*\*|$)/i);
   if (matchArchivage) {
@@ -3355,7 +3482,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
     .replace(/\[RECHERCHE_WEB:\s*[\s\S]*?(?:\]|$)/gi, '')
     .replace(/\[FOUILLE_MEMOIRE:\s*[^\]\n]*(?:\]|$)/gi, '')
-    .replace(/\[(?:GIT_READ|GIT_PUSH|AUTO_PATCH|AUDIT_PROJET|LANCER_PROJET|GODOT_QA):\s*[^\]\n]*(?:\]|$)/gi, '')
+    .replace(/\[(?:GIT_READ|GIT_PUSH|EXEC|AUTO_PATCH|AUDIT_PROJET|LANCER_PROJET|GODOT_QA):\s*[^\]\n]*(?:\]|$)/gi, '')
     .replace(/\[(?:INSPECTER_CODE|LIRE_LIVRE|EVOL_V3|SONDE_MONDE|AUDIT_IMMUNITE)(?:\s*:[^\]\n]*)?(?:\]|$)/gi, '')
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
     .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
@@ -3643,7 +3770,14 @@ function obtenirGestionnaireCommandes() {
     resetReputationVoix,
     emettrePropositionPushAvecBoutons,
     proposerEvolutionOuFixCode,
-    notifierSyncSubconscientV3
+    notifierSyncSubconscientV3,
+    pingSubconscientIpc,
+    getSantePersistance,
+    preparerRevertDernierPush,
+    garantirClavierValidationOuiNon,
+    construireTexteCarteValidationClaire,
+    listerCommandesExecEnAttente,
+    annulerCommandeExecEnAttente
   });
   return _gestionnaireCommandesSingleton;
 }
@@ -3715,6 +3849,40 @@ app.post('/telegram', (req, res) => {
         await envoyerTelegram(
           cbChatId,
           annule ? `🛑 *Push refusé et annulé* pour \`${annule.chemin}\`.` : "ℹ️ Aucun push en attente."
+        );
+      });
+    } else if (dataCb.startsWith("exec_ok:")) {
+      const idExecCb = dataCb.slice(8).trim();
+      empilerTraitement(async () => {
+        try {
+          const runObj = await executerCommandeValidee(idExecCb);
+          await desactiverBoutonsMessageTelegram(cbChatId, cbMsgId);
+          const rTerm = runObj.resultat;
+          const blocOut = [
+            `✅ *Commande validée & exécutée (${runObj.id}) :* \`${runObj.cmd}\` _(exit ${rTerm.code} · ${rTerm.dureeMs || 0}ms · ${rTerm.cwd})_`,
+            rTerm.stdout ? "```\n" + rTerm.stdout.slice(0, 3000) + "\n```" : "",
+            rTerm.stderr ? "⚠️ *STDERR :*\n```\n" + rTerm.stderr.slice(0, 1200) + "\n```" : ""
+          ].filter(Boolean).join("\n");
+          await envoyerTelegram(cbChatId, blocOut || "_(Sortie vide)_");
+          getMemoireCourte().push({
+            role: "Nyx",
+            date: obtenirHorodatageParis(),
+            ts: Date.now(),
+            texte: `[Résultat commande validée "${runObj.cmd}" (exit ${rTerm.code})] ${(rTerm.stdout || rTerm.stderr || '(vide)').slice(0, 600)}`
+          });
+          sauvegarderMemoireFirebase();
+        } catch (eExecCb) {
+          await envoyerTelegram(cbChatId, `⚠️ ${eExecCb.message}`);
+        }
+      });
+    } else if (dataCb.startsWith("exec_non:")) {
+      const idExecNon = dataCb.slice(9).trim();
+      empilerTraitement(async () => {
+        const annule = await annulerCommandeExecEnAttente(idExecNon);
+        await desactiverBoutonsMessageTelegram(cbChatId, cbMsgId);
+        await envoyerTelegram(
+          cbChatId,
+          annule ? `🛑 *Commande shell annulée :* \`${annule.cmd}\`.` : "ℹ️ Aucune commande shell en attente."
         );
       });
     }
@@ -4728,8 +4896,8 @@ app.get('/atelier', (req, res) => {
             method: 'POST',
             headers: {
               'Authorization': 'Bearer ' + token,
-              'x-filename': f.name,
-              'x-projet': projet,
+              'x-filename': encodeURIComponent(f.name),
+              'x-projet': encodeURIComponent(projet),
               'Content-Type': 'application/octet-stream'
             },
             body: f
@@ -4851,11 +5019,15 @@ app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), as
       chatId: destChatId
     });
 
-    res.json({ succes: true, telegram_notifie: Boolean(destChatId), resume, artefact });
+    let telegramNotifieReel = false;
+    if (destChatId) {
+      telegramNotifieReel = await envoyerTelegram(destChatId, `📦 *Fichier haute capacité reçu sur l'établi :*\n${resume}`).catch(() => false);
+    }
+
+    res.json({ succes: true, telegram_notifie: Boolean(telegramNotifieReel), resume, artefact });
 
     if (destChatId) {
       empilerTraitement(async () => {
-        await envoyerTelegram(destChatId, `📦 *Fichier haute capacité reçu sur l'établi :*\n${resume}`);
         const promptSuite = mediaDataAtelier
           ? `Analyse la vidéo "${nomFichier}" déposée sur l'établi (image et piste audio).`
           : (contenuExtraitAtelier
@@ -5391,6 +5563,15 @@ app.listen(PORT, '0.0.0.0', async () => {
     console.error("[SÉCURITÉ] Webhook Telegram non configuré : TELEGRAM_WEBHOOK_SECRET doit contenir au moins 32 caractères.");
   }
 
+  if (FIREBASE_DB_URL && projetManager && typeof projetManager.restaurerEtatPersiste === 'function') {
+    try {
+      const resProjActif = await axios.get(`${FIREBASE_DB_URL}/nyx/projet_actif.json`, { timeout: 3500 });
+      if (resProjActif?.data && projetManager.restaurerEtatPersiste(resProjActif.data, { reprendreAuto: true })) {
+        console.log(`📋 [REPRISE PROJET APRÈS REBOOT] "${resProjActif.data.nom}" (étape ${(resProjActif.data.index || 0) + 1}/${(resProjActif.data.etapes || []).length}).`);
+      }
+    } catch (eProjBoot) {}
+  }
+
   demarrerSubconscientIntegre();
 
   const selfUrl = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
@@ -5401,6 +5582,34 @@ app.listen(PORT, '0.0.0.0', async () => {
     console.log(`💓 [SURVIE MONO-SERVICE] Maintien en éveil actif sur ${selfUrl}/ping (1 seul service Render).`);
   }
 });
+
+let _arretCortexEnCours = false;
+async function arreterCortexProprement(signal = 'SIGTERM') {
+  if (_arretCortexEnCours) return;
+  _arretCortexEnCours = true;
+  console.log(`🛑 [NYX CORTEX] Signal ${signal} reçu — sauvegarde transactionnelle avant arrêt...`);
+  try {
+    if (subconscientChild && !subconscientChild.killed) {
+      try { subconscientChild.kill('SIGTERM'); } catch (eSubK) {}
+    }
+    const tachesFlush = [
+      sauvegarderMemoireFirebaseImmediate().catch(() => {}),
+      (FIREBASE_DB_URL && nyxNeuro) ? axios.put(`${FIREBASE_DB_URL}/nyx/neuro.json`, nyxNeuro.exporterEtat(), { timeout: 3500 }).catch(() => {}) : Promise.resolve(),
+      (FIREBASE_DB_URL && nyxGenome) ? nyxGenome.persisterAsync().catch(() => {}) : Promise.resolve()
+    ];
+    if (projetManager && typeof projetManager.persisterEtat === 'function') {
+      projetManager.persisterEtat();
+    }
+    await Promise.race([
+      Promise.allSettled(tachesFlush),
+      new Promise(r => setTimeout(r, 4000))
+    ]);
+  } catch (eFlush) {}
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => arreterCortexProprement('SIGTERM'));
+process.on('SIGINT', () => arreterCortexProprement('SIGINT'));
 
 process.on('uncaughtException', (err) => {
   console.error("🛡️ [CORTEX UNCAUGHT EXCEPTION] Survie maintenue :", err?.stack || err?.message || err);

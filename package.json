@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "main": "ecoute.js",
   "scripts": {
-    "start": "node --max-old-space-size=256 ecoute.js"
+    "start": "node --max-old-space-size=256 ecoute.js",
+    "test": "node tests/nyx_ci_check.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

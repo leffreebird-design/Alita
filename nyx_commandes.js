@@ -77,7 +77,14 @@ function createCommandesHandler(deps) {
     resetReputationVoix = null,
     emettrePropositionPushAvecBoutons = null,
     proposerEvolutionOuFixCode = null,
-    notifierSyncSubconscientV3 = null
+    notifierSyncSubconscientV3 = null,
+    pingSubconscientIpc = null,
+    getSantePersistance = null,
+    preparerRevertDernierPush = null,
+    garantirClavierValidationOuiNon = null,
+    construireTexteCarteValidationClaire = null,
+    listerCommandesExecEnAttente = null,
+    annulerCommandeExecEnAttente = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -1064,6 +1071,177 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         return await envoyerTelegram(chatId, `🔍 *QA Godot lancée sur le PC local* pour ${cibleTxt} (job \`${rQa.jobId}\`). Capture du rendu + verdict à réception.`);
       }
       return;
+    }
+
+    if (/^[\/!](?:aide|help|commandes)$/i.test(texteMessageClavier.trim())) {
+      const msgAide = [
+        "🧭 *COMMANDES & ORGANES DE NYX*",
+        "",
+        "*Vie, Cœur & Mémoire*",
+        "• `/nyx` (`/pouls`) : état intérieur, besoins vitaux, obsessions & convictions",
+        "• `/coeur` (`/ecg`) : tracé ECG `.svg` dynamique & chimie hormonale",
+        "• `/reve` · `/purge_reves` : plongée onirique ou purge des archives de rêves",
+        "• `/memoriser <fait>` · `/apprendre` : graver un souvenir ou consolider le carnet",
+        "• `/dispo` : voir ou régler ta fenêtre de disponibilité (Ne Pas Déranger)",
+        "",
+        "*Lecture, Monde & Création*",
+        "• `/lire [thème]` · `/lire_suite` · `/lecture` : bibliothèque autonome",
+        "• `/livre` : recevoir le manuscrit complet `livre_nyx.md` écrit par Nyx",
+        "• `/sonde [nom | url]` : veille RSS/web ouverte (0 €)",
+        "• `/idee` (`/forge`) · `/bouclier <texte>` : étincelle créative ou tri anti-bruit",
+        "",
+        "*Atelier 3D, Code, GitHub & Godot 4*",
+        "• `/stl <cotes mm>` (`/3mf`) · `/plan <schéma>` : CAO 3D imprimable & plan `.svg`",
+        "• `/dropzone` · `/importer_url <lien>` : sas fichiers lourds (jusqu'à 100 Mo)",
+        "• `/terminal` · `/term <cmd>` · `/zip [dossier]` : sandbox Linux & export `.zip`",
+        "• `/git_status` · `/git_non` · `/git_revert` : file GitHub (validation par bouton Oui/Non) & retour arrière",
+        "• `/exec_status` · `/exec_non` : commandes `[EXEC]` en attente de bouton Oui/Non",
+        "• `/audit_projet <idée>` · `/projets_nyx` · `/stop_projet` : chantiers supervisés",
+        "• `/godot` · `/godot_scaffold [nom]` · `/godot_qa [nom]` : atelier & QA Godot 4",
+        "",
+        "*Diagnostic, Immunité & Évolution V3*",
+        "• `/diag` : test actif en direct (Telegram, Firebase, Supabase, IPC Subconscient, RAM, LLM)",
+        "• `/immunite` · `/selfheal [fix]` : 21 contrats modules, erreurs récurrentes & auto-patch sandbox",
+        "• `/relais` · `/voix [reset]` · `/eco [on|off]` : circuit breakers LLM, voix & mode éco",
+        "• `/evol [step|reve|code|shadow on|off|rollback]` · `/mesh [job]` : MAP-Elites, CTRNN & Mesh PC"
+      ].join("\n");
+      return await envoyerTelegram(chatId, msgAide);
+    }
+
+    if (/^[\/!](?:diag|diagnostic)$/i.test(texteMessageClavier.trim())) {
+      await afficherFrappeTelegram(chatId);
+      const tStart = Date.now();
+      const memProc = process.memoryUsage();
+      const rssCortexMo = Math.round(memProc.rss / 1048576);
+      const heapCortexMo = Math.round(memProc.heapUsed / 1048576);
+
+      const tgToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const probeTelegram = async () => {
+        if (!tgToken) return { ok: false, detail: 'token absent' };
+        const t0 = Date.now();
+        try {
+          const r = await axios.get(`https://api.telegram.org/bot${encodeURIComponent(tgToken)}/getMe`, { timeout: 4000 });
+          return { ok: Boolean(r.data?.ok), ms: Date.now() - t0, user: r.data?.result?.username || 'bot' };
+        } catch (e) {
+          return { ok: false, ms: Date.now() - t0, detail: e.message };
+        }
+      };
+
+      const probeFirebase = async () => {
+        if (!FIREBASE_DB_URL) return { ok: false, detail: 'FIREBASE_DB_URL absent' };
+        const t0 = Date.now();
+        try {
+          await axios.get(`${FIREBASE_DB_URL}/nyx/volition.json`, { timeout: 4000 });
+          return { ok: true, ms: Date.now() - t0 };
+        } catch (e) {
+          return { ok: false, ms: Date.now() - t0, detail: e.message };
+        }
+      };
+
+      const probeSupabase = async () => {
+        if (!supabase) return { ok: false, detail: 'client non configuré' };
+        const t0 = Date.now();
+        try {
+          const { count, error } = await supabase.from('nyx_souvenirs').select('id', { count: 'exact', head: true });
+          if (error) return { ok: false, ms: Date.now() - t0, detail: error.message };
+          return { ok: true, ms: Date.now() - t0, count: count ?? '?' };
+        } catch (e) {
+          return { ok: false, ms: Date.now() - t0, detail: e.message };
+        }
+      };
+
+      const probeSub = async () => {
+        if (typeof pingSubconscientIpc !== 'function') return { ok: false, detail: 'pont IPC non injecté' };
+        return await pingSubconscientIpc(2500);
+      };
+
+      const [rTg, rFb, rSb, rSub] = await Promise.all([
+        probeTelegram(),
+        probeFirebase(),
+        probeSupabase(),
+        probeSub()
+      ]);
+
+      const santeP = typeof getSantePersistance === 'function' ? getSantePersistance() : null;
+      const imm = nyxImmunite || require('./nyx_immunite');
+      const rapImm = imm.verifierSysteme({ etat: getEtatProfond(), inclureLoadTest: false });
+      const clesConf = [
+        process.env.VENICE_API_KEY ? 'Venice' : null,
+        (process.env.GEMINI_API_KEY_FREE || process.env.GEMINI_API_KEY) ? 'Gemini' : null,
+        process.env.GROQ_API_KEY ? 'Groq' : null,
+        process.env.OPENROUTER_API_KEY ? 'OpenRouter' : null,
+        process.env.MISTRAL_API_KEY ? 'Mistral' : null,
+        process.env.TAVILY_API_KEY ? 'Tavily' : null,
+        process.env.GITHUB_TOKEN ? 'GitHub' : null
+      ].filter(Boolean);
+
+      const rEp = (nyxEpisodes && typeof nyxEpisodes.getResume === 'function') ? nyxEpisodes.getResume() : null;
+      const rMesh = (nyxMesh && typeof nyxMesh.getResume === 'function') ? nyxMesh.getResume() : null;
+      const rssTotalMo = rssCortexMo + (Number(rSub?.rssMo) || 0);
+
+      const lignesDiag = [
+        `🩺 *DIAGNOSTIC TEMPS RÉEL NYX* _(${Date.now() - tStart} ms)_`,
+        "",
+        `• *Telegram API :* ${rTg.ok ? `🟢 OK (@${rTg.user} · ${rTg.ms} ms)` : `🔴 KO (${rTg.detail})`}`,
+        `• *Firebase RTDB :* ${rFb.ok ? `🟢 OK (${rFb.ms} ms)` : `🔴 KO (${rFb.detail})`}${santeP ? ` _(${santeP.firebase.okCount}✓/${santeP.firebase.errCount}✗)_` : ""}`,
+        `• *Supabase pgvector :* ${rSb.ok ? `🟢 OK (${rSb.ms} ms · ${rSb.count} souvenirs)` : `🔴 KO (${rSb.detail})`}${santeP ? ` _(${santeP.supabase.okCount}✓/${santeP.supabase.errCount}✗)_` : ""}`,
+        `• *Subconscient IPC :* ${rSub.ok ? `🟢 Vivant (PID ${rSub.pid} · ping ${rSub.latenceMs} ms · RSS ${rSub.rssMo} Mo)` : `🟠 ${rSub.raison || rSub.detail || 'injoignable'}`}`,
+        `• *Mémoire Render :* Cortex ${rssCortexMo} Mo (heap ${heapCortexMo} Mo) + Worker ${Number(rSub?.rssMo) || 0} Mo = *${rssTotalMo} / 512 Mo*`,
+        `• *Immunité Code :* ${rapImm.ok ? '🟢' : '🔴'} *${rapImm.score}/100* (${Object.values(rapImm.contrats || {}).filter(c => c.present && c.ok).length} contrats OK · ${rapImm.cycles.length} cycle)`,
+        `• *Clés & Relais :* ${clesConf.join(', ') || 'aucune'} · /eco=${getEtatProfond().modeEco ? 'ON' : 'OFF'}${rEp ? ` · circuits ouverts=${rEp.ouverts}/${rEp.modelesSuivis} · liens causaux=${rEp.liensCausaux}` : ""}`,
+        `• *Mesh PC & Chantier :* ${rMesh ? `${rMesh.nodesOnline}/${rMesh.nodesTotal} PC en ligne` : 'inactif'} · Projet actif=${projetManager?.estProjetActif() ? `oui (${projetManager.projet.nom})` : 'non'}`
+      ];
+      return await envoyerTelegram(chatId, lignesDiag.join("\n"));
+    }
+
+    if (/^[\/!]git_revert$/i.test(texteMessageClavier.trim())) {
+      if (typeof preparerRevertDernierPush !== 'function') {
+        return await envoyerTelegram(chatId, "⚠️ Fonction `preparerRevertDernierPush` non disponible.");
+      }
+      await afficherFrappeTelegram(chatId);
+      try {
+        const demRev = await preparerRevertDernierPush();
+        const clav = typeof garantirClavierValidationOuiNon === 'function' ? garantirClavierValidationOuiNon(demRev) : null;
+        const txtRev = typeof construireTexteCarteValidationClaire === 'function'
+          ? construireTexteCarteValidationClaire(demRev, demRev.explicationNyx)
+          : `↩️ *Revert prêt (${demRev.id})* sur \`${demRev.repo}/${demRev.chemin}\` — clique sur Oui pour restaurer.`;
+        return await envoyerTelegram(chatId, txtRev, clav ? { reply_markup: clav } : {});
+      } catch (eRev) {
+        return await envoyerTelegram(chatId, `⚠️ ${eRev.message}`);
+      }
+    }
+
+    if (/^[\/!]exec_(?:status|pending)$/i.test(texteMessageClavier.trim())) {
+      if (typeof listerCommandesExecEnAttente !== 'function') {
+        return await envoyerTelegram(chatId, "ℹ️ File `[EXEC]` non disponible.");
+      }
+      const fileE = await listerCommandesExecEnAttente();
+      if (!fileE || fileE.length === 0) {
+        return await envoyerTelegram(chatId, "ℹ️ Aucune commande `[EXEC]` en attente de validation.");
+      }
+      for (const demE of fileE) {
+        await envoyerTelegram(
+          chatId,
+          `🛡️ *COMMANDE SHELL EN ATTENTE (${demE.id})*\n• *Commande :* \`${demE.cmd}\`\n• *Contexte :* ${demE.explicationNyx}`,
+          {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: `✅ Oui — Exécuter (${demE.id})`, callback_data: `exec_ok:${demE.id}` },
+                { text: "🛑 Non — Annuler", callback_data: `exec_non:${demE.id}` }
+              ]]
+            }
+          }
+        );
+      }
+      return;
+    }
+
+    if (/^[\/!]exec_non$/i.test(texteMessageClavier.trim())) {
+      if (typeof annulerCommandeExecEnAttente !== 'function') {
+        return await envoyerTelegram(chatId, "ℹ️ File `[EXEC]` non disponible.");
+      }
+      const ann = await annulerCommandeExecEnAttente();
+      return await envoyerTelegram(chatId, ann ? `🛑 *Commande shell annulée :* \`${ann.cmd}\`.` : "ℹ️ Aucune commande `[EXEC]` en attente.");
     }
 
       commandeTraitee = false;

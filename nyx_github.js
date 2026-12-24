@@ -9,7 +9,8 @@ const {
   CRON_SECRET,
   comparerTokenSecurise,
   assainirParametre,
-  obtenirHorodatageParis
+  obtenirHorodatageParis,
+  masquerSecretsDansTexte
 } = require('./nyx_config');
 const {
   ecrireFichierWorkspace,
@@ -22,6 +23,15 @@ const GITHUB_DEFAULT_REPO = assainirParametre(process.env.GITHUB_DEFAULT_REPO);
 const GITHUB_DEFAULT_BRANCH = assainirParametre(process.env.GITHUB_DEFAULT_BRANCH) || 'main';
 
 let pendingQueue = [];
+let dernierBackupRevert = null;
+
+function verifierAbsenceSecretDansCode(texte, nomCible = 'fichier') {
+  const str = String(texte || '');
+  if (!str) return;
+  if (masquerSecretsDansTexte(str) !== str) {
+    throw new Error(`Sécurité anti-fuite : une clé API ou un jeton secret a été détecté dans "${nomCible}". Push bloqué.`);
+  }
+}
 
 function estGitHubConfigure() {
   return Boolean(GITHUB_TOKEN && GITHUB_TOKEN.length >= 10);
@@ -237,6 +247,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
       let totalOctets = 0;
       for (const relPath of fichiersDossier) {
         const lu = lireFichierWorkspace(relPath, { complet: true });
+        verifierAbsenceSecretDansCode(lu.contenu, relPath);
         const oct = Buffer.byteLength(lu.contenu, 'utf8');
         totalOctets += oct;
         items.push({
@@ -314,6 +325,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
     }
   }
 
+  verifierAbsenceSecretDansCode(contenuFinal, cheminNorm);
   const apercuDiff = construireApercuDiff(ancienContenu, contenuFinal);
   const demande = {
     id: crypto.randomUUID().slice(0, 8),
@@ -443,14 +455,30 @@ async function executerPushValide(idAttendu = "") {
     } else {
       // Rafraîchissement live du SHA distant pour éviter un 409 Conflict si le fichier a bougé entre-temps
       let shaActuel = demande.shaExistant || "";
+      let ancienContenuLive = null;
       try {
         const distant = await lireFichierGitHub(demande.repo, demande.chemin, demande.branche);
         if (distant && distant.type === 'file' && distant.sha) {
           shaActuel = distant.sha;
+          ancienContenuLive = distant.contenu;
         }
       } catch (eCheck) {
         if (eCheck?.response?.status === 404) {
           shaActuel = "";
+        }
+      }
+
+      if (ancienContenuLive !== null && Buffer.byteLength(ancienContenuLive, 'utf8') <= 300 * 1024) {
+        dernierBackupRevert = {
+          date: obtenirHorodatageParis(),
+          repo: demande.repo,
+          branche: demande.branche,
+          chemin: demande.chemin,
+          commitPousse: demande.messageCommit,
+          ancienContenu: ancienContenuLive
+        };
+        if (FIREBASE_DB_URL) {
+          axios.put(`${FIREBASE_DB_URL}/nyx/git_last_backup.json`, dernierBackupRevert, { timeout: 4500 }).catch(() => {});
         }
       }
 
@@ -489,6 +517,30 @@ async function executerPushValide(idAttendu = "") {
     htmlUrl,
     restants: restante.length
   };
+}
+
+async function preparerRevertDernierPush() {
+  let bak = dernierBackupRevert;
+  if (!bak && FIREBASE_DB_URL) {
+    try {
+      const res = await axios.get(`${FIREBASE_DB_URL}/nyx/git_last_backup.json`, { timeout: 3500 });
+      if (res.data && res.data.chemin && typeof res.data.ancienContenu === 'string') {
+        bak = res.data;
+        dernierBackupRevert = bak;
+      }
+    } catch (e) {}
+  }
+  if (!bak || !bak.chemin || typeof bak.ancienContenu !== 'string') {
+    throw new Error("Aucune sauvegarde de fichier précédent disponible pour un retour arrière (/git_revert).");
+  }
+  return await preparerPushGitHub({
+    repo: bak.repo,
+    cheminRepo: bak.chemin,
+    contenuDirect: bak.ancienContenu,
+    branche: bak.branche,
+    messageCommit: `revert: restauration de ${bak.chemin} (avant "${String(bak.commitPousse || '').slice(0, 60)}")`,
+    explicationNyx: `Retour arrière sécurisé sur ${bak.chemin} vers la version sauvegardée automatiquement le ${bak.date} avant le commit "${bak.commitPousse || 'précédent'}".`
+  });
 }
 
 async function annulerPushEnAttente(idCible = "") {
@@ -583,6 +635,7 @@ module.exports = {
   verifierExplicationClaireGitHub,
   lireFichierGitHub,
   preparerPushGitHub,
+  preparerRevertDernierPush,
   executerPushValide,
   annulerPushEnAttente,
   chargerPendingPushFirebase,

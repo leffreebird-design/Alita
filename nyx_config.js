@@ -219,6 +219,44 @@ async function scraperPageWeb(urlCible) {
   }
 }
 
+function masquerSecretsDansTexte(texteBrut) {
+  if (texteBrut === null || texteBrut === undefined) return "";
+  let out = String(texteBrut);
+  if (!out) return out;
+
+  const valeursSecretes = [
+    TELEGRAM_BOT_TOKEN,
+    TELEGRAM_WEBHOOK_SECRET,
+    CRON_SECRET,
+    SUPABASE_KEY,
+    VENICE_API_KEY,
+    OPENROUTER_API_KEY,
+    MISTRAL_API_KEY,
+    GEMINI_API_KEY_FREE,
+    GEMINI_API_KEY_PAID,
+    GROQ_API_KEY,
+    TAVILY_API_KEY,
+    GOOGLE_TTS_API_KEY,
+    assainirParametre(process.env.GITHUB_TOKEN)
+  ].filter(v => typeof v === 'string' && v.length >= 12);
+
+  for (const sec of valeursSecretes) {
+    if (out.includes(sec)) {
+      out = out.split(sec).join('[SECRET_MASQUÉ]');
+    }
+  }
+
+  out = out
+    .replace(/\bAIzaSy[A-Za-z0-9_-]{28,}\b/g, '[CLÉ_GOOGLE_MASQUÉE]')
+    .replace(/\bgsk_[A-Za-z0-9]{24,}\b/g, '[CLÉ_GROQ_MASQUÉE]')
+    .replace(/\bsk-(?:or-v1-|proj-|live-)?[A-Za-z0-9_-]{24,}\b/g, '[CLÉ_API_MASQUÉE]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,})\b/g, '[TOKEN_GITHUB_MASQUÉ]')
+    .replace(/\btvly-[A-Za-z0-9_-]{16,}\b/g, '[CLÉ_TAVILY_MASQUÉE]')
+    .replace(/\b\d{8,12}:AA[A-Za-z0-9_-]{30,}\b/g, '[TOKEN_TELEGRAM_MASQUÉ]');
+
+  return out;
+}
+
 module.exports = {
   PORT,
   assainirParametre,
@@ -256,5 +294,6 @@ module.exports = {
   calculerSha256,
   estAdresseReseauPrivee,
   axiosGetHttpsPublic,
-  scraperPageWeb
+  scraperPageWeb,
+  masquerSecretsDansTexte
 };
