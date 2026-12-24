@@ -30,30 +30,30 @@ function comparerTokenSecurise(fourni, attendu) {
 const LIMITE_DECOMPRESSION_OCTETS = (parseInt(process.env.MAX_DECOMPRESSION_MO, 10) || 150) * 1024 * 1024;
 const gunzipAsync = (buf, opts) => new Promise((ok, ko) => zlib.gunzip(buf, opts, (e, r) => e ? ko(e) : ok(r)));
 
-// VENICE AI - GEMINI EN PRIORITÉ N°1 CHAT + IMAGES + PARACHUTES
+// VENICE AI — Auto-découverte dynamique via /api/v1/models (sauf override explicite dans l'env Render)
 const VENICE_API_KEY = assainirParametre(process.env.VENICE_API_KEY);
-const MODEL_VENICE_CHAT = assainirParametre(process.env.VENICE_MODEL_CHAT) || "gemini-3-5-flash-lite";
-const MODEL_DARK_PRIMARY = assainirParametre(process.env.VENICE_MODEL_DARK) || "llama-3.3-70b";
-const MODEL_GLM_COMPLEXE = assainirParametre(process.env.VENICE_MODEL_GLM) || "z-ai-glm-5-3";
-const MODEL_IMAGE = assainirParametre(process.env.VENICE_MODEL_IMAGE) || "flux-dev";
+const MODEL_VENICE_CHAT = assainirParametre(process.env.VENICE_MODEL_CHAT) || "";
+const MODEL_DARK_PRIMARY = assainirParametre(process.env.VENICE_MODEL_DARK) || "";
+const MODEL_GLM_COMPLEXE = assainirParametre(process.env.VENICE_MODEL_GLM) || "";
+const MODEL_IMAGE = assainirParametre(process.env.VENICE_MODEL_IMAGE) || "";
 
-// OPENROUTER - ROUTE N°2 CHAT (RELAI LIBRE GRATUIT)
+// OPENROUTER — Auto-découverte dynamique des modèles :free actifs
 let modelOpenRouter = assainirParametre(process.env.OPENROUTER_MODEL);
-if (!modelOpenRouter || modelOpenRouter.includes("deepseek-r1") || modelOpenRouter.includes("gemma")) {
-  modelOpenRouter = "cognitivecomputations/dolphin-mistral-24b-venice-edition:free";
+if (modelOpenRouter && (modelOpenRouter.includes("deepseek-r1") || modelOpenRouter.includes("gemma"))) {
+  modelOpenRouter = "";
 }
-const MODEL_OPENROUTER_CHAT = modelOpenRouter;
+const MODEL_OPENROUTER_CHAT = modelOpenRouter || "";
 const OPENROUTER_API_KEY = assainirParametre(process.env.OPENROUTER_API_KEY);
 
-// MISTRAL AI - ROUTE N°3 CHAT
+// MISTRAL AI — Auto-découverte dynamique via /v1/models
 const MISTRAL_API_KEY = assainirParametre(process.env.MISTRAL_API_KEY);
-const MODEL_MISTRAL = assainirParametre(process.env.MISTRAL_MODEL) || "mistral-small-latest";
+const MODEL_MISTRAL = assainirParametre(process.env.MISTRAL_MODEL) || "";
 
-// GEMINI DIRECT GOOGLE - MODÈLE ACTIF 3.5 FLASH-LITE (QUOTA MAX)
+// GEMINI DIRECT GOOGLE — Auto-découverte dynamique via /v1beta/models
 const GEMINI_API_KEY_FREE = assainirParametre(process.env.GEMINI_API_KEY_FREE || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 const GEMINI_API_KEY_PAID = assainirParametre(process.env.GEMINI_API_KEY_PAID);
 const GEMINI_KEYS = [GEMINI_API_KEY_PAID, GEMINI_API_KEY_FREE].filter(k => k.length > 0);
-const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "gemini-3.5-flash-lite";
+const MODEL_GEMINI = assainirParametre(process.env.GEMINI_MODEL) || "";
 
 // GROQ - DÉCOUVERTE DYNAMIQUE DES MODÈLES ACTIFS
 const GROQ_API_KEY = assainirParametre(process.env.GROQ_API_KEY);

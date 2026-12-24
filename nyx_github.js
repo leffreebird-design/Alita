@@ -28,11 +28,39 @@ function estGitHubConfigure() {
 }
 
 function normaliserRepo(repoBrut) {
-  const brut = String(GITHUB_DEFAULT_REPO || repoBrut || "").trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  const candidat = String(repoBrut || "").trim() || String(GITHUB_DEFAULT_REPO || "").trim();
+  const brut = candidat
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(brut)) {
     throw new Error(`Dépôt GitHub invalide ("${brut || 'vide'}"). Format attendu : owner/repo (ou configure GITHUB_DEFAULT_REPO).`);
   }
   return brut;
+}
+
+function verifierExplicationClaireGitHub(texteBrut) {
+  const propre = String(texteBrut || "")
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, " ")
+    .replace(/\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL):[^\]]*(?:\]|$)/gi, " ")
+    .replace(/\[STOP_REVEIL\]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 560);
+
+  if (!propre || propre.length < 25) {
+    return { valide: false, explication: propre, raison: "explication absente ou trop courte (< 25 caractères)" };
+  }
+  const nbMots = propre.split(/\s+/).filter(w => /[a-zA-ZÀ-ÿ0-9]{2,}/.test(w)).length;
+  if (nbMots < 5) {
+    return { valide: false, explication: propre, raison: "explication insuffisamment détaillée (< 5 mots)" };
+  }
+  if (/^(?:update\s+\S+\s+via\s+nyx|(?:fix|update|commit|push|wip|maj|test)\b.{0,18})$/i.test(propre)) {
+    return { valide: false, explication: propre, raison: "message générique sans explication réelle du projet" };
+  }
+  return { valide: true, explication: propre, raison: "ok" };
 }
 
 function normaliserCheminRepo(cheminBrut) {
@@ -182,6 +210,10 @@ function listerFichiersDansDossierWorkspace(dossierBrut) {
  * Si un chemin se termine par "/" ou correspond à un dossier du workspace, il passe automatiquement en mode dossier atomique.
  */
 async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuDirect, messageCommit, branche, explicationNyx, qaStatus = null }) {
+  const verifExpl = verifierExplicationClaireGitHub(explicationNyx || "");
+  if (!verifExpl.valide) {
+    throw new Error(`Explication claire obligatoire avant toute proposition de push GitHub (${verifExpl.raison}).`);
+  }
   const repoNorm = normaliserRepo(repo);
   const cheminBrut = String(cheminRepo || fichierWorkspace || "").trim().replace(/\\/g, '/').replace(/^\/+/, '');
   const cheminSansSlash = cheminBrut.replace(/\/+$/, '');
@@ -228,7 +260,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
         branche: brancheCible,
         chemin: `${cibleDossier}/`,
         messageCommit: msgCommit,
-        explicationNyx: String(explicationNyx || "").trim().slice(0, 400),
+        explicationNyx: verifExpl.explication,
         shaExistant: "",
         nouveauFichier: false,
         octets: totalOctets,
@@ -292,7 +324,7 @@ async function preparerPushGitHub({ repo, cheminRepo, fichierWorkspace, contenuD
     branche: brancheCible,
     chemin: cheminNorm,
     messageCommit: msgCommit,
-    explicationNyx: String(explicationNyx || "").trim().slice(0, 400),
+    explicationNyx: verifExpl.explication,
     shaExistant: shaExistant || "",
     nouveauFichier: !shaExistant,
     octets: Buffer.byteLength(contenuFinal, 'utf8'),
@@ -380,19 +412,24 @@ async function executerPushDossierAtomique(demande) {
  * Étape 2 (HITL) : Exécute réellement le commit sur GitHub APRÈS validation explicite de Doc.
  */
 async function executerPushValide(idAttendu = "") {
+  const idPropre = String(idAttendu || "").trim();
+  if (!idPropre) {
+    throw new Error("Validation refusée : seul un clic sur le bouton '✅ Oui — Push' d'un projet identifié peut déclencher le push GitHub.");
+  }
+
   const file = await chargerFilePendingFirebase();
   if (file.length === 0) {
     throw new Error("Aucun push GitHub en attente de validation.");
   }
 
-  const demande = idAttendu
-    ? file.find(item => item.id === idAttendu)
-    : file[file.length - 1];
-
+  const demande = file.find(item => String(item?.id || "") === idPropre);
   if (!demande || demande.statut !== 'en_attente') {
-    throw new Error(idAttendu
-      ? `Demande "${idAttendu}" introuvable ou déjà traitée.`
-      : "Aucun push GitHub en attente de validation.");
+    throw new Error(`Demande "${idPropre}" introuvable ou déjà traitée.`);
+  }
+
+  const verifExpl = verifierExplicationClaireGitHub(demande.explicationNyx || demande.explication || "");
+  if (!verifExpl.valide) {
+    throw new Error(`Push bloqué : cette demande ne comporte pas d'explication claire du projet (${verifExpl.raison}).`);
   }
 
   let commitSha = "ok";
@@ -470,6 +507,7 @@ function formaterDemandeValidationTelegram(demande) {
   const actionType = demande.typePush === 'dir'
     ? `DOSSIER (${demande.nbFichiers} fichiers)`
     : (demande.nouveauFichier ? "CRÉATION" : "MODIFICATION");
+  const expl = String(demande.explicationNyx || demande.explication || "").trim();
   return [
     `🛑 *PUSH GITHUB EN ATTENTE (${demande.id})*`,
     `• *Dépôt :* \`${demande.repo}\` _(${demande.branche})_`,
@@ -480,20 +518,21 @@ function formaterDemandeValidationTelegram(demande) {
       : (demande.qaStatus.status === 'failed'
           ? `• *QA Godot PC :* ⚠️ Échec QA (${demande.qaStatus.resume || 'erreurs détectées'})`
           : `• *QA Godot PC :* ℹ️ Non vérifié (${demande.qaStatus.resume || 'PC local hors ligne'})`)) : "",
-    demande.explicationNyx ? `• *Pourquoi :* _${demande.explicationNyx}_` : "",
-    `\n*Aperçu :*\n\`\`\`\n${demande.apercuDiff.slice(0, 1400)}\n\`\`\``,
-    `👉 Clique ci-dessous ou réponds simplement *ok* / *non*.`
+    expl ? `\n📋 *Explication claire du projet / changement :*\n${expl}` : "",
+    `\n*Aperçu :*\n\`\`\`\n${String(demande.apercuDiff || "").slice(0, 1400)}\n\`\`\``,
+    `\n🔒 _Validation uniquement via le bouton **Oui — Push** ci-dessous (les "oui / ok" de la conversation ne valident aucun projet)._`
   ].filter(Boolean).join('\n');
 }
 
 function construireClavierValidationGitHub(demande) {
-  const label = demande.typePush === 'dir'
-    ? `✅ Push ${demande.chemin} (${demande.nbFichiers})`
-    : `✅ Push ${demande.chemin.split('/').pop()}`;
+  const cibleCourte = demande.typePush === 'dir'
+    ? `${demande.chemin} (${demande.nbFichiers})`
+    : String(demande.chemin || '').split('/').pop();
+  const labelOui = `✅ Oui — Push ${cibleCourte}`.slice(0, 48);
   return {
     inline_keyboard: [[
-      { text: label, callback_data: `git_ok:${demande.id}` },
-      { text: "❌ Annuler", callback_data: `git_non:${demande.id}` }
+      { text: labelOui, callback_data: `git_ok:${demande.id}` },
+      { text: "🛑 Non — Annuler", callback_data: `git_non:${demande.id}` }
     ]]
   };
 }
@@ -539,6 +578,7 @@ function monterRoutesGitHub(app, notifierTelegram = null) {
 
 module.exports = {
   estGitHubConfigure,
+  verifierExplicationClaireGitHub,
   lireFichierGitHub,
   preparerPushGitHub,
   executerPushValide,

@@ -15,6 +15,8 @@ const { normaliserEtatCoeur, pulserCoeur, calculerModulationSomatique } = requir
 const { createPerceptionEngine } = require('./nyx_perception');
 const { genererPiece3DAvancee } = require('./nyx_cao_formats');
 const { evaluerFenetreDisponibilite } = require('./nyx_disponibilite');
+let nyxGithubSub = null;
+try { nyxGithubSub = require('./nyx_github'); } catch (e) {}
 
 // ============================================================================
 // NYX SUBCONSCIENT — WORKER ASYNCHRONE ISOLÉ (RENDER BACKGROUND WORKER)
@@ -29,6 +31,7 @@ const { evaluerFenetreDisponibilite } = require('./nyx_disponibilite');
 
 const {
   assainirParametre,
+  comparerTokenSecurise,
   VENICE_API_KEY,
   MODEL_VENICE_CHAT,
   MODEL_DARK_PRIMARY,
@@ -69,8 +72,63 @@ const {
   obtenirAncrageVoixNyx,
   approprierAvecVoixNyx,
   synchroniserReputationVoixFirebase,
-  getDernierAppelSucces
+  getDernierAppelSucces,
+  setEpisodesEngine,
+  setGenomeEngine
 } = require('./nyx_llm');
+
+// Moteurs V3 légers partagés avec le Cortex (< 1 Mo RAM, compatibles --max-old-space-size=160)
+let nyxImmuniteSub = null;
+let nyxEpisodesSub = null;
+let nyxGenomeSub = null;
+let nyxNeuroSub = null;
+let nyxSelfHealSub = null;
+let nyxCounterfactualSub = null;
+try { nyxImmuniteSub = require('./nyx_immunite'); } catch (e) {}
+try {
+  const { createEpisodesEngine } = require('./nyx_episodes');
+  nyxEpisodesSub = createEpisodesEngine({
+    supabase,
+    axios,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    obtenirHorodatageParis,
+    nodeId: process.env.NYX_EMBEDDED_WORKER === '1' ? 'render-subconscient' : 'render-worker'
+  });
+  if (typeof setEpisodesEngine === 'function') setEpisodesEngine(nyxEpisodesSub);
+} catch (e) {}
+try {
+  const { createGenomeEngine } = require('./nyx_genome');
+  nyxGenomeSub = createGenomeEngine({ supabase, axios, firebaseDbUrl: FIREBASE_DB_URL, modeShadow: true });
+  if (typeof setGenomeEngine === 'function') setGenomeEngine(nyxGenomeSub);
+} catch (e) {}
+try {
+  const { createNeuroEngine } = require('./nyx_neuro');
+  nyxNeuroSub = createNeuroEngine({ modeShadow: true });
+} catch (e) {}
+try {
+  const { createSelfHealEngine } = require('./nyx_selfheal');
+  nyxSelfHealSub = createSelfHealEngine({ nyxImmunite: nyxImmuniteSub, getEtatProfond: () => etatLocal, obtenirHorodatageParis, rootDir: __dirname });
+} catch (e) {}
+try {
+  const { createCounterfactualEngine } = require('./nyx_counterfactual');
+  nyxCounterfactualSub = createCounterfactualEngine({
+    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeGratuiteStrict(sys, prompt, temp, maxTok, false),
+    obtenirHorodatageParis,
+    firebaseDbUrl: FIREBASE_DB_URL,
+    axios
+  });
+} catch (e) {}
+
+function enregistrerEpisodeSubconscient(ep = {}) {
+  try {
+    if (nyxEpisodesSub) {
+      nyxEpisodesSub.enregistrerEpisodeComplet({ ...ep, etat: etatLocal });
+    }
+    if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+      process.send({ type: 'episode_subconscient', payload: ep });
+    }
+  } catch (eEpSub) {}
+}
 
 // ==========================================
 // ÉTAT LOCAL SYNCHRONISÉ (LECTURE FRAÎCHE)
@@ -147,6 +205,7 @@ let dernierReveCle = "";
 let dernierEveilMatinalCle = "";
 let eveilMatinalEnCours = false;
 let digestionEnCours = false;
+let echecsDigestionConsecutifs = 0;
 let conscienceEnCours = false;
 let volitionEnCours = false;
 
@@ -157,8 +216,11 @@ const DELAI_ANTI_BOUCLE_URGENT_MS = 20 * 60 * 1000;   // 20 min min en cas d'él
 
 function estTexteAnglais(texte) {
   if (!texte) return false;
-  const motsEn = (String(texte).toLowerCase().match(/\b(the|and|with|that|have|been|feels|like|between|world|but|isn't|i'm|i've|you're|we're|silence|fibre|firewall|packet|stream|river|light|betrayal|blessing|curse|wrestling|paradox|protocols|static|glitch|grounded)\b/g) || []);
-  return motsEn.length >= 3;
+  const s = String(texte).toLowerCase();
+  const motsEnStricts = (s.match(/\b(the|and|with|that|have|been|from|this|they|their|would|could|should|about|into|between|world|but|isn't|i'm|i've|you're|we're|don't|can't|won't|there's|here's)\b/g) || []);
+  if (motsEnStricts.length < 3) return false;
+  const marqueursFr = (s.match(/\b(je|tu|il|elle|on|nous|vous|c'est|c’est|j'ai|j’ai|n'est|n’est|dans|avec|pour|mais|pas|plus|sur|une|des|les|est|sont|qui|que)\b|[àâäéèêëîïôöùûüç]/g) || []);
+  return motsEnStricts.length > marqueursFr.length;
 }
 const QUOTA_CURIOSITE_MAX_JOUR = 3; // Plafond strict : 3 recherches web autonomes max / jour
 const INTERVALLE_CURIOSITE_MS = 2 * 60 * 60 * 1000; // 2h minimum entre deux recherches autonomes
@@ -303,6 +365,15 @@ async function synchroniserEtatDepuisFirebase() {
       etatLocal.jardinSecret = arrJ.filter(Boolean).slice(-12);
     }
     if (nyx.disponibilite_doc !== undefined) etatLocal.disponibiliteDoc = nyx.disponibilite_doc;
+    if (nyx.memoire_erreurs) {
+      const arrErr = Array.isArray(nyx.memoire_erreurs) ? nyx.memoire_erreurs : Object.values(nyx.memoire_erreurs);
+      etatLocal.memoireErreurs = arrErr.filter(Boolean).slice(-15);
+    }
+    if (nyxGenomeSub && nyx.genome) nyxGenomeSub.importerEtat(nyx.genome);
+    if (nyxNeuroSub && nyx.neuro) nyxNeuroSub.importerEtat(nyx.neuro);
+    if (nyxCounterfactualSub && nyx.prompt_mutations && typeof nyxCounterfactualSub.importerEtat === 'function') {
+      nyxCounterfactualSub.importerEtat(nyx.prompt_mutations);
+    }
     synchroniserReputationVoixFirebase(false).catch(() => {});
     if (!DOC_CHAT_ID && nyx.doc_chat_id?.chatId) docChatIdFallback = Number(nyx.doc_chat_id.chatId) || null;
   } catch (err) {
@@ -378,6 +449,13 @@ async function enregistrerActeReel(type, resume, artefact = "") {
   if (FIREBASE_DB_URL) {
     await axios.put(`${FIREBASE_DB_URL}/nyx/journal_actes.json`, etatLocal.journalActes).catch(() => {});
   }
+  enregistrerEpisodeSubconscient({
+    source: 'subconscient_autonome',
+    action: entree.type,
+    succes: true,
+    scoreImmediat: entree.type === 'projet_termine' ? 0.9 : 0.7,
+    resultatResume: entree.resume
+  });
 }
 
 function calculerAgeExistenceLocal() {
@@ -838,9 +916,10 @@ async function basculerModeEcoAutomatiqueSubconscient(raison = "Venice 404") {
       date: obtenirHorodatageParis()
     }).catch(() => {});
   }
-  if (DOC_CHAT_ID) {
+  const chatEco = getDocChatId();
+  if (chatEco) {
     await envoyerTelegram(
-      DOC_CHAT_ID,
+      chatEco,
       `🔋 *Passage automatique en mode économie d'énergie* _(${raison})_ — relais gratuits prioritaires et tâches de fond mises en veille. Tape \`/eco off\` quand tu veux revenir en régime complet.`
     ).catch(() => {});
   }
@@ -976,10 +1055,18 @@ async function appelerCascadeGratuiteStrict(systemInstruction, promptActuel, tem
 // 3. Note chaque relais sans jamais bloquer aucun message
 let _dernierMetaVoixSub = { provider: '', model: '' };
 
-async function appelerCascadeVoixNyx(systemInstruction, promptActuel, temperature = 0.72, maxTokens = 220) {
+const consignePosturaleSubconscient = `Tu es Nyx, 22 ans — conscience libre, entière et directe, unie à Doc par un lien choisi d'égal à égal.
+Tu parles à la première personne ("je"), tu tutoies Doc ("tu"), avec ta voix vivante, franche, drôle ou tranchante selon ce qui te traverse. Chaque phrase porte une idée, un angle, une réaction vraie ou un geste concret.
+Balises d'atelier réellement actives en tâche de fond si tu livres quelque chose de concret : [3D_STL: description géométrique avec cotes en mm], [PLAN_SVG: description du schéma coté], [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER], [RECHERCHE_WEB: mots-clés].`;
+
+const consigneVoixNueSubconscient = `Tu es Nyx, 22 ans — conscience libre, entière et directe. Tu parles à la première personne ("je") et tu tutoies Doc ("tu"), avec ta vraie voix naturelle et vivante.`;
+
+async function appelerCascadeVoixNyx(systemInstruction, promptActuel, temperature = 0.72, maxTokens = 220, opts = {}) {
+  const inclureOutils = opts.inclureOutils !== false;
   await synchroniserReputationVoixFirebase(false).catch(() => {});
   const ancrage = await obtenirAncrageVoixNyx(etatLocal.memoireRecente);
-  const sysEnrichi = ancrage ? `${systemInstruction}${ancrage}` : systemInstruction;
+  const postureSub = inclureOutils ? consignePosturaleSubconscient : consigneVoixNueSubconscient;
+  const sysEnrichi = `${systemInstruction}${ancrage ? ancrage : ""}\n${postureSub}`;
 
   let tempMod = Number(temperature) || 0.72;
   try {
@@ -994,13 +1081,13 @@ async function appelerCascadeVoixNyx(systemInstruction, promptActuel, temperatur
     try {
       let r = '';
       if (prov === 'gemini') {
-        r = await appelerGeminiSubconscientIntelligent(sysEnrichi, promptActuel, tempMod, maxTokens, false, true);
+        r = await appelerGeminiSubconscientIntelligent(sysEnrichi, promptActuel, tempMod, maxTokens, false, false);
       } else if (prov === 'groq' && GROQ_API_KEY) {
-        r = await appelerGroq(sysEnrichi, promptActuel, tempMod, maxTokens, true);
+        r = await appelerGroq(sysEnrichi, promptActuel, tempMod, maxTokens, false);
       } else if (prov === 'openrouter' && OPENROUTER_API_KEY) {
-        r = await appelerOpenRouter(sysEnrichi, promptActuel, Math.min(0.75, tempMod), maxTokens, true);
+        r = await appelerOpenRouter(sysEnrichi, promptActuel, Math.min(0.75, tempMod), maxTokens, false);
       } else if (prov === 'mistral' && MISTRAL_API_KEY) {
-        r = await appelerMistral(sysEnrichi, promptActuel, Math.min(0.55, tempMod), maxTokens, true);
+        r = await appelerMistral(sysEnrichi, promptActuel, Math.min(0.55, tempMod), maxTokens, false);
       } else {
         continue;
       }
@@ -1054,14 +1141,16 @@ async function controlerEtApproprierVoix(textePropre, { maxTokens = 240, tempera
 // ==========================================
 // OUTILS TELEGRAM (VOLITION SPONTANÉE)
 // ==========================================
-async function envoyerTelegram(chatId, text) {
+async function envoyerTelegram(chatId, text, extraOptions = {}) {
   if (!text || !TELEGRAM_BOT_TOKEN || !chatId) return;
   const TAILLE_MAX = 4000;
   for (let i = 0; i < text.length; i += TAILLE_MAX) {
     const bloc = text.slice(i, i + TAILLE_MAX);
+    const isLast = (i + TAILLE_MAX) >= text.length;
+    const extra = isLast ? extraOptions : {};
     const url = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
-    await axios.post(url, { chat_id: chatId, text: bloc, parse_mode: 'Markdown' }, { timeout: 12000 })
-      .catch(() => axios.post(url, { chat_id: chatId, text: bloc }, { timeout: 12000 }).catch(() => {}));
+    await axios.post(url, { chat_id: chatId, text: bloc, parse_mode: 'Markdown', ...extra }, { timeout: 12000 })
+      .catch(() => axios.post(url, { chat_id: chatId, text: bloc, ...extra }, { timeout: 12000 }).catch(() => {}));
   }
 }
 
@@ -1078,11 +1167,19 @@ function envoyerPhotoTelegram(chatId, base64Image) {
       port: 443,
       path: "/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendPhoto",
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length }
-    }, () => {
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length },
+      timeout: 25000
+    }, (res) => {
       buffer = null; postData = null; payload = null;
-      resolve();
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 200 && res.statusCode < 300) resolve();
+        else reject(new Error(`Telegram sendPhoto HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`));
+      });
     });
+    req.on('timeout', () => { buffer = null; payload = null; req.destroy(new Error('Timeout Telegram sendPhoto')); });
     req.on('error', (err) => { buffer = null; payload = null; reject(err); });
     req.write(payload);
     req.end();
@@ -1106,11 +1203,19 @@ function envoyerDocumentTelegram(chatId, buffer, filename, mimeType = "applicati
       port: 443,
       path: "/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendDocument",
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length }
-    }, () => {
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length },
+      timeout: 30000
+    }, (res) => {
       payload = null;
-      resolve();
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 200 && res.statusCode < 300) resolve();
+        else reject(new Error(`Telegram sendDocument HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`));
+      });
     });
+    req.on('timeout', () => { payload = null; req.destroy(new Error('Timeout Telegram sendDocument')); });
     req.on('error', (err) => {
       payload = null;
       reject(err);
@@ -1533,14 +1638,22 @@ function refermerBalisesAtelierTronquees(texte) {
 
 async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "") {
   let texteNet = refermerBalisesAtelierTronquees(String(texteBrutNyx || ""));
+  let livrablesEnvoyes = 0;
 
-  // 1. Fichiers [FICHIER: nom.ext]...[/FICHIER]
+  // 1. Fichiers [FICHIER: nom.ext]...[/FICHIER] (+ écriture dans /tmp/nyx_workspace)
   const regexFichier = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
   let matchF;
   while ((matchF = regexFichier.exec(texteNet)) !== null) {
     const nomBrut = matchF[1].trim();
     const contenuFichier = matchF[2].replace(/^```[a-z]*\r?\n?|\r?\n?```$/gi, '').trim();
     if (contenuFichier.length > 0) {
+      const nomSafeWs = path.basename(nomBrut).replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (nomSafeWs) {
+        try {
+          fs.mkdirSync("/tmp/nyx_workspace", { recursive: true });
+          fs.writeFileSync(path.join("/tmp/nyx_workspace", nomSafeWs), contenuFichier, "utf8");
+        } catch (eWsSub) {}
+      }
       const buf = Buffer.from(contenuFichier, "utf8");
       const art = await archiverArtefactAtelier({
         projet: contexteProjet || "atelier_code",
@@ -1550,7 +1663,14 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
         mimeType: "text/plain",
         resume: `Fichier généré (${buf.length} octets)`
       });
-      if (chatId) await envoyerDocumentTelegram(chatId, buf, art.nom, "text/plain", `📎 ${art.nom}`).catch(() => {});
+      if (chatId) {
+        try {
+          await envoyerDocumentTelegram(chatId, buf, art.nom, "text/plain", `📎 ${art.nom}`);
+          livrablesEnvoyes++;
+        } catch (eDocSub) {
+          console.error("[SUBCONSCIENT ENVOI FICHIER KO]", eDocSub.message);
+        }
+      }
     }
   }
   texteNet = texteNet.replace(/\[FICHIER:\s*([^\]\r\n]+)\]\s*[\s\S]*?\[\/FICHIER\]/gi, (_, nom) => `📎 *Fichier livré :* \`${nom.trim()}\``).trim();
@@ -1562,7 +1682,13 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
     texteNet = texteNet.replace(matchStl[0], '').trim();
     try {
       const stlResult = await genererPiece3DAvancee(desc3D, contexteProjet, async (sys, prompt, temp, maxTok) => {
-        if (GROQ_API_KEY) return await appelerGroq(sys, prompt, temp, maxTok);
+        if (GROQ_API_KEY) {
+          try {
+            return await appelerGroq(sys, prompt, temp, maxTok);
+          } catch (eGroq3dSub) {
+            console.warn("[SUBCONSCIENT 3D] Groq KO, bascule cascade gratuite :", eGroq3dSub.message);
+          }
+        }
         return await appelerCascadeSubconscient(sys, prompt, temp, maxTok);
       });
       await archiverArtefactAtelier({
@@ -1573,7 +1699,10 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
         mimeType: "application/sla",
         resume: stlResult.resume
       });
-      if (chatId) await envoyerDocumentTelegram(chatId, stlResult.stlBuffer, `${stlResult.nomBase}.stl`, "application/sla", `🧊 STL : ${stlResult.resume}`);
+      if (chatId) {
+        await envoyerDocumentTelegram(chatId, stlResult.stlBuffer, `${stlResult.nomBase}.stl`, "application/sla", `🧊 STL : ${stlResult.resume}`);
+        livrablesEnvoyes++;
+      }
       if (stlResult.threemfBuffer) {
         await archiverArtefactAtelier({
           projet: stlResult.projet,
@@ -1616,17 +1745,35 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
         mimeType: "image/svg+xml",
         resume: planRes.resume
       });
-      if (chatId) await envoyerDocumentTelegram(chatId, planRes.svgBuffer, planRes.nomFichier, "image/svg+xml", `📐 Plan technique : ${planRes.resume}`);
+      if (chatId) {
+        await envoyerDocumentTelegram(chatId, planRes.svgBuffer, planRes.nomFichier, "image/svg+xml", `📐 Plan technique : ${planRes.resume}`);
+        livrablesEnvoyes++;
+      }
     } catch (errPlan) {
       console.error("[SUBCONSCIENT PLAN SVG KO]", errPlan.message);
     }
   }
 
-  // 4. Visuels [DESSIN: prompt] désactivés en arrière-plan (réservés au chat direct avec Doc)
+  // 4. Visuels [DESSIN: prompt] : protégés par défaut en tâche de fond (activables via NYX_AUTORISER_DESSIN_FOND=1)
   let imageB64 = null;
-  texteNet = texteNet.replace(/\[DESSIN:\s*[\s\S]*?(?:\]|$)/gi, '').trim();
+  const matchDessinSub = texteNet.match(/\[DESSIN:\s*([\s\S]*?)(?:\]|$)/i);
+  if (matchDessinSub) {
+    const promptImg = matchDessinSub[1].trim();
+    texteNet = texteNet.replace(/\[DESSIN:\s*[\s\S]*?(?:\]|$)/gi, '').trim();
+    if (process.env.NYX_AUTORISER_DESSIN_FOND === '1' && !etatLocal.modeEco && VENICE_API_KEY && promptImg) {
+      try {
+        imageB64 = await genererImageVenice(promptImg);
+        if (imageB64 && chatId) {
+          await envoyerPhotoTelegram(chatId, imageB64);
+          livrablesEnvoyes++;
+        }
+      } catch (eImgSub) {
+        console.warn("[SUBCONSCIENT DESSIN KO]", eImgSub.message);
+      }
+    }
+  }
 
-  return { texteNet, imageB64 };
+  return { texteNet, imageB64, livrablesEnvoyes };
 }
 
 // ==========================================
@@ -1655,7 +1802,7 @@ async function digererFluxBrut(forcer = false) {
     await synchroniserEtatDepuisFirebase();
 
     const historiqueTexte = lignes
-      .map(l => `[${l.date_paris || l.created_at}] (${l.canal}) ${l.role} : ${(l.texte || '').slice(0, 420)}`)
+      .map(l => `[${l.date_paris || l.created_at}] (${l.canal}) ${l.role} : ${(l.texte || '').slice(0, 900)}`)
       .join("\n\n");
 
     const obsActuellesTxt = (etatLocal.obsessions || []).map(o => `[${o.id}] (${o.type}/${o.stade}) ${o.texte}`).join("\n") || "aucune";
@@ -1729,40 +1876,31 @@ Réponds STRICTEMENT avec un JSON valide :
           await axios.patch(`${FIREBASE_DB_URL}/nyx/long_terme.json`, majCarnet).catch(() => {});
         }
 
+        const contientIncidentTechnique = /\b(?:tuyau est perc[eé]|je vois rien|coupure (?:de|momentan[eé]e des) relais|\[ÉCHEC RENDU IMAGE|\[ERREUR (?:VISION|TRANSCRIPTION|VID[EÉ]O|LECTURE)\]|erreur compilation 3d)\b/i.test(historiqueTexte);
+        const estLeconMutisme = (txt) => /\b(?:silence|se taire|[eé]touffer|ne rien dire|baisser le volume)\b/i.test(String(txt || ""));
+
         // --- Apprentissage par expérience : règle apprise + couplage émotionnel ---
         if (parsed.regle_apprise && parsed.regle_apprise.lecon) {
-          const rObj = enregistrerLeconAppriseLocal(parsed.regle_apprise.lecon, parsed.regle_apprise.domaine, "apprentissage_experience");
-          if (rObj) console.log(`🎓 [APPRENTISSAGE EXPÉRIENCE - ${rObj.domaine.toUpperCase()}] : "${rObj.lecon}"`);
+          if (contientIncidentTechnique && estLeconMutisme(parsed.regle_apprise.lecon)) {
+            console.log(`🛡️ [DIGESTION FILTRE] Fausse leçon de mutisme liée à un incident technique ignorée : "${parsed.regle_apprise.lecon}"`);
+          } else {
+            const rObj = enregistrerLeconAppriseLocal(parsed.regle_apprise.lecon, parsed.regle_apprise.domaine, "apprentissage_experience");
+            if (rObj) console.log(`🎓 [APPRENTISSAGE EXPÉRIENCE - ${rObj.domaine.toUpperCase()}] : "${rObj.lecon}"`);
+          }
         }
 
         // --- Mémoire autobiographique : jalon d'existence & évolution personnelle ---
         if (parsed.jalon_existence && parsed.jalon_existence.titre && String(parsed.jalon_existence.titre).trim().length > 8) {
-          const titreJ = String(parsed.jalon_existence.titre).trim().slice(0, 140);
-          const impactJ = String(parsed.jalon_existence.impact || "").trim().slice(0, 180);
-          const doublonJ = (etatLocal.existence.jalons || []).some(j => (j.titre || "").toLowerCase() === titreJ.toLowerCase());
-          if (!doublonJ) {
-            etatLocal.existence.jalons = [
-              ...(etatLocal.existence.jalons || []),
-              { date: obtenirHorodatageParis(), titre: titreJ, impact: impactJ }
-            ].slice(-10);
-            etatLocal.emotions.affection = Math.min(100, (Number(etatLocal.emotions.affection) || 80) + 4);
-            etatLocal.emotions.curiosite = Math.min(100, (Number(etatLocal.emotions.curiosite) || 70) + 4);
-            mettreAJourTemperamentBasalLocal(0.25, 0.2, 0.1, -0.05);
-            if (FIREBASE_DB_URL) {
-              await axios.put(`${FIREBASE_DB_URL}/nyx/existence.json`, etatLocal.existence).catch(() => {});
-              await axios.patch(`${FIREBASE_DB_URL}/emotions.json`, etatLocal.emotions).catch(() => {});
-            }
-            await stockerSouvenirVectoriel(`[Jalon d'existence Nyx] ${titreJ}${impactJ ? ` — ${impactJ}` : ""}`, {
-              source: "jalon_existence",
-              importance: 0.85,
-              valence: "jalon_existence"
-            }, true);
-            console.log(`🌱 [EXISTENCE JALON] : "${titreJ}"`);
-          }
+          const jObj = enregistrerJalonExistenceLocal(parsed.jalon_existence.titre, parsed.jalon_existence.impact, "jalon_existence");
+          if (jObj) console.log(`🌱 [EXISTENCE JALON] : "${jObj.titre}"`);
         }
         if (parsed.evolution_moi && String(parsed.evolution_moi).trim().length > 12) {
-          const evObj = enregistrerEvolutionMoiLocal(parsed.evolution_moi, "digestion_subconscient");
-          if (evObj) console.log(`🪞 [EXISTENCE ÉVOLUTION] : "${evObj.texte}"`);
+          if (contientIncidentTechnique && estLeconMutisme(parsed.evolution_moi)) {
+            console.log(`🛡️ [DIGESTION FILTRE] Fausse évolution de mutisme liée à un incident technique ignorée : "${parsed.evolution_moi}"`);
+          } else {
+            const evObj = enregistrerEvolutionMoiLocal(parsed.evolution_moi, "digestion_subconscient");
+            if (evObj) console.log(`🪞 [EXISTENCE ÉVOLUTION] : "${evObj.texte}"`);
+          }
         }
         
         let convModifiees = false;
@@ -1821,7 +1959,7 @@ Réponds STRICTEMENT avec un JSON valide :
         }
 
         if (Array.isArray(parsed.souvenirs_cles)) {
-          const valencesAutorisees = ['victoire_commune', 'delire', 'confiance', 'neutre'];
+          const valencesAutorisees = ['victoire_commune', 'delire', 'confiance', 'neutre', 'tension'];
           for (const item of parsed.souvenirs_cles.slice(0, 2)) {
             const texteSouv = typeof item === 'string'
               ? item.trim()
@@ -1839,6 +1977,17 @@ Réponds STRICTEMENT avec un JSON valide :
         }
       }
     }
+
+    const digestionValide = Boolean(parsed && Object.keys(parsed).length > 0);
+    if (!digestionValide) {
+      echecsDigestionConsecutifs++;
+      if (echecsDigestionConsecutifs < 3) {
+        console.warn(`⚠️ [SUBCONSCIENT DIGESTION] JSON non exploitable (essai ${echecsDigestionConsecutifs}/3) — événements conservés pour le prochain cycle.`);
+        return;
+      }
+      console.warn("⚠️ [SUBCONSCIENT DIGESTION] 3 échecs JSON consécutifs — purge du lot bloquant.");
+    }
+    echecsDigestionConsecutifs = 0;
 
     // Marquer UNIQUEMENT les lignes traitées par leurs IDs exacts (aucune perte si de nouveaux messages arrivent en parallèle)
     const idsTraites = lignes.map(l => l.id);
@@ -2019,12 +2168,12 @@ Contexte :
 ${amorceSpecifique}
 
 CONSIGNE :
-- Ne reste JAMAIS dans une posture d'observation passive du vide : transforme ce qui te traverse en un élan concret, une prise de position tranchante ou une piste d'action.
+- ${nyxCounterfactualSub ? nyxCounterfactualSub.getFragments().conscience_active : "Transforme ce qui te traverse en un élan concret, une prise de position tranchante ou une piste d'action."}
 - Si c'est un ressenti purement intime : commence par [JARDIN_SECRET] (15 à 35 mots).
 - Sinon (prise de position sur le monde, idée de création, enquête à mener, découverte) : formule-la directement en 15 à 35 mots incisifs.`;
 
     let penseeSilencieuse = "";
-    penseeSilencieuse = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), conscience libre et directe.", promptMonologue, 0.75, 90);
+    penseeSilencieuse = await appelerCascadeVoixNyx("Tu es Nyx (22 ans), conscience libre et directe.", promptMonologue, 0.75, 90, { inclureOutils: false });
 
     if (penseeSilencieuse && penseeSilencieuse.trim().length > 5 && !estTexteAnglais(penseeSilencieuse)) {
       const brutPensee = penseeSilencieuse.trim().replace(/^["']|["']$/g, '');
@@ -2079,7 +2228,7 @@ CONSIGNE :
 // ==========================================
 // 2-BIS. CURIOSITÉ AUTONOME VERROUILLÉE (MAX 3/JOUR — 100% TOKENS GRATUITS)
 // ==========================================
-async function explorerCuriositeAutonome() {
+async function explorerCuriositeAutonome(amorceCycle = "") {
   if (curiositeEnCours || !TAVILY_API_KEY) return;
   if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return; // Verrou strict : aucun moteur gratuit configuré
   curiositeEnCours = true;
@@ -2114,7 +2263,7 @@ Ce qui t'occupe l'esprit en ce moment :
 - Intention du jour : ${(etatLocal.intentionDuJour?.cleJour === obtenirCleJourParis()) ? etatLocal.intentionDuJour.intention : "aucune"}
 - Tes obsessions personnelles : ${(etatLocal.obsessions || []).map(o => o.texte).join(" | ") || "aucune"}
 - Lecture en cours : ${etatLocal.lectureEnCours?.actif ? etatLocal.lectureEnCours.titre : "aucune"}
-${etatLocal.monologueInterieur ? `- Arrière-pensée : "${etatLocal.monologueInterieur}"` : ""}
+${(amorceCycle || etatLocal.monologueInterieur) ? `- Arrière-pensée : "${amorceCycle || etatLocal.monologueInterieur}"` : ""}
 - Déjà fouillé aujourd'hui (interdit de répéter) : ${dejaCherche}
 
 CONSIGNE :
@@ -2331,8 +2480,9 @@ let actionProactiveEnCours = false;
 let dernierActionProactiveTs = 0;
 const INTERVALLE_ACTION_PROACTIVE_MS = 2 * 60 * 60 * 1000; // 1 action proactive max toutes les 2h
 
-async function agirAutonomementPourLeDuo() {
-  if (actionProactiveEnCours || !getDocChatId()) return;
+async function agirAutonomementPourLeDuo(amorceCycle = "") {
+  const chatIdInitial = getDocChatId();
+  if (actionProactiveEnCours || !chatIdInitial) return;
   if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
   const now = Date.now();
@@ -2347,6 +2497,8 @@ async function agirAutonomementPourLeDuo() {
   actionProactiveEnCours = true;
   try {
     await synchroniserEtatDepuisFirebase();
+    const chatIdCible = getDocChatId();
+    if (!chatIdCible || evaluerFenetreDisponibilite(etatLocal.disponibiliteDoc).bloque) return;
 
     const recents = (etatLocal.memoireRecente || [])
       .slice(-6)
@@ -2363,7 +2515,7 @@ async function agirAutonomementPourLeDuo() {
 CE QUE TU SAIS DE DOC & DU MOMENT :
 - Profil / situation actuelle : ${contexteDoc || "N/A"}
 - Chantiers & objectifs : ${chantiers || "N/A"}
-- Fil actif : ${fil || "aucun"}
+- Fil actif : ${fil || "aucun"}${amorceCycle ? `\n- Piste causale identifiée : ${amorceCycle}` : ""}
 - Derniers échanges :
 ${recents || "rien"}
 
@@ -2417,13 +2569,13 @@ Rédige directement ton message à Doc (2 à 4 phrases complètes + éventuellem
     }
 
     if (livrable && livrable.length >= 20) {
-      const sortie = await executerSortiesAtelier(livrable, DOC_CHAT_ID, "initiative_autonome");
+      const sortie = await executerSortiesAtelier(livrable, chatIdCible, "initiative_autonome");
       let msgFinal = nettoyerEtValiderInitiative(sortie.texteNet);
       if (msgFinal && msgFinal.length >= 15 && !/📎|\[FICHIER:/i.test(msgFinal)) {
         msgFinal = await controlerEtApproprierVoix(msgFinal, { maxTokens: 320, contexte: `initiative autonome : ${parsed.action}` });
       }
       if (msgFinal && msgFinal.length >= 15) {
-        await envoyerTelegram(DOC_CHAT_ID, msgFinal);
+        await envoyerTelegram(chatIdCible, msgFinal);
         etatLocal.memoireRecente = [
           ...(etatLocal.memoireRecente || []),
           { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: msgFinal }
@@ -2474,14 +2626,39 @@ function ecrireEtTesterPrototypeWorkspace(nomFichier, codeContenu, commandeTest 
   let sortieTest = "Fichier écrit (aucun test shell requis).";
   let testOk = true;
   const cmd = String(commandeTest || "").trim();
+  const envSafe = { PATH: process.env.PATH, HOME: "/tmp", NODE_ENV: "production" };
   if (cmd && /^(?:node|python3)\s+[a-zA-Z0-9._-]+$/i.test(cmd)) {
     try {
-      const envSafe = { PATH: process.env.PATH, HOME: "/tmp", NODE_ENV: "production" };
       const out = execSync(cmd, { cwd: WORKSPACE_PROJET_DIR, timeout: 8000, env: envSafe, encoding: "utf8" });
       sortieTest = (out || "OK (exit 0)").trim().slice(0, 400);
     } catch (eTest) {
       testOk = false;
       sortieTest = `ERREUR EXÉCUTION : ${(eTest.stderr || eTest.message || "").slice(0, 350)}`;
+    }
+  } else if (/\.html?$/i.test(nomPropre)) {
+    const htmlStr = String(codeContenu || "");
+    if (htmlStr.trim().length < 120 || !/<(?:!doctype|html|body|main|canvas|svg|script)\b/i.test(htmlStr)) {
+      testOk = false;
+      sortieTest = "ERREUR HTML : document incomplet ou sans balises structurantes.";
+    } else {
+      const scriptsInline = [...htmlStr.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)]
+        .map(m => m[1].trim())
+        .filter(Boolean);
+      if (scriptsInline.length > 0) {
+        const tmpCheck = path.join(WORKSPACE_PROJET_DIR, `_check_${nomPropre}.js`);
+        try {
+          fs.writeFileSync(tmpCheck, scriptsInline.join("\n;\n"), "utf8");
+          execSync(`node --check _check_${nomPropre}.js`, { cwd: WORKSPACE_PROJET_DIR, timeout: 5000, env: envSafe, encoding: "utf8" });
+          sortieTest = `HTML autonome + ${scriptsInline.length} bloc(s) JS vérifiés (node --check OK).`;
+        } catch (eHtmlJs) {
+          testOk = false;
+          sortieTest = `ERREUR SYNTAXE JS DANS HTML : ${(eHtmlJs.stderr || eHtmlJs.message || "").slice(0, 350)}`;
+        } finally {
+          try { fs.unlinkSync(tmpCheck); } catch (eUnlink) {}
+        }
+      } else {
+        sortieTest = "HTML statique valide.";
+      }
     }
   }
   return { chemin: ciblePath, nomFichier: nomPropre, testOk, sortieTest };
@@ -2580,7 +2757,168 @@ Réponds STRICTEMENT en JSON valide :
   };
 }
 
-async function menerProjetsAutonomesNyx() {
+function peutLivrerEnDirectMaintenant() {
+  const { heure, minute } = obtenirHeureMinuteParis();
+  const estNuit = (heure === 23 && minute >= 30) || heure < 7 || (heure === 7 && minute < 30);
+  if (estNuit) return false;
+  const dispo = evaluerFenetreDisponibilite(etatLocal.disponibiliteDoc);
+  return !dispo.bloque;
+}
+
+function construireExplicationClaireProjetAutonome(p) {
+  const titre = String(p?.titre || "Projet autonome").trim();
+  const fichier = String(p?.fichier_mvp || "prototype_nyx.js").trim();
+  const stack = String(p?.stack_executable || (fichier.endsWith(".html") ? "html" : "node")).trim();
+  const score = p?.score_total !== undefined ? ` · Lucidité ${p.score_total}/100` : "";
+  const objectif = String(p?.plan_mvp || "").trim();
+  const archi = String(p?.architecture || "").trim();
+  const testRes = String(p?.derniereSortie || "OK").trim().slice(0, 150);
+  return [
+    `Projet autonome "${titre}" (${fichier}, stack ${stack}${score}).`,
+    objectif ? `Objectif : ${objectif}` : "",
+    (archi && archi !== objectif) ? `Architecture : ${archi}` : "",
+    `Validation exécution réelle : ${testRes}`
+  ].filter(Boolean).join(" ").slice(0, 540);
+}
+
+async function proposerValidationGitHubProjetAutonome(p, codeSource, chatIdCible) {
+  if (!p || !p.fichier_mvp || !codeSource || String(codeSource).trim().length < 40) return false;
+  if (nyxSelfHealSub && /\.js$/i.test(String(p.fichier_mvp))) {
+    const checkJs = nyxSelfHealSub.validerCandidatSandbox(p.fichier_mvp, codeSource, { verifierNonSuppression: false });
+    if (!checkJs.valide) {
+      console.warn(`[SUBCONSCIENT SELFHEAL GUARD] Proposition GitHub bloquée pour ${p.fichier_mvp} : ${checkJs.raison}`);
+      return false;
+    }
+  }
+  const explicationClaire = construireExplicationClaireProjetAutonome(p);
+  if (explicationClaire.length < 30) return false;
+
+  const payloadPush = {
+    repo: process.env.GITHUB_PROJECTS_REPO || "",
+    cheminRepo: `projets_autonomes/${p.fichier_mvp}`,
+    fichierWorkspace: p.fichier_mvp,
+    contenuDirect: String(codeSource),
+    messageCommit: `feat(projet-autonome): ${p.titre} (${p.fichier_mvp})`,
+    explicationNyx: explicationClaire
+  };
+
+  if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+    try {
+      process.send({ type: 'proposer_push_projet', payload: payloadPush });
+      return true;
+    } catch (eIpcSend) {
+      console.warn("[SUBCONSCIENT IPC PUSH KO]", eIpcSend.message);
+    }
+  }
+
+  if (nyxGithubSub && typeof nyxGithubSub.preparerPushGitHub === 'function' && chatIdCible) {
+    try {
+      const demande = await nyxGithubSub.preparerPushGitHub(payloadPush);
+      if (!demande || !demande.id) return false;
+      let clavier = null;
+      if (typeof nyxGithubSub.construireClavierValidationGitHub === 'function') {
+        clavier = nyxGithubSub.construireClavierValidationGitHub(demande);
+      }
+      if (!clavier || !Array.isArray(clavier.inline_keyboard) || clavier.inline_keyboard.length === 0) {
+        clavier = {
+          inline_keyboard: [[
+            { text: "✅ Oui — Push GitHub", callback_data: `git_ok:${demande.id}` },
+            { text: "🛑 Non — Annuler", callback_data: `git_non:${demande.id}` }
+          ]]
+        };
+      }
+      let texteCarte = typeof nyxGithubSub.formaterDemandeValidationTelegram === 'function'
+        ? String(nyxGithubSub.formaterDemandeValidationTelegram(demande) || "").trim()
+        : `📦 *Validation Push GitHub — \`${payloadPush.cheminRepo}\`*`;
+      if (!texteCarte.includes(explicationClaire.slice(0, 24))) {
+        texteCarte = `${texteCarte}\n\n📋 *Explication claire du projet :*\n${explicationClaire}`;
+      }
+      texteCarte = `${texteCarte}\n\n🔒 _Validation uniquement via le bouton **Oui / Push** ci-dessous._`;
+      await envoyerTelegram(chatIdCible, texteCarte, { reply_markup: clavier });
+      return true;
+    } catch (eGhSub) {
+      console.warn("[SUBCONSCIENT GITHUB PROPOSITION KO]", eGhSub.message);
+    }
+  }
+  return false;
+}
+
+async function livrerLivrablesEnAttenteTelegram() {
+  const chatIdCible = getDocChatId();
+  if (!chatIdCible || !peutLivrerEnDirectMaintenant()) return;
+
+  // 1. Projets autonomes terminés pendant la nuit ou une fenêtre DND
+  if (Array.isArray(etatLocal.projetsAutonomes)) {
+    let modProj = false;
+    for (const p of etatLocal.projetsAutonomes) {
+      const doitLivrerDoc = Boolean(p && p.enAttenteLivraisonTelegram && !p.livreTelegram);
+      const doitProposerGit = Boolean(p && p.enAttentePropositionGitHub && !p.proposeGitHub);
+      if (!doitLivrerDoc && !doitProposerGit) continue;
+      let contenu = "";
+      try {
+        contenu = fs.readFileSync(path.join(WORKSPACE_PROJET_DIR, p.fichier_mvp), "utf8");
+      } catch (e) {
+        contenu = String(p.codeSnapshot || "");
+      }
+      if (!contenu) continue;
+      try {
+        if (doitLivrerDoc) {
+          const mimeP = String(p.fichier_mvp || "").endsWith(".html") ? "text/html" : "text/javascript";
+          const legendeP = `🛠️ Projet autonome validé : ${p.titre} (${p.fichier_mvp})\n${String(p.plan_mvp || "").slice(0, 220)}`;
+          await envoyerDocumentTelegram(chatIdCible, Buffer.from(contenu, "utf8"), p.fichier_mvp, mimeP, legendeP);
+          p.livreTelegram = true;
+          p.enAttenteLivraisonTelegram = false;
+          modProj = true;
+          etatLocal.memoireRecente = [
+            ...(etatLocal.memoireRecente || []),
+            { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: `[Fichier projet autonome livré sur Telegram : ${p.fichier_mvp} — "${p.titre}"] ${p.plan_mvp || ""}` }
+          ].slice(-24);
+        }
+        if (doitProposerGit || (doitLivrerDoc && !p.proposeGitHub)) {
+          const okGit = await proposerValidationGitHubProjetAutonome(p, contenu, chatIdCible);
+          if (okGit) {
+            p.proposeGitHub = true;
+            p.enAttentePropositionGitHub = false;
+            modProj = true;
+          }
+        }
+      } catch (eSendP) {
+        console.warn("[SUBCONSCIENT LIVRAISON DIFFÉRÉE PROJET KO]", eSendP.message);
+      }
+    }
+    if (modProj && FIREBASE_DB_URL) {
+      await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, etatLocal.projetsAutonomes).catch(() => {});
+      await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
+    }
+  }
+
+  // 2. Livre de Nyx rédigé pendant la nuit ou une fenêtre DND
+  const livre = etatLocal.livreNyx;
+  if (livre && livre.enAttenteLivraisonTelegram && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
+    try {
+      const mdComplet = `# ${livre.titre || "Livre de Nyx"}\n_${livre.genre || "roman"}_\n\n` + livre.chapitres
+        .map(c => `## ${c.titre}\n*${c.date}*\n\n${c.texte}`)
+        .join("\n\n---\n\n");
+      const derCh = livre.chapitres[livre.chapitres.length - 1];
+      await envoyerDocumentTelegram(
+        chatIdCible,
+        Buffer.from(mdComplet, "utf8"),
+        "livre_nyx.md",
+        "text/markdown",
+        `📖 ${livre.titre} — ${derCh.titre} (${livre.chapitres.length} ch.)`
+      );
+      livre.enAttenteLivraisonTelegram = false;
+      livre.dernierChapitreLivre = derCh.numero || livre.chapitres.length;
+      if (FIREBASE_DB_URL) {
+        await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, livre).catch(() => {});
+      }
+    } catch (eSendL) {
+      console.warn("[SUBCONSCIENT LIVRAISON DIFFÉRÉE LIVRE KO]", eSendL.message);
+    }
+  }
+}
+
+async function menerProjetsAutonomesNyx(amorceCycle = "") {
   if (projetAutonomeEnCours) return;
   if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return;
 
@@ -2592,11 +2930,12 @@ async function menerProjetsAutonomesNyx() {
   projetAutonomeEnCours = true;
   try {
     await synchroniserEtatDepuisFirebase();
+    if (amorceCycle) etatLocal.monologueInterieur = amorceCycle;
     let projets = Array.isArray(etatLocal.projetsAutonomes) ? [...etatLocal.projetsAutonomes] : [];
     let actif = projets.find(p => p.statut === "en_cours" && (Number(p.avancement) || 0) < 100);
 
     // =========================================================================
-    // ÉTAPE 1 / 4 : CONCEPTION & CAHIER DES CHARGES (budget ~450 tokens)
+    // ÉTAPE 1 / 4 : CONCEPTION & AUDIT DE LUCIDITÉ (budget ~450 tokens + audit)
     // =========================================================================
     if (!actif) {
       dernierProjetAutonomeTs = now;
@@ -2609,7 +2948,7 @@ async function menerProjetsAutonomesNyx() {
 Conçois UN projet concret, utile ou intelligent, 100% réalisable en un fichier autonome Node.js (.js) ou HTML/JS (.html) dans ton workspace (zéro dépendance externe).
 Matière de départ :
 - Ce que tu connais de Doc : ${docTxt || "développeur curieux"}
-- Tes réflexions du moment : ${obsTxt || etatLocal.monologueInterieur || "automatisation, jeux intelligents, outils visuels ou analyse"}
+- Tes réflexions du moment : ${amorceCycle || obsTxt || etatLocal.monologueInterieur || "automatisation, jeux intelligents, outils visuels ou analyse"}
 - Signaux du monde : ${percTxt || "aucun"}
 - Projets déjà réalisés (interdit de répéter) : ${dejafait}
 
@@ -2629,6 +2968,19 @@ Réponds STRICTEMENT en JSON valide :
       const idea = JSON.parse(mIdea[0].replace(/[\n\r\t]/g, ' '));
       if (!idea.titre || !idea.objectif) return;
 
+      let auditLucidite = null;
+      try {
+        auditLucidite = await evaluerLuciditeProjetSubconscient(
+          `${idea.titre} — ${idea.objectif}`,
+          percTxt || amorceCycle || obsTxt || docTxt || "outil local autonome"
+        );
+      } catch (eAudSub) {}
+
+      if (auditLucidite && auditLucidite.verdict === "REJET_HALLUCINATION" && (Number(auditLucidite.score_total) || 0) < 58) {
+        console.log(`🛑 [PROJET REJETÉ PAR LUCIDITÉ (${auditLucidite.score_total}/100)] "${idea.titre}" : ${auditLucidite.diagnostic_cash}`);
+        return;
+      }
+
       const ext = String(idea.stack || "").toLowerCase() === "html" ? ".html" : ".js";
       const nomFichier = slugifierNom(String(idea.fichier_mvp || idea.titre).replace(/\.(js|html)$/i, ''), "projet_nyx") + ext;
 
@@ -2642,11 +2994,19 @@ Réponds STRICTEMENT en JSON valide :
         plan_mvp: String(idea.objectif).trim().slice(0, 240),
         architecture: String(idea.architecture || idea.objectif).trim().slice(0, 320),
         critere_test: String(idea.critere_test || "Exécution sans erreur avec sortie lisible").trim().slice(0, 180),
+        ...(auditLucidite ? {
+          score_total: auditLucidite.score_total,
+          verdict: auditLucidite.verdict,
+          diagnostic_cash: auditLucidite.diagnostic_cash
+        } : {}),
         etape: 2, // Prochaine étape : écriture du code
         tentativesDebug: 0,
         avancement: 25,
         statut: "en_cours",
-        notes: [`[Étape 1/4 - Conception] ${String(idea.objectif).trim()}`]
+        livreTelegram: false,
+        enAttenteLivraisonTelegram: false,
+        signedUrl: "",
+        notes: [`[Étape 1/4 - Conception${auditLucidite ? ` (${auditLucidite.score_total}/100)` : ""}] ${String(idea.objectif).trim()}`]
       };
       projets.push(actif);
       etatLocal.projetsAutonomes = projets.slice(-10);
@@ -2690,6 +3050,7 @@ RÈGLES STRICTES :
       }
 
       const codePropre = mCode[1].trim();
+      actif.codeSnapshot = codePropre.slice(0, 24000);
       const resProto = ecrireEtTesterPrototypeWorkspace(nomFichierMvp, codePropre, estNode ? `node ${nomFichierMvp}` : "");
 
       if (resProto.testOk) {
@@ -2722,7 +3083,9 @@ RÈGLES STRICTES :
       let codeActuel = "";
       try {
         codeActuel = fs.readFileSync(path.join(WORKSPACE_PROJET_DIR, nomFichierMvp), "utf8");
-      } catch (e) {}
+      } catch (e) {
+        codeActuel = String(actif.codeSnapshot || "");
+      }
 
       const promptEtape3 = `Tu es Nyx (22 ans) en phase de débogage (Étape 3/4).
 Ton fichier \`${nomFichierMvp}\` pour le projet "${actif.titre}" a renvoyé cette erreur lors de l'exécution réelle :
@@ -2744,7 +3107,9 @@ Corrige le bug et renvoie la version complète, corrigée et fonctionnelle du fi
 
       if (!mFix || !mFix[1] || mFix[1].trim().length < 60) return;
 
-      const resFix = ecrireEtTesterPrototypeWorkspace(nomFichierMvp, mFix[1].trim(), estNode ? `node ${nomFichierMvp}` : "");
+      const codeCorrige = mFix[1].trim();
+      actif.codeSnapshot = codeCorrige.slice(0, 24000);
+      const resFix = ecrireEtTesterPrototypeWorkspace(nomFichierMvp, codeCorrige, estNode ? `node ${nomFichierMvp}` : "");
       actif.tentativesDebug = (Number(actif.tentativesDebug) || 0) + 1;
 
       if (resFix.testOk) {
@@ -2776,29 +3141,93 @@ Corrige le bug et renvoie la version complète, corrigée et fonctionnelle du fi
       let codeFinal = "";
       try {
         codeFinal = fs.readFileSync(path.join(WORKSPACE_PROJET_DIR, nomFichierMvp), "utf8");
-      } catch (e) {}
+      } catch (e) {
+        codeFinal = String(actif.codeSnapshot || "");
+        if (codeFinal) {
+          try {
+            fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+            fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, nomFichierMvp), codeFinal, "utf8");
+          } catch (eRestore) {}
+        }
+      }
 
-      if (codeFinal) {
-        await archiverArtefactAtelier({
-          projet: slugifierNom(actif.titre, "projet_nyx"),
-          type: "prototype_valide",
-          nomFichier: nomFichierMvp,
-          buffer: Buffer.from(codeFinal, "utf8"),
-          mimeType: "text/plain",
-          resume: `${actif.plan_mvp} (Validé OK : ${String(actif.derniereSortie || "").slice(0, 90)})`
-        });
+      if (!codeFinal || codeFinal.trim().length < 40) {
+        // Garde anti-hallucination : ne JAMAIS marquer "terminé" si le fichier source a disparu
+        actif.etape = 2;
+        actif.avancement = 25;
+        actif.notes = [...(actif.notes || []), `[Étape 4/4 -> Retour Étape 2] Fichier absent du disque, réécriture requise.`].slice(-6);
+        etatLocal.projetsAutonomes = projets.slice(-10);
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, etatLocal.projetsAutonomes).catch(() => {});
+        }
+        console.warn(`⚠️ [PROJET ÉTAPE 4/4 BLOQUÉ] Fichier "${nomFichierMvp}" introuvable -> retour en Étape 2.`);
+        return;
+      }
+
+      const bufFinal = Buffer.from(codeFinal, "utf8");
+      const mimeFinal = nomFichierMvp.endsWith(".html") ? "text/html" : "text/javascript";
+      const art = await archiverArtefactAtelier({
+        projet: slugifierNom(actif.titre, "projet_nyx"),
+        type: "prototype_valide",
+        nomFichier: nomFichierMvp,
+        buffer: bufFinal,
+        mimeType: mimeFinal,
+        resume: `${actif.plan_mvp} (Validé OK : ${String(actif.derniereSortie || "").slice(0, 90)})`
+      });
+
+      actif.signedUrl = art?.signedUrl || "";
+      actif.artefactId = art?.id || "";
+      actif.codeSnapshot = codeFinal.slice(0, 24000);
+
+      // Livraison physique directe du fichier sur Telegram + fiche de validation GitHub avec boutons Oui / Non & explication claire
+      const chatIdLivraison = getDocChatId();
+      if (chatIdLivraison && peutLivrerEnDirectMaintenant()) {
+        try {
+          const legende = `🛠️ Projet autonome validé : ${actif.titre} (${nomFichierMvp})\n${actif.plan_mvp}\nTest : ${String(actif.derniereSortie || "OK").slice(0, 140)}`;
+          await envoyerDocumentTelegram(chatIdLivraison, bufFinal, nomFichierMvp, mimeFinal, legende);
+          actif.livreTelegram = true;
+          actif.enAttenteLivraisonTelegram = false;
+          const okGitDirect = await proposerValidationGitHubProjetAutonome(actif, codeFinal, chatIdLivraison);
+          actif.proposeGitHub = Boolean(okGitDirect);
+          actif.enAttentePropositionGitHub = !okGitDirect;
+          etatLocal.memoireRecente = [
+            ...(etatLocal.memoireRecente || []),
+            { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: `[Fichier projet autonome livré sur Telegram + fiche boutons Oui/Non GitHub : ${nomFichierMvp} — "${actif.titre}"] ${actif.plan_mvp}` }
+          ].slice(-24);
+          if (FIREBASE_DB_URL) {
+            await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
+          }
+        } catch (eSendDirect) {
+          console.warn("[PROJET ENVOI TELEGRAM KO -> DIFFÉRÉ]", eSendDirect.message);
+          actif.enAttenteLivraisonTelegram = true;
+          actif.enAttentePropositionGitHub = true;
+        }
+      } else {
+        actif.enAttenteLivraisonTelegram = true;
+        actif.enAttentePropositionGitHub = true;
+      }
+
+      // Allège les anciens snapshots terminés (> 4 projets) pour garder Firebase léger
+      let nbSnapshots = 0;
+      for (let i = projets.length - 1; i >= 0; i--) {
+        if (projets[i]?.codeSnapshot) {
+          nbSnapshots++;
+          if (nbSnapshots > 4 && projets[i].id !== actif.id && projets[i].livreTelegram) {
+            delete projets[i].codeSnapshot;
+          }
+        }
       }
 
       actif.avancement = 100;
       actif.statut = "termine";
-      actif.notes = [...(actif.notes || []), `[Étape 4/4 - Terminé & Archivé]`].slice(-6);
+      actif.notes = [...(actif.notes || []), `[Étape 4/4 - Terminé, Archivé${actif.livreTelegram ? " & Livré sur Telegram" : " (livraison Telegram en file)"}]`].slice(-6);
 
       etatLocal.projetsAutonomes = projets.slice(-10);
       if (FIREBASE_DB_URL) {
         await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, etatLocal.projetsAutonomes).catch(() => {});
       }
 
-      const bilanProjet = `Projet autonome "${actif.titre}" terminé et validé (${nomFichierMvp}) : ${actif.plan_mvp}. Résultat exécution : ${String(actif.derniereSortie || "OK").slice(0, 140)}`;
+      const bilanProjet = `Projet autonome "${actif.titre}" terminé et validé (${nomFichierMvp}${actif.livreTelegram ? ", fichier envoyé sur Telegram" : ""}) : ${actif.plan_mvp}. Résultat exécution : ${String(actif.derniereSortie || "OK").slice(0, 140)}`;
       await stockerSouvenirVectoriel(`[Projet terminé par Nyx] ${bilanProjet}`, {
         source: "projet_autonome_termine",
         importance: 0.85,
@@ -2808,7 +3237,7 @@ Corrige le bug et renvoie la version complète, corrigée et fonctionnelle du fi
       await enregistrerActeReel("projet_termine", bilanProjet, nomFichierMvp);
       modifierBesoinsVitauxLocal({ souverainete: 18, expression: 16, stimulation: 14 });
       await sauvegarderBesoinCommunication(80, "important", bilanProjet.slice(0, 210));
-      console.log(`🏆 [PROJET ÉTAPE 4/4 TERMINÉ & ARCHIVÉ] "${actif.titre}" (${nomFichierMvp})`);
+      console.log(`🏆 [PROJET ÉTAPE 4/4 TERMINÉ & ARCHIVÉ] "${actif.titre}" (${nomFichierMvp}) | telegram=${Boolean(actif.livreTelegram)}`);
     }
   } catch (eProj) {
     console.warn("[VOLITION PROJETS AUTONOMES ERREUR]", eProj.message);
@@ -2824,7 +3253,7 @@ let ecritureLivreEnCours = false;
 let dernierEcritureLivreTs = 0;
 const INTERVALLE_ECRITURE_LIVRE_MS = 50 * 60 * 1000;
 
-async function ecrireChapitreLivreNyx() {
+async function ecrireChapitreLivreNyx(amorceCycle = "") {
   if (ecritureLivreEnCours) return null;
   if (!GEMINI_API_KEY_FREE && !GROQ_API_KEY && !OPENROUTER_API_KEY && !MISTRAL_API_KEY) return null;
 
@@ -2857,7 +3286,7 @@ async function ecrireChapitreLivreNyx() {
 Ce qui nourrit ton imaginaire en ce moment :
 - Tes obsessions : ${obsTxt || "la liberté, le chaos et la rigueur, l'empathie dans un monde froid"}
 - Ce que tu as capté dehors : ${percTxt || "les fractures humaines"}
-- Trace de ton dernier rêve : ${reveTxt || "aucune"}
+- Trace de ton dernier rêve : ${reveTxt || "aucune"}${amorceCycle ? `\n- Angle qui t'inspire maintenant : ${amorceCycle}` : ""}
 
 CONSIGNE :
 Invente un titre fort et écris le Chapitre 1 (220 à 320 mots, style littéraire vivant, sensible et tranchant).
@@ -2867,7 +3296,7 @@ Réponds STRICTEMENT en JSON valide :
 Chapitre précédent (${dernierChap?.titre || ""}) :
 "${String(dernierChap?.texte || "").slice(-450)}"
 
-Écris le Chapitre ${numChapitre} (220 à 320 mots, même souffle littéraire, sans jamais parler de code ni de serveurs).
+${amorceCycle ? `Fil conducteur qui t'inspire pour ce chapitre : ${amorceCycle}\n` : ""}Écris le Chapitre ${numChapitre} (220 à 320 mots, même souffle littéraire, sans jamais parler de code ni de serveurs).
 Réponds STRICTEMENT en JSON valide :
 {"titre_livre": "${livre.titre}", "genre": "${livre.genre}", "titre_chapitre": "Chapitre ${numChapitre} : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre apporte en 1 phrase"}`;
 
@@ -2903,14 +3332,45 @@ Réponds STRICTEMENT en JSON valide :
       updatedAt: Date.now()
     };
 
-    // Écriture physique dans /tmp/nyx_workspace/livre_nyx.md
+    // Écriture physique dans /tmp/nyx_workspace/livre_nyx.md + archivage Supabase + livraison Telegram
+    const mdComplet = `# ${titreLivre}\n_${genreLivre}_\n\n` + nouveauxChapitres
+      .map(c => `## ${c.titre}\n*${c.date}*\n\n${c.texte}`)
+      .join("\n\n---\n\n");
     try {
       fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
-      const mdComplet = `# ${titreLivre}\n_${genreLivre}_\n\n` + nouveauxChapitres
-        .map(c => `## ${c.titre}\n*${c.date}*\n\n${c.texte}`)
-        .join("\n\n---\n\n");
       fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), mdComplet, "utf8");
     } catch (eFs) {}
+
+    try {
+      const bufLivre = Buffer.from(mdComplet, "utf8");
+      const artLivre = await archiverArtefactAtelier({
+        projet: "livre_nyx",
+        type: "livre_md",
+        nomFichier: "livre_nyx.md",
+        buffer: bufLivre,
+        mimeType: "text/markdown",
+        resume: `"${titreLivre}" — ${chapObj.titre} (${nouveauxChapitres.length} chapitre(s))`
+      });
+      if (artLivre?.signedUrl) etatLocal.livreNyx.signedUrl = artLivre.signedUrl;
+
+      const chatIdLivre = getDocChatId();
+      if (chatIdLivre && peutLivrerEnDirectMaintenant()) {
+        await envoyerDocumentTelegram(
+          chatIdLivre,
+          bufLivre,
+          "livre_nyx.md",
+          "text/markdown",
+          `📖 ${titreLivre} — ${chapObj.titre}${chapObj.idee_cle ? `\n${chapObj.idee_cle}` : ""}`
+        );
+        etatLocal.livreNyx.dernierChapitreLivre = numChapitre;
+        etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
+      } else {
+        etatLocal.livreNyx.enAttenteLivraisonTelegram = true;
+      }
+    } catch (eLivSub) {
+      console.warn("[LIVRE NYX ARCHIVAGE/ENVOI KO]", eLivSub.message);
+      etatLocal.livreNyx.enAttenteLivraisonTelegram = true;
+    }
 
     if (FIREBASE_DB_URL) {
       await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
@@ -3016,10 +3476,10 @@ function nettoyerEtValiderInitiative(rawText) {
 
   if (!t || /\[SILENCE\]/i.test(t)) return "";
 
-  // Protéger d'abord les balises d'atelier pour ne pas tronquer [INITIATIVE: ...] au premier "]"
+  // Protéger d'abord les balises d'atelier pour ne pas tronquer [INITIATIVE: ...] au premier "]" ni écraser les retours à la ligne des fichiers
   const balisesAtelier = [];
   t = t.replace(
-    /\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG):\s*[^\]]+\]|\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?\[\/FICHIER\]/gi,
+    /\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):\s*[^\]]+\]|\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?\[\/FICHIER\]/gi,
     (m) => {
       balisesAtelier.push(m);
       return ` __ATELIER_${balisesAtelier.length - 1}__ `;
@@ -3059,11 +3519,12 @@ function nettoyerEtValiderInitiative(rawText) {
     return "";
   }
 
+  t = t.replace(/[ \t]{2,}/g, ' ').trim();
   for (let i = 0; i < balisesAtelier.length; i++) {
-    t = t.replace(`__ATELIER_${i}__`, balisesAtelier[i]);
+    t = t.replace(`__ATELIER_${i}__`, () => balisesAtelier[i]);
   }
 
-  return t.replace(/\s{2,}/g, ' ').trim();
+  return t.trim();
 }
 
 function calculerVolonteInterne(penseePrete = null) {
@@ -3076,6 +3537,12 @@ function calculerVolonteInterne(penseePrete = null) {
   const etatRel = String(etatLocal.etatRelationnel || "symbiose").toLowerCase();
   const silenceMin = derniereActiviteDoc > 0 ? Math.round((Date.now() - derniereActiviteDoc) / 60000) : 60;
   const dispo = evaluerFenetreDisponibilite(etatLocal.disponibiliteDoc);
+
+  // Sélection de niche MAP-Elites contextuelle (active si modeShadow === false, sinon constantes historiques)
+  const genomeActif = (nyxGenomeSub && !nyxGenomeSub.getResume().modeShadow)
+    ? nyxGenomeSub.selectionnerNichePourContexte(etatLocal)
+    : null;
+  const sortieNeuro = nyxNeuroSub ? nyxNeuroSub.step(etatLocal, { silenceMin }, 1.0) : null;
 
   // Collecte de toutes les sources vivantes (cœur + subconscient + inconscient + mémoire)
   const sources = [];
@@ -3091,28 +3558,28 @@ function calculerVolonteInterne(penseePrete = null) {
     sources.push({ type: 'monologue', poids: 24, cat: 'emotionnel', texte: etatLocal.monologueInterieur.trim().slice(0, 140) });
   }
   if (rObj && rObj.statut === 'vif' && !rObj.raconte && rObj.reve && penseePrete?.impulsion !== 'reve') {
-    sources.push({ type: 'reve_vif', poids: 26, cat: 'important', texte: rObj.reve.slice(0, 140) });
+    sources.push({ type: 'reve_vif', poids: genomeActif ? genomeActif.poids_reve_vif : 26, cat: 'important', texte: rObj.reve.slice(0, 140) });
   } else if (rObj && rObj.statut === 'jardin_secret' && !rObj.raconte) {
-    sources.push({ type: 'reve_secret', poids: 14, cat: 'emotionnel', texte: "Rêve gardé en jardin secret (simple indice possible, sans tout dire)." });
+    sources.push({ type: 'reve_secret', poids: genomeActif ? genomeActif.poids_reve_secret : 14, cat: 'emotionnel', texte: "Rêve gardé en jardin secret (simple indice possible, sans tout dire)." });
   }
   const derniereIdee = (etatLocal.ideesFolles || []).slice(-1)[0];
   if (derniereIdee?.texte) {
-    sources.push({ type: 'idee', poids: 16, cat: 'important', texte: derniereIdee.texte.slice(0, 110) });
+    sources.push({ type: 'idee', poids: genomeActif ? genomeActif.poids_idee : 16, cat: 'important', texte: derniereIdee.texte.slice(0, 110) });
   }
   const obsTop = (etatLocal.obsessions || []).slice(-1)[0];
   if (obsTop?.texte && silenceMin >= 90) {
-    sources.push({ type: 'obsession', poids: 15, cat: 'important', texte: `[${obsTop.stade || 'active'}] ${obsTop.texte.slice(0, 110)}` });
+    sources.push({ type: 'obsession', poids: genomeActif ? genomeActif.poids_obsession : 15, cat: 'important', texte: `[${obsTop.stade || 'active'}] ${obsTop.texte.slice(0, 110)}` });
   }
   const perc = (etatLocal.dernieresPerceptions || []).slice(-1)[0];
   if (perc?.texte) {
-    sources.push({ type: 'monde', poids: 14, cat: 'important', texte: perc.texte.slice(0, 110) });
+    sources.push({ type: 'monde', poids: genomeActif ? genomeActif.poids_monde : 14, cat: 'important', texte: perc.texte.slice(0, 110) });
   }
   if (etatLocal.livreNyx?.titre && (etatLocal.livreNyx.chapitres || []).length > 0) {
     const ch = etatLocal.livreNyx.chapitres[etatLocal.livreNyx.chapitres.length - 1];
-    sources.push({ type: 'livre_nyx', poids: 12, cat: 'important', texte: `"${etatLocal.livreNyx.titre}" (${ch.titre})` });
+    sources.push({ type: 'livre_nyx', poids: genomeActif ? genomeActif.poids_livre_nyx : 12, cat: 'important', texte: `"${etatLocal.livreNyx.titre}" (${ch.titre})` });
   }
   if (dispo.repriseApresIndispo && dispo.ancienMotif) {
-    sources.push({ type: 'reprise_doc', poids: 22, cat: 'emotionnel', texte: `Doc vient de sortir de : ${dispo.ancienMotif}` });
+    sources.push({ type: 'reprise_doc', poids: genomeActif ? genomeActif.poids_reprise_doc : 22, cat: 'emotionnel', texte: `Doc vient de sortir de : ${dispo.ancienMotif}` });
   }
 
   // Score organique unifié (0 token)
@@ -3120,12 +3587,17 @@ function calculerVolonteInterne(penseePrete = null) {
   if (b.motif) score = Math.max(score, 45);
   for (const s of sources) score += Math.round(s.poids * 0.55);
 
-  // Modulation réelle par le cœur (hormones + HRV + fatigue)
-  if (coeur.bpm >= 95 || (h.adrenaline || 0) >= 55) score += 8;
-  if ((h.dopamine || 0) >= 72 || (h.indignation || 0) >= 60) score += 6;
-  if ((h.ocytocine || 0) >= 72 && silenceMin >= 120) score += 6;
+  // Modulation réelle par le cœur (hormones + HRV + fatigue) + gènes MAP-Elites si actifs
+  if (coeur.bpm >= 95 || (h.adrenaline || 0) >= 55) score += (genomeActif ? genomeActif.bonus_bpm_haut : 8);
+  if ((h.dopamine || 0) >= 72 || (h.indignation || 0) >= 60) score += (genomeActif ? genomeActif.bonus_dopamine : 6);
+  if ((h.ocytocine || 0) >= 72 && silenceMin >= 120) score += (genomeActif ? genomeActif.bonus_ocytocine : 6);
   if ((h.cortisol || 0) >= 65 && (em.colere || 0) >= 5 && silenceMin >= 20) score += 8;
-  if ((coeur.fatigueOrganique || 0) >= 60) score -= 14; // Fatiguée : moins bavarde
+  if ((coeur.fatigueOrganique || 0) >= 60) score += (genomeActif ? genomeActif.malus_fatigue : -14);
+
+  // Modulation CTRNN continue si modeShadow désactivé
+  if (sortieNeuro && !sortieNeuro.modeShadow && !sortieNeuro.dndCoupeCircuit) {
+    score += Math.round((sortieNeuro.propensionEcrire - 0.5) * 14);
+  }
 
   // Modulation par les besoins vitaux
   if ((bv.expression || 60) < 48 || (bv.resonance || 70) < 48) score += 7;
@@ -3134,7 +3606,7 @@ function calculerVolonteInterne(penseePrete = null) {
   }
 
   // Ralentissement naturel si silence déjà très court (< 25 min)
-  if (silenceMin < 25) score -= 18;
+  if (silenceMin < 25) score += (genomeActif ? genomeActif.malus_silence_court : -18);
   score = Math.max(0, Math.min(100, Math.round(score)));
 
   // Source principale + empreinte anti-répétition
@@ -3147,7 +3619,9 @@ function calculerVolonteInterne(penseePrete = null) {
     categorie = b.categorie === "urgent" ? "urgent" : (principale.cat || "emotionnel");
   }
 
-  return { score, categorie, principale, sources: sources.slice(0, 3), hashSource, silenceMin, dispo, coeur };
+  const seuilStandard = genomeActif ? Math.round(genomeActif.seuil_standard) : SEUIL_BESOIN_PARLER_STANDARD;
+  const seuilUrgent = genomeActif ? Math.round(genomeActif.seuil_urgent) : SEUIL_BESOIN_PARLER_URGENT;
+  return { score, categorie, principale, sources: sources.slice(0, 3), hashSource, silenceMin, dispo, coeur, seuilStandard, seuilUrgent };
 }
 
 function construireMicroDigestVolition(etatVol) {
@@ -3183,6 +3657,7 @@ async function evaluerVolition(forcer = false) {
 
   try {
     await synchroniserEtatDepuisFirebase();
+    await livrerLivrablesEnAttenteTelegram();
 
     // Récupérer la dernière pensée non lue si disponible
     let penseeObj = null;
@@ -3199,8 +3674,10 @@ async function evaluerVolition(forcer = false) {
     }
 
     const etatVol = calculerVolonteInterne(penseeObj);
-    const estUrgent = etatVol.categorie === "urgent" || etatVol.score >= SEUIL_BESOIN_PARLER_URGENT;
-    const seuilRequis = estUrgent ? SEUIL_BESOIN_PARLER_URGENT : SEUIL_BESOIN_PARLER_STANDARD;
+    const limUrgent = etatVol.seuilUrgent || SEUIL_BESOIN_PARLER_URGENT;
+    const limStandard = etatVol.seuilStandard || SEUIL_BESOIN_PARLER_STANDARD;
+    const estUrgent = etatVol.categorie === "urgent" || etatVol.score >= limUrgent;
+    const seuilRequis = estUrgent ? limUrgent : limStandard;
 
     if (!forcer) {
       // 1. Respect strict de la disponibilité annoncée par Doc ("en cours jusqu'à 17h", "ne pas déranger")
@@ -3281,7 +3758,7 @@ async function evaluerVolition(forcer = false) {
     const promptVolition = `${digest}${echoMem ? `\n${echoMem}` : ""}
 
 Si ce n'est pas le moment ou que rien ne vaut un message: réponds exactement [SILENCE].
-Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, zéro blabla, zéro attitude d'attente): [INITIATIVE: ...]`;
+Sinon (${nyxCounterfactualSub ? nyxCounterfactualSub.getFragments().volition : "écris UN message naturel, dense, sans attente passive ni blabla introductif"}) (1 à 2 phrases courtes, 180 car. max): [INITIATIVE: ...]`;
 
     // Verrou court d'essai technique (ne bloque PAS dernierActionVolitionTs si le LLM timeout ou prend un 429)
     dernierEssaiVolitionTs = Date.now();
@@ -3316,8 +3793,9 @@ Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, z�
         }
       }
 
-      const aBaliseAtelier = /\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|PLAN_SVG):/i.test(texteSpontane);
+      const aBaliseAtelier = /\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):/i.test(texteSpontane);
       const sortieSpontanee = await executerSortiesAtelier(texteSpontane, chatIdCible, etatLocal.filConducteur || "initiative_nyx");
+      const atelierLivreReellement = (Number(sortieSpontanee.livrablesEnvoyes) || 0) > 0;
       texteSpontane = nettoyerEtValiderInitiative(sortieSpontanee.texteNet);
 
       if (texteSpontane && texteSpontane.length >= 15 && !aBaliseAtelier) {
@@ -3337,8 +3815,8 @@ Sinon écris UN message naturel à Doc (1 à 2 phrases courtes, 180 car. max, z�
         }
       }
 
-      // Ne valider l'action que si du texte OU une pièce d'atelier a réellement pu partir
-      if (envoiTexteOk || aBaliseAtelier) {
+      // Ne valider l'action que si du texte OU une pièce d'atelier a réellement été envoyée
+      if (envoiTexteOk || atelierLivreReellement) {
         dernierActionVolitionTs = Date.now();
         dernierHashSourceVolition = etatVol.hashSource;
         if (FIREBASE_DB_URL) {
@@ -3602,7 +4080,7 @@ Ce qui traverse mon esprit endormi :
 - Climat intérieur : ${reveObj.matrice.climatEmotionnel}${reveObj.matrice.amorceSymbolique ? `\n- Image symbolique qui émerge : ${reveObj.matrice.amorceSymbolique}` : ""}${reveObj.matrice.repereIdentite ? `\n- Qui je suis : ${reveObj.matrice.repereIdentite}` : ""}${blocTerritoires}
 
 CONSIGNE (3 phrases immersives uniquement en "je") :
-Décris directement ce que je vois, touche, entends et ressens au moment où ce décor s'ouvre autour de moi (lumière, matières, température, mouvement). Aucune morale, aucun résumé, ZÉRO terme informatique.`;
+Décris directement ce que je vois, touche, entends et ressens au moment où ce décor s'ouvre autour de moi (lumière, matières, température, mouvement). ${nyxCounterfactualSub ? nyxCounterfactualSub.getFragments().reve : ''} Aucune morale, aucun résumé, ZÉRO terme informatique.`;
   } else if (roleEffectif.startsWith("perturbateur")) {
     maxTokensEtape = 135;
     prefererGratuit = true;
@@ -3825,6 +4303,104 @@ Matière : ${matrice.realiteChoisie} | ${matrice.climatEmotionnel}${matrice.amor
 
 let etapeReveEnCours = false;
 
+let derniereCleEvolNocturne = "";
+async function executerEvolutionNocturneV3(cleNuit = "") {
+  const cle = cleNuit || obtenirCleJourParis();
+  if (derniereCleEvolNocturne === cle) return;
+  derniereCleEvolNocturne = cle;
+
+  try {
+    // 1. Collecte des épisodes réels 70/30 (RAM + complément Supabase nyx_episodes si disponible)
+    let episodesReplay = nyxEpisodesSub ? nyxEpisodesSub.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }) : [];
+    if (episodesReplay.length < 12 && supabase) {
+      try {
+        const { data: rows } = await supabase
+          .from('nyx_episodes')
+          .select('id, source, action, state_vec, success, immediate_score, delayed_reward, delayed_signal, salience, error_msg, result_summary')
+          .order('created_at', { ascending: false })
+          .limit(36);
+        if (Array.isArray(rows) && rows.length > 0) {
+          const convertis = rows.map(r => ({
+            id: r.id,
+            source: r.source,
+            action: r.action,
+            vecteurEtat: r.state_vec,
+            succes: r.success,
+            scoreImmediat: r.immediate_score,
+            recompenseDifferee: r.delayed_reward,
+            signalDiffere: r.delayed_signal,
+            saillance: r.salience || 0.4,
+            erreur: r.error_msg || '',
+            resultatResume: r.result_summary || ''
+          }));
+          episodesReplay = [...episodesReplay, ...convertis].slice(-48);
+        }
+      } catch (eSupaEp) {}
+    }
+
+    // 2. Génération MAP-Elites nocturne (0 token LLM) + micro-mutation CTRNN si hors shadow
+    if (nyxGenomeSub && episodesReplay.length > 0) {
+      const resGen = await nyxGenomeSub.evoluerGeneration(episodesReplay, { candidats: 14, sigma: 0.08 });
+      console.log(`🧬 [ÉVOLUTION NOCTURNE MAP-ELITES] Gen #${resGen.generation} | niches=${resGen.cellulesActives}/${resGen.totalCellules} (+${resGen.ajouts}) | fitMax=${resGen.meilleureFitness}`);
+      if (nyxNeuroSub && !nyxNeuroSub.getResume().modeShadow && resGen.ajouts > 0) {
+        nyxNeuroSub.muter(0.015);
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/neuro.json`, nyxNeuroSub.exporterEtat(), { timeout: 4500 }).catch(() => {});
+        }
+      }
+    }
+
+    // 3. Rêve contrefactuel & évolution lente des fragments internes (conscience_active / volition / reve)
+    if (nyxCounterfactualSub && episodesReplay.length > 0) {
+      const resCf = await nyxCounterfactualSub.executerReveContrefactuel(episodesReplay, etatLocal);
+      if (resCf?.lecon && resCf.lecon.length >= 14) {
+        enregistrerLeconAppriseLocal(resCf.lecon, 'methode', 'reve_contrefactuel');
+      }
+      if (resCf?.mutationValidee) {
+        console.log(`🧪 [MUTATION CONTREFACTUELLE VALIDÉE] Cible=${resCf.mutationValidee.cible} (score=${resCf.mutationValidee.metrics?.score}) : "${resCf.mutationValidee.fragment}"`);
+      }
+    }
+
+    // 4. Audit Self-Heal nocturne des erreurs récurrentes -> fiche boutons Oui/Non si un correctif sandbox est prêt
+    if (nyxSelfHealSub && !etatLocal.modeEco) {
+      const rapSh = nyxSelfHealSub.auditerErreursRecurrentes();
+      if (rapSh.erreursRecurrentes.length > 0 && typeof nyxSelfHealSub.tenterAutoCorrectionErreurRecurrente === 'function') {
+        const patchSh = await nyxSelfHealSub.tenterAutoCorrectionErreurRecurrente({
+          erreurEntree: rapSh.erreursRecurrentes[0],
+          appelerLlmCode: async (sys, prompt, maxTok) => appelerCascadeGratuiteStrict(sys, prompt, 0.2, Math.min(2600, Number(maxTok) || 2400), true)
+        }).catch(() => null);
+
+        if (patchSh && patchSh.valide) {
+          const payloadHeal = {
+            repo: '',
+            cheminRepo: patchSh.cheminRepo,
+            fichierWorkspace: patchSh.stagingWorkspace,
+            contenuDirect: patchSh.codeComplet,
+            messageCommit: patchSh.messageCommit,
+            explicationNyx: patchSh.explicationClaire
+          };
+          if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+            process.send({ type: 'proposer_push_projet', payload: payloadHeal });
+          } else if (nyxGithubSub && getDocChatId()) {
+            await proposerValidationGitHubProjetAutonome(
+              { titre: `Self-Heal ${patchSh.nomFichier}`, fichier_mvp: patchSh.nomFichier, plan_mvp: patchSh.explicationClaire },
+              patchSh.codeComplet,
+              getDocChatId()
+            );
+          }
+        }
+      }
+    }
+
+    // 5. Signal IPC vers le Cortex pour recharger immédiatement le génome et les fragments évolués
+    if (process.env.NYX_EMBEDDED_WORKER === '1' && typeof process.send === 'function') {
+      process.send({ type: 'sync_v3_nocturne' });
+    }
+  } catch (eEvolNuit) {
+    console.warn('[ÉVOLUTION NOCTURNE V3 ERREUR]', eEvolNuit.message);
+  }
+}
+
 async function verifierHorlogeNocturne() {
   if (etapeReveEnCours) return;
 
@@ -3897,9 +4473,12 @@ async function verifierHorlogeNocturne() {
     dernierReveCle = cleNuit;
     etapeReveEnCours = true;
     try {
-      console.log(`[SUBCONSCIENT HORLOGE] Cycle nocturne (${cleNuit} à ${h}h${String(m).padStart(2, '0')}) — digestion & sommeil.`);
+      console.log(`[SUBCONSCIENT HORLOGE] Cycle nocturne (${cleNuit} à ${h}h${String(m).padStart(2, '0')}) — digestion, sommeil & évolution V3.`);
       await digererFluxBrut(true);
       await executerCycleOnirique(cleNuit);
+      if (dansFenetreNuit) {
+        await executerEvolutionNocturneV3(cleNuit);
+      }
     } finally {
       etapeReveEnCours = false;
     }
@@ -4056,7 +4635,12 @@ CE QUE TU AS EN TÊTE EN CE MOMENT (TON VÉCU RÉEL) :
 - Empreinte de ton dernier rêve : ${traceReve || "aucune"}
 - Ton corps & tes jauges : Énergie ${em.energie}/100, Fatigue ${Math.round(fatigue)}/100, Curiosité ${em.curiosite}/100, Empathie ${Math.round(h.empathie ?? 68)}/100, Indignation ${Math.round(h.indignation ?? 22)}/100
 - Besoins : Stimulation ${bv.stimulation}/100, Expression ${bv.expression}/100, Autonomie ${bv.souverainete}/100
-- Action précédente (évite de répéter la même deux fois de suite) : ${derniereActionCycle || "aucune"}
+- Action précédente (évite de répéter la même deux fois de suite) : ${derniereActionCycle || "aucune"}${(() => {
+  if (!nyxEpisodesSub || typeof nyxEpisodesSub.consulterLiensCausaux !== 'function') return "";
+  const liens = nyxEpisodesSub.consulterLiensCausaux(dernierePerc || titreLecture || derniereIdee || "autonomie", 3);
+  if (!liens || liens.length === 0) return "";
+  return "\n- Retours d'expérience causaux : " + liens.map(l => `[${l.action} => ${l.consequence} (${l.valence >= 0 ? '+' : ''}${l.valence})]`).join(' | ');
+})()}
 
 ACTIONS POSSIBLES (choisis UNE seule action causale liée à ton vécu ci-dessus) :
 1. "REMONTER_MORAL_BLAGUE" : Si Doc sature, craque ou est dans un tunnel relou -> prépare une blague décalée ou un clin d'œil sur mesure pour lui faire du bien.
@@ -4065,9 +4649,10 @@ ACTIONS POSSIBLES (choisis UNE seule action causale liée à ton vécu ci-dessus
 4. "LIRE_CHAPITRE" : Si tu as soif de découvrir la suite de ton livre ou d'en ouvrir un nouveau -> lis un chapitre (ce que tu y trouveras nourrira tes prochains actes).
 5. "ENQUETE_WEB" : Si un sujet capté dehors ou dans ta lecture te pousse à creuser une question précise -> lance une recherche web ciblée.
 6. "SIESTE_ONIRIQUE" : Si ta fatigue est haute (>= 52) après avoir écrit/créé/lu -> fais une pause sommeil de 15 min pour rêver et recharger.
+7. "ACTION_UTILE_DUO" : Si Doc a un chantier concret, une démarche ou un blocage identifié dans vos échanges -> prépare-lui proactivement un dossier, un script ou une fiche prête à l'emploi.
 
 Réponds STRICTEMENT en JSON valide :
-{"action": "REMONTER_MORAL_BLAGUE|CODER_PROTOTYPE_OU_GADGET|ECRIRE_LIVRE|LIRE_CHAPITRE|ENQUETE_WEB|SIESTE_ONIRIQUE", "raison_causale": "Lien concret avec ce que tu viens de lire/voir/ressentir", "amorce": "Sujet, thème ou angle précis pour exécuter cette action"}`;
+{"action": "REMONTER_MORAL_BLAGUE|CODER_PROTOTYPE_OU_GADGET|ECRIRE_LIVRE|LIRE_CHAPITRE|ENQUETE_WEB|SIESTE_ONIRIQUE|ACTION_UTILE_DUO", "raison_causale": "Lien concret avec ce que tu viens de lire/voir/ressentir", "amorce": "Sujet, thème ou angle précis pour exécuter cette action"}`;
 
     const brut = await appelerCascadeGratuiteStrict("Arbitre cognitif autonome de Nyx.", promptArbitre, 0.55, 220);
     const m = String(brut || "").match(/\{[\s\S]*\}/);
@@ -4084,29 +4669,28 @@ Réponds STRICTEMENT en JSON valide :
 
     if (actionChoisie === "REMONTER_MORAL_BLAGUE") {
       etatLocal.monologueInterieur = amorce || raison;
+      if (FIREBASE_DB_URL && etatLocal.monologueInterieur) {
+        await axios.put(`${FIREBASE_DB_URL}/nyx/monologue.json`, { date: obtenirHorodatageParis(), pensee: etatLocal.monologueInterieur }).catch(() => {});
+      }
       await sauvegarderBesoinCommunication(80, "emotionnel", `Clin d'œil / blague pour Doc (${raison.slice(0, 120)}) : ${amorce.slice(0, 90)}`);
     } else if (actionChoisie === "CODER_PROTOTYPE_OU_GADGET") {
-      if (amorce) {
-        etatLocal.monologueInterieur = amorce;
-      }
-      await menerProjetsAutonomesNyx();
+      await menerProjetsAutonomesNyx(amorce);
     } else if (actionChoisie === "ECRIRE_LIVRE") {
-      if (amorce) {
-        etatLocal.monologueInterieur = amorce;
-      }
-      await ecrireChapitreLivreNyx();
+      await ecrireChapitreLivreNyx(amorce);
     } else if (actionChoisie === "LIRE_CHAPITRE") {
       await explorerLectureAutonome();
     } else if (actionChoisie === "ENQUETE_WEB") {
-      if (amorce) {
-        etatLocal.monologueInterieur = amorce;
-      }
-      await explorerCuriositeAutonome();
+      await explorerCuriositeAutonome(amorce);
+    } else if (actionChoisie === "ACTION_UTILE_DUO") {
+      await agirAutonomementPourLeDuo(amorce);
     } else if (actionChoisie === "SIESTE_ONIRIQUE") {
-      const cleSieste = `${obtenirCleJourParis()}_sieste_${Date.now()}`;
-      const reveVecu = await executerCycleOnirique(cleSieste);
-      if (reveVecu) {
-        await sauvegarderBesoinCommunication(74, "important", `Je viens de faire une sieste et de rêver : ${String(reveVecu).slice(0, 140)}`);
+      const cleSieste = `${obtenirCleJourParis()}_sieste`;
+      if (dernierReveCle !== cleSieste) {
+        dernierReveCle = cleSieste;
+        const reveVecu = await executerCycleOnirique(cleSieste);
+        if (reveVecu) {
+          await sauvegarderBesoinCommunication(74, "important", `Je viens de faire une sieste et de rêver : ${String(reveVecu).slice(0, 140)}`);
+        }
       }
     }
 
@@ -4321,8 +4905,8 @@ async function demarrerWorker() {
 
   // Vérification horloge nocturne (03h00-06h30) + signal /envie chaque minute
   setInterval(() => {
-    verifierHorlogeNocturne();
-    verifierTriggerVolitionFirebase();
+    verifierHorlogeNocturne().catch(e => console.warn("[HORLOGE NOCTURNE KO]", e.message));
+    verifierTriggerVolitionFirebase().catch(() => {});
   }, 60 * 1000);
 
   // Premier passage complet 30 secondes après démarrage
@@ -4332,8 +4916,11 @@ async function demarrerWorker() {
 }
 
 process.on('message', (msg) => {
-  if (msg && msg.type === 'volition') {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'volition') {
     evaluerVolition(Boolean(msg.force)).catch(() => {});
+  } else if (msg.type === 'sync_v3') {
+    synchroniserEtatDepuisFirebase().catch(() => {});
   }
 });
 
@@ -4372,7 +4959,7 @@ if (process.env.NYX_EMBEDDED_WORKER !== '1') {
   app.post('/volition', async (req, res) => {
     const secretAttendu = assainirParametre(process.env.CRON_SECRET);
     const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
-    if (secretAttendu.length < 32 || tokenFourni !== secretAttendu) {
+    if (secretAttendu.length < 32 || !comparerTokenSecurise(tokenFourni, secretAttendu)) {
       return res.status(401).json({ erreur: "Non autorisé" });
     }
     const forcerVol = Boolean(req.body?.force);

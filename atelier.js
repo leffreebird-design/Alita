@@ -22,6 +22,7 @@ const {
 const {
   appelerCascadeCode,
   appelerCascadeDiscussion,
+  appelerGoogleGeminiVision,
   genererImageVenice
 } = require('./nyx_llm');
 
@@ -921,7 +922,7 @@ async function extraireTextePdfBuffer(buffer) {
       return data.text.trim();
     }
   } catch (err) {
-    console.warn("Échec pdfParse, passage au secours visuel...", err.message);
+    console.warn("Échec pdfParse, passage au secours visuel Gemini...", err.message);
   }
 
   if (buffer.length > 18 * 1024 * 1024) {
@@ -929,89 +930,18 @@ async function extraireTextePdfBuffer(buffer) {
     throw new Error(`PDF scanné sans couche texte de ${tailleMo} Mo (secours OCR Gemini limité à 18 Mo).`);
   }
 
-  const modeEco = Boolean(getEtatProfond().modeEco);
-  const geminiKey = process.env.GEMINI_API_KEY_FREE
-                 || (!modeEco ? (process.env.GEMINI_API_KEY_PAID || process.env.GEMINI_API_KEY) : "");
-
-  if (!geminiKey) {
-    throw new Error(modeEco
-      ? "Clé GEMINI_API_KEY_FREE absente (mode /eco actif : clé payante bloquée)."
-      : "Clé GEMINI_API_KEY_FREE ou GEMINI_API_KEY_PAID absente sur Render.");
-  }
-
-  // Auto-découverte légère des modèles vision actifs + garde-fou quota si disponible dans nyx_etat
-  let quotaApi = {};
-  try { quotaApi = require('./nyx_etat'); } catch (e) {}
-  let modelesCandidats = [];
-  try {
-    const resList = await axios.get("https://generativelanguage.googleapis.com/v1beta/models", {
-      headers: { 'x-goog-api-key': geminiKey },
-      timeout: 8000
-    });
-    modelesCandidats = (resList.data?.models || [])
-      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-      .map(m => String(m.name || '').replace(/^models\//, ''))
-      .filter(n => /^gemini-.*flash/i.test(n) && !/embedding|tts|image|audio/i.test(n))
-      .slice(0, 5);
-  } catch (eList) {}
-
-  if (modelesCandidats.length === 0) {
-    modelesCandidats = [
-      process.env.GEMINI_MODEL,
-      "gemini-3.5-flash",
-      "gemini-3-flash",
-      "gemini-3.6-flash"
-    ].filter(Boolean);
-  } else if (process.env.GEMINI_MODEL && !modelesCandidats.includes(process.env.GEMINI_MODEL)) {
-    modelesCandidats.unshift(process.env.GEMINI_MODEL);
-  }
-
   const base64Data = buffer.toString('base64');
-  const payload = {
-    contents: [{
-      parts: [
-        { text: "Tu es Nyx. Lis et retranscris fidèlement l'intégralité du texte, des idées, des schémas et de la structure de cette présentation ou document PDF." },
-        {
-          inline_data: {
-            mime_type: "application/pdf",
-            data: base64Data
-          }
-        }
-      ]
-    }]
-  };
-
-  let erreurRetour = null;
-
-  for (const model of modelesCandidats) {
-    if (typeof quotaApi.peutAppelerModeleGemini === 'function' && !quotaApi.peutAppelerModeleGemini(model)) {
-      continue;
-    }
-    try {
-      const urlGemini = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      const resGemini = await axios.post(urlGemini, payload, {
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-        timeout: 120000
-      });
-
-      const texteExtrait = resGemini.data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (texteExtrait && texteExtrait.trim().length > 0) {
-        if (typeof quotaApi.enregistrerConsommationGemini === 'function') {
-          try { quotaApi.enregistrerConsommationGemini(model); } catch (eQ) {}
-        }
-        console.log(`[PDF LECTURE] Succès avec : ${model}`);
-        return texteExtrait.trim();
-      }
-    } catch (err) {
-      erreurRetour = err;
-      if (err.response?.status === 429 && typeof quotaApi.signalerErreurQuotaGemini === 'function') {
-        try { quotaApi.signalerErreurQuotaGemini(model); } catch (eQ) {}
-      }
-      console.warn(`[PDF LECTURE] Modèle ${model} non joignable (HTTP ${err.response?.status || 'ERR'})`);
-    }
+  const texteExtrait = await appelerGoogleGeminiVision(
+    "Tu es le lecteur OCR haute fidélité de Nyx.",
+    [],
+    "Lis et retranscris fidèlement l'intégralité du texte, des idées, des schémas et de la structure de ce document PDF.",
+    { mime_type: "application/pdf", data: base64Data },
+    { maxTokens: 4000, timeoutMs: 120000, inclurePosture: false }
+  );
+  if (texteExtrait && texteExtrait.trim().length > 0) {
+    return texteExtrait.trim();
   }
-
-  throw new Error(`Échec de lecture visuelle : ${erreurRetour?.response?.data?.error?.message || erreurRetour?.message || "Aucun modèle vision Gemini joignable"}`);
+  throw new Error("Échec de lecture visuelle : aucune transcription PDF renvoyée.");
 }
 
 async function lirePdfSecurise(fileId, fileSize = 0) {

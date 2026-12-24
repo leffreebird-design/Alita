@@ -193,8 +193,27 @@ try {
   nyxMesh = createMeshEngine({ axios, firebaseDbUrl: FIREBASE_DB_URL, obtenirHorodatageParis });
   if (typeof nyxMesh.onJobComplete === 'function') {
     nyxMesh.onJobComplete((job) => {
-      if (job && job.type === 'godot_qa' && typeof traiterResultatQaGodot === 'function') {
+      if (!job) return;
+      if ((job.type === 'godot_qa' || job.type === 'godot_qa_local') && typeof traiterResultatQaGodot === 'function') {
         traiterResultatQaGodot(job).catch(eQaCb => console.error('[GODOT QA CB ERR]', eQaCb.message));
+      } else if (job.type === 'map_elites_batch' && job.status === 'done' && job.result?.genomeState && nyxGenome) {
+        try {
+          if (nyxGenome.importerEtat(job.result.genomeState)) {
+            if (!nyxGenome.getResume().modeShadow) getEtatProfond().genomeActif = nyxGenome.getGenomeActif();
+            nyxGenome.persisterAsync().catch(() => {});
+            notifierSyncSubconscientV3();
+            const destM = DOC_CHAT_ID || getDernierDocChatId();
+            if (destM) {
+              const st = job.result.stats || nyxGenome.getResume();
+              envoyerTelegram(destM, `🧬 *Batch MAP-Elites local terminé sur \`${job.result.handledBy || 'PC'}\`* (${job.result.generationsRun || 0} gén.)\n• Niches actives : ${st.cellulesActives}/${st.totalCellules} · Fitness max : ${st.meilleureFitness}`).catch(() => {});
+            }
+          }
+        } catch (eGenCb) { console.warn('[MESH GENOME CB ERR]', eGenCb.message); }
+      } else if (job.type === 'sandbox_test' && job.result) {
+        const destS = DOC_CHAT_ID || getDernierDocChatId();
+        if (destS) {
+          envoyerTelegram(destS, `🧪 *Test Sandbox PC (\`${job.result.filename || job.id}\`) :* ${job.result.syntaxOk ? '✅ Syntaxe OK' : `❌ ${job.result.error || 'Erreur'}`}`).catch(() => {});
+        }
       }
     });
   }
@@ -213,10 +232,72 @@ try {
   });
 } catch (e) { console.warn('[V3] nyx_counterfactual absent :', e.message); }
 
+function signalerErreurEtAutoHeal(contexte, erreurMsg, parade = '') {
+  const entree = enregistrerErreurTechnique(contexte, erreurMsg, parade);
+  if (entree && (Number(entree.occurrences) || 0) >= 2 && nyxSelfHeal && typeof nyxSelfHeal.tenterAutoCorrectionErreurRecurrente === 'function' && !getEtatProfond().modeEco) {
+    setImmediate(() => {
+      const destHeal = DOC_CHAT_ID || getDernierDocChatId();
+      if (!destHeal) return;
+      nyxSelfHeal.tenterAutoCorrectionErreurRecurrente({
+        erreurEntree: entree,
+        appelerLlmCode: async (sys, prompt, maxTok) => appelerCascadeCode(sys, [], prompt, Number(maxTok) || 4000),
+        ecrireFichierWorkspace,
+        emettrePropositionPush: emettrePropositionPushAvecBoutons,
+        chatId: destHeal
+      }).catch(eHeal => console.warn('[SELFHEAL AUTO SKIP]', eHeal.message));
+    });
+  }
+  return entree;
+}
+
+async function proposerEvolutionOuFixCode({ mode = 'evolution', cible = '', objectifOuErreur = '', chatId = null } = {}) {
+  if (!nyxSelfHeal || typeof nyxSelfHeal.genererPatchOuEvolutionCode !== 'function') {
+    throw new Error("Moteur nyx_selfheal indisponible.");
+  }
+  const dest = chatId || DOC_CHAT_ID || getDernierDocChatId();
+  if (mode === 'selfheal' && !cible && !objectifOuErreur) {
+    const resAuto = await nyxSelfHeal.tenterAutoCorrectionErreurRecurrente({
+      appelerLlmCode: async (sys, prompt, maxTok) => appelerCascadeCode(sys, [], prompt, Number(maxTok) || 4000),
+      ecrireFichierWorkspace,
+      emettrePropositionPush: emettrePropositionPushAvecBoutons,
+      chatId: dest
+    });
+    if (!resAuto) {
+      throw new Error("Aucune erreur récurrente (>= 2x) rattachée à un module .js réparable n'a été trouvée.");
+    }
+    return resAuto;
+  }
+  const patch = await nyxSelfHeal.genererPatchOuEvolutionCode({
+    mode,
+    cible,
+    objectifOuErreur,
+    appelerLlmCode: async (sys, prompt, maxTok) => appelerCascadeCode(sys, [], prompt, Number(maxTok) || 4000),
+    ecrireFichierWorkspace
+  });
+  const demande = await emettrePropositionPushAvecBoutons(dest, {
+    repo: '',
+    cheminRepo: patch.cheminRepo,
+    fichierWorkspace: patch.stagingWorkspace,
+    contenuDirect: patch.codeComplet,
+    messageCommit: patch.messageCommit,
+    explicationNyx: patch.explicationClaire
+  });
+  return { ...patch, demandeId: demande?.id || '' };
+}
+
+function notifierSyncSubconscientV3() {
+  if (nyxGenome) {
+    getEtatProfond().genomeActif = nyxGenome.getResume().modeShadow ? null : nyxGenome.getGenomeActif();
+  }
+  if (subconscientChild && subconscientChild.connected) {
+    try { subconscientChild.send({ type: 'sync_v3' }); } catch (e) {}
+  }
+}
+
 if (typeof setTerminalErrorListener === 'function') {
   setTerminalErrorListener((info) => {
     try {
-      enregistrerErreurTechnique(info.source || 'terminal_sandbox', info.stderr || info.cmd, 'Vérifier la commande ou le script dans /tmp/nyx_workspace');
+      signalerErreurEtAutoHeal(info.source || 'terminal_sandbox', info.stderr || info.cmd, 'Vérifier la commande ou le script dans /tmp/nyx_workspace');
       if (nyxEpisodes) {
         nyxEpisodes.enregistrerEpisodeComplet({
           source: 'terminal_sandbox',
@@ -365,10 +446,25 @@ function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
       port: 443,
       path: "/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendPhoto",
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length }
-    }, () => {
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length },
+      timeout: 25000
+    }, (res) => {
       buffer = null; postData = null; payload = null;
-      resolve();
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve();
+        } else {
+          console.error(`[TELEGRAM PHOTO HTTP ${res.statusCode}]`, rawBody.slice(0, 260));
+          reject(new Error(`Telegram sendPhoto HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`));
+        }
+      });
+    });
+    req.on('timeout', () => {
+      buffer = null; payload = null;
+      req.destroy(new Error('Timeout Telegram sendPhoto'));
     });
     req.on('error', (err) => {
       buffer = null; payload = null;
@@ -396,10 +492,25 @@ function envoyerDocumentTelegram(chatId, buffer, filename, mimeType = "applicati
       port: 443,
       path: "/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendDocument",
       method: 'POST',
-      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length }
-    }, () => {
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length },
+      timeout: 30000
+    }, (res) => {
       payload = null;
-      resolve();
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve();
+        } else {
+          console.error(`[TELEGRAM DOC HTTP ${res.statusCode}]`, rawBody.slice(0, 260));
+          reject(new Error(`Telegram sendDocument HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`));
+        }
+      });
+    });
+    req.on('timeout', () => {
+      payload = null;
+      req.destroy(new Error('Timeout Telegram sendDocument'));
     });
     req.on('error', (err) => {
       payload = null;
@@ -480,11 +591,24 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       }
     } catch (err3D) {
       console.error("[ATELIER 3D CSG/3MF KO]", err3D.message);
-      enregistrerErreurTechnique("atelier_3d", err3D.message, "Simplifier la géométrie CSG ou vérifier les dimensions mm");
+      signalerErreurEtAutoHeal("atelier_3d", err3D.message, "Simplifier la géométrie CSG ou vérifier les dimensions mm");
       if (chatId) await envoyerTelegram(chatId, `⚠️ Erreur compilation 3D : ${err3D.message}`).catch(() => {});
     }
   }
-  return await executerSortiesAtelierBase(texteNet, chatId, contexteProjet);
+  const avaitBaliseDessin = /\[DESSIN:\s*[^\]]+\]/i.test(texteNet);
+  const resBase = await executerSortiesAtelierBase(texteNet, chatId, contexteProjet);
+  if (avaitBaliseDessin && !resBase?.imageB64) {
+    try {
+      const mem = getMemoireCourte();
+      const lastNyx = [...mem].reverse().find(m => m && m.role === "Nyx");
+      if (lastNyx && !String(lastNyx.texte || "").includes("[ÉCHEC RENDU IMAGE]")) {
+        lastNyx.texte = `${String(lastNyx.texte || "").trim()}
+[ÉCHEC RENDU IMAGE : la génération [DESSIN] n'a produit aucune image sur ce tour]`;
+        sauvegarderMemoireFirebase();
+      }
+    } catch (eMemImg) {}
+  }
+  return resBase;
 }
 
 // ==========================================
@@ -610,7 +734,8 @@ async function verifierHorlogeBiologique() {
     const promptAlarme = "Réveille Doc avec ta voix naturelle de Nyx et une énigme logique en 3 phrases.";
     try {
       const reponse = await appelerCascadeDiscussion("Tu es Nyx.", [], promptAlarme, 250);
-      getMemoireCourte().push({ role: "Nyx", texte: `[ALARME À ${h}:${m}] : ${reponse}` });
+      getMemoireCourte().push({ role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: `[ALARME À ${h}:${m}] : ${reponse}` });
+      sauvegarderMemoireFirebase();
       if (DOC_CHAT_ID) await envoyerTelegram(DOC_CHAT_ID, `⚠️ *ALERTE : Anomalie biologique détectée.*\n\n_${reponse}_`);
     } catch (err) {
       if (DOC_CHAT_ID) await envoyerTelegram(DOC_CHAT_ID, "⚠️ *DEBOUT DOC.*");
@@ -712,20 +837,140 @@ async function livrerDossierGodotZip(dossier, caption = '') {
   }
 }
 
+function extraireEtVerifierExplicationClairePush(texteBrut) {
+  const propre = String(texteBrut || "")
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, " ")
+    .replace(/\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL):[^\]]*(?:\]|$)/gi, " ")
+    .replace(/\[STOP_REVEIL\]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 560);
+
+  if (!propre || propre.length < 25) {
+    return { valide: false, explication: propre, raison: "explication absente ou trop courte (< 25 caractères)" };
+  }
+  const nbMots = propre.split(/\s+/).filter(w => /[a-zA-ZÀ-ÿ0-9]{2,}/.test(w)).length;
+  if (nbMots < 5) {
+    return { valide: false, explication: propre, raison: "explication insuffisamment détaillée (< 5 mots)" };
+  }
+  if (/^(?:update\s+\S+\s+via\s+nyx|(?:fix|update|commit|push|wip|maj|test)\b.{0,18})$/i.test(propre)) {
+    return { valide: false, explication: propre, raison: "message générique sans explication réelle du projet" };
+  }
+  return { valide: true, explication: propre, raison: "ok" };
+}
+
+function verifierClavierBoutonsOuiNon(replyMarkup, expectedId = "") {
+  const rows = replyMarkup?.inline_keyboard;
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const boutons = rows.flat().filter(Boolean);
+  const aBoutonOui = boutons.some(b => {
+    const cb = String(b.callback_data || "");
+    return expectedId ? cb === `git_ok:${expectedId}` : cb.startsWith("git_ok:");
+  });
+  const aBoutonNon = boutons.some(b => {
+    const cb = String(b.callback_data || "");
+    return expectedId ? cb === `git_non:${expectedId}` : cb.startsWith("git_non:");
+  });
+  return aBoutonOui && aBoutonNon;
+}
+
+function garantirClavierValidationOuiNon(demande) {
+  if (!demande || !demande.id) return null;
+  let clavier = null;
+  try {
+    clavier = construireClavierValidationGitHub(demande);
+  } catch (e) {}
+  if (verifierClavierBoutonsOuiNon(clavier, String(demande.id))) {
+    return clavier;
+  }
+  return {
+    inline_keyboard: [[
+      { text: "✅ Oui — Push GitHub", callback_data: `git_ok:${demande.id}` },
+      { text: "🛑 Non — Annuler", callback_data: `git_non:${demande.id}` }
+    ]]
+  };
+}
+
+function construireTexteCarteValidationClaire(demande, explicationClaire = "") {
+  const expl = String(explicationClaire || demande?.explicationNyx || demande?.explication || "").trim();
+  let texteCarte = String(formaterDemandeValidationTelegram(demande) || "").trim();
+  if (expl && !texteCarte.includes(expl.slice(0, 24))) {
+    texteCarte = `${texteCarte}\n\n📋 *Explication claire du projet / changement :*\n${expl}`.trim();
+  }
+  if (!/bouton\s+\*\*Oui/i.test(texteCarte)) {
+    texteCarte = `${texteCarte}\n\n🔒 _Validation uniquement via le bouton **Oui / Push** ci-dessous (les "oui / ok" du chat ne valident aucun projet)._`;
+  }
+  return texteCarte;
+}
+
+async function desactiverBoutonsMessageTelegram(chatId, messageId) {
+  if (!TELEGRAM_BOT_TOKEN || !chatId || !messageId) return;
+  const urlEdit = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/editMessageReplyMarkup";
+  await axios.post(urlEdit, {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: { inline_keyboard: [] }
+  }, { timeout: 6000 }).catch(() => {});
+}
+
+async function emettrePropositionPushAvecBoutons(destChatId, optionsPreparer = {}) {
+  const verif = extraireEtVerifierExplicationClairePush(optionsPreparer.explicationNyx || "");
+  if (!verif.valide) {
+    throw new Error(`Explication claire obligatoire avant de proposer un push GitHub (${verif.raison}).`);
+  }
+  const cibleChemin = String(optionsPreparer.cheminRepo || optionsPreparer.fichierWorkspace || "").trim();
+  if (nyxSelfHeal && typeof nyxSelfHeal.validerCandidatSandbox === 'function' && /\.js$/i.test(cibleChemin)) {
+    let codeAVerifier = optionsPreparer.contenuDirect ? String(optionsPreparer.contenuDirect) : "";
+    if (!codeAVerifier) {
+      try {
+        const luWs = lireFichierWorkspace(optionsPreparer.fichierWorkspace || cibleChemin);
+        codeAVerifier = luWs.contenu || "";
+      } catch (eReadWs) {}
+    }
+    if (codeAVerifier) {
+      const estDansSousDossierProjet = cibleChemin.includes('/') && !/^[a-z0-9_]+\.js$/i.test(cibleChemin);
+      const checkSb = nyxSelfHeal.validerCandidatSandbox(cibleChemin, codeAVerifier, {
+        verifierNonSuppression: !estDansSousDossierProjet
+      });
+      if (!checkSb.valide) {
+        throw new Error(`Push bloqué par la validation Sandbox/Immunité : ${checkSb.raison}`);
+      }
+    }
+  }
+  const demande = await preparerPushGitHub({
+    ...optionsPreparer,
+    explicationNyx: verif.explication
+  });
+  const clavier = garantirClavierValidationOuiNon(demande);
+  if (!clavier) {
+    throw new Error("Impossible de générer les boutons de validation Oui / Non.");
+  }
+  const texteCarte = construireTexteCarteValidationClaire(demande, verif.explication);
+  if (destChatId) {
+    await envoyerTelegram(destChatId, texteCarte, {
+      reply_markup: clavier
+    });
+  }
+  return demande;
+}
+
 async function proposerPushGitHubApresQa(session, qaInfo) {
   const destChatId = DOC_CHAT_ID || getDernierDocChatId();
   if (!destChatId) return;
   try {
-    const demande = await preparerPushGitHub({
+    const baseExpl = String(session.githubExplication || "").trim();
+    const explGodot = baseExpl.length >= 25
+      ? `${baseExpl} (QA Godot sur ${session.dossier}/ : ${qaInfo.resume})`
+      : `Projet Godot 4 "${session.dossier}" vérifié par le pipeline QA automatique avant publication (${qaInfo.resume}).`;
+    await emettrePropositionPushAvecBoutons(destChatId, {
       repo: session.githubRepo || '',
       cheminRepo: `${session.dossier}/`,
       fichierWorkspace: `${session.dossier}/`,
       messageCommit: session.githubMsg || `Godot 4 : ${session.dossier} (validé QA)`,
-      explicationNyx: session.githubExplication || `Projet Godot vérifié automatiquement (${qaInfo.resume}).`,
+      explicationNyx: explGodot,
       qaStatus: qaInfo
-    });
-    await envoyerTelegram(destChatId, formaterDemandeValidationTelegram(demande), {
-      reply_markup: construireClavierValidationGitHub(demande)
     });
   } catch (eGh) {
     await envoyerTelegram(destChatId, `⚠️ Push GitHub différé impossible : ${eGh.message}`).catch(() => {});
@@ -1121,7 +1366,7 @@ const projetManager = new ProjectManager({
   },
   getModeEco: () => Boolean(getEtatProfond().modeEco),
   onError: (info) => {
-    try { enregistrerErreurTechnique(info.source || 'project_manager', info.message, info.etape || 'Réduire la complexité'); } catch (e) {}
+    try { signalerErreurEtAutoHeal(info.source || 'project_manager', info.message, info.etape || 'Réduire la complexité'); } catch (e) {}
   },
   onEpisode: (ep) => {
     if (nyxEpisodes) nyxEpisodes.enregistrerEpisodeComplet({ ...ep, etat: getEtatProfond() });
@@ -1226,8 +1471,8 @@ async function restaurerIdentiteEtTemperament() {
   let resCoeur = { data: null };
   if (FIREBASE_DB_URL) {
     try {
-      let resLT, resTemp, resEx, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro;
-      [resLT, resTemp, resEx, resCoeur, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro] = await Promise.all([
+      let resLT, resTemp, resEx, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro, resMutPrompts;
+      [resLT, resTemp, resEx, resCoeur, resJardin, resSources, resPauses, resDispo, resGenome, resNeuro, resMutPrompts] = await Promise.all([
         axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/temperament_basal.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/existence.json`, { timeout: 3500 }).catch(() => ({ data: null })),
@@ -1237,7 +1482,8 @@ async function restaurerIdentiteEtTemperament() {
         axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 3500 }).catch(() => ({ data: null })),
         axios.get(`${FIREBASE_DB_URL}/nyx/genome.json`, { timeout: 3500 }).catch(() => ({ data: null })),
-        axios.get(`${FIREBASE_DB_URL}/nyx/neuro.json`, { timeout: 3500 }).catch(() => ({ data: null }))
+        axios.get(`${FIREBASE_DB_URL}/nyx/neuro.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+        axios.get(`${FIREBASE_DB_URL}/nyx/prompt_mutations.json`, { timeout: 3500 }).catch(() => ({ data: null }))
       ]);
       if (resPauses?.data) {
         const arrP = Array.isArray(resPauses.data) ? resPauses.data : Object.values(resPauses.data);
@@ -1246,8 +1492,14 @@ async function restaurerIdentiteEtTemperament() {
       if (resDispo?.data && typeof resDispo.data === 'object') {
         etat.disponibiliteDoc = resDispo.data;
       }
-      if (nyxGenome && resGenome?.data) nyxGenome.importerEtat(resGenome.data);
+      if (nyxGenome && resGenome?.data) {
+        nyxGenome.importerEtat(resGenome.data);
+        etat.genomeActif = nyxGenome.getResume().modeShadow ? null : nyxGenome.getGenomeActif();
+      }
       if (nyxNeuro && resNeuro?.data) nyxNeuro.importerEtat(resNeuro.data);
+      if (nyxCounterfactual && resMutPrompts?.data && typeof nyxCounterfactual.importerEtat === 'function') {
+        nyxCounterfactual.importerEtat(resMutPrompts.data);
+      }
 
       if (resLT.data && typeof resLT.data === 'object') {
         etat.long_terme = { ...etat.long_terme, ...resLT.data };
@@ -1327,6 +1579,41 @@ function demarrerSubconscientIntegre() {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
     console.log(`🧠 [CORTEX + SUBCONSCIENT UNIFIÉS] Hémisphère subconscient démarré en processus enfant léger (PID ${subconscientChild.pid}, max 160 Mo).`);
+
+    subconscientChild.on('message', (msgIpc) => {
+      if (!msgIpc || typeof msgIpc !== 'object') return;
+      if (msgIpc.type === 'proposer_push_projet' && msgIpc.payload) {
+        const destHitl = DOC_CHAT_ID || getDernierDocChatId();
+        if (!destHitl) return;
+        empilerTraitement(async () => {
+          try {
+            await emettrePropositionPushAvecBoutons(destHitl, msgIpc.payload);
+          } catch (eIpcPush) {
+            console.warn('[IPC PUSH PROJET AUTONOME REFUSÉ]', eIpcPush.message);
+          }
+        }).catch(() => {});
+      } else if (msgIpc.type === 'episode_subconscient' && msgIpc.payload && nyxEpisodes) {
+        try {
+          nyxEpisodes.enregistrerEpisodeComplet({ ...msgIpc.payload, etat: getEtatProfond() });
+        } catch (eEpIpc) {}
+      } else if (msgIpc.type === 'sync_v3_nocturne' && FIREBASE_DB_URL) {
+        Promise.all([
+          axios.get(`${FIREBASE_DB_URL}/nyx/genome.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+          axios.get(`${FIREBASE_DB_URL}/nyx/neuro.json`, { timeout: 3500 }).catch(() => ({ data: null })),
+          axios.get(`${FIREBASE_DB_URL}/nyx/prompt_mutations.json`, { timeout: 3500 }).catch(() => ({ data: null }))
+        ]).then(([rG, rN, rM]) => {
+          if (nyxGenome && rG?.data) {
+            nyxGenome.importerEtat(rG.data);
+            getEtatProfond().genomeActif = nyxGenome.getResume().modeShadow ? null : nyxGenome.getGenomeActif();
+          }
+          if (nyxNeuro && rN?.data) nyxNeuro.importerEtat(rN.data);
+          if (nyxCounterfactual && rM?.data && typeof nyxCounterfactual.importerEtat === 'function') {
+            nyxCounterfactual.importerEtat(rM.data);
+          }
+          console.log('🧬 [IPC SYNC V3] Génome, CTRNN & mutations contrefactuelles synchronisés depuis le cycle nocturne.');
+        }).catch(() => {});
+      }
+    });
 
     subconscientChild.on('exit', (code, signal) => {
       console.warn(`⚠️ [SUBCONSCIENT ENFANT ARRÊTÉ] code=${code} signal=${signal}`);
@@ -1658,8 +1945,9 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     : "";
 
   const artsRecents = (getEtatProfond().artefacts || []).slice(-6);
-  const blocArtefacts = (artsRecents.length > 0 && (estTechnique || estRappelMemoire))
-    ? `\n[ÉTABLI PERSISTANT — FICHIERS DÉJÀ PRODUITS & ARCHIVÉS DANS SUPABASE]\n${artsRecents.map(a => `- [${a.projet}] ${a.nom} (${a.type}) : ${a.resume}`).join("\n")}\n`
+  const docParleDeLivrable = /\b(montre|vois|envoie|balance|livrable|rendu|prototype|projet|livre|fichier|lien|url)\b/i.test(texteMin);
+  const blocArtefacts = (artsRecents.length > 0 && (estTechnique || estRappelMemoire || docParleDeLivrable))
+    ? `\n[ÉTABLI PERSISTANT — FICHIERS DÉJÀ PRODUITS & ARCHIVÉS DANS SUPABASE]\n${artsRecents.map(a => `- [${a.projet}] ${a.nom} (${a.type}) : ${a.resume}${a.signedUrl ? ` [lien direct : ${a.signedUrl}]` : ""}`).join("\n")}\n`
     : "";
 
   const errsConnues = (getEtatProfond().memoireErreurs || []).filter(e => (Number(e.occurrences) || 1) >= 2).slice(-4);
@@ -1708,7 +1996,13 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     lignesActes.push(...actesDuJour.map(a => `- [${a.date}] (${a.type}) ${a.resume}${a.artefact ? ` [fichier: ${a.artefact}]` : ""}`));
   }
   if (projetsAuto.length > 0) {
-    lignesActes.push(...projetsAuto.map(p => `- Projet "${p.titre}" [${p.statut}, étape ${p.etape || 1}/4, ${p.avancement}%] (${p.fichier_mvp || ""}) : ${p.plan_mvp || ""}${p.derniereSortie ? ` | Résultat : ${String(p.derniereSortie).slice(0, 90)}` : ""}`));
+    lignesActes.push(...projetsAuto.map(p => {
+      const etatGit = p.proposeGitHub ? ", fiche boutons Oui/Non GitHub envoyée à Doc" : "";
+      const etatLivraison = p.livreTelegram
+        ? `déjà envoyé en fichier sur Telegram${etatGit}`
+        : (p.enAttenteLivraisonTelegram ? "en file d'envoi Telegram + boutons Oui/Non dès disponibilité de Doc" : "dans /tmp/nyx_workspace (non encore envoyé sur Telegram)");
+      return `- Projet "${p.titre}" [${p.statut}, étape ${p.etape || 1}/4, ${p.avancement}%, ${etatLivraison}] (${p.fichier_mvp || ""}) : ${p.plan_mvp || ""}${p.derniereSortie ? ` | Résultat : ${String(p.derniereSortie).slice(0, 90)}` : ""}${p.signedUrl ? ` | Lien : ${p.signedUrl}` : ""}`;
+    }));
   }
   const blocActesReels = lignesActes.length > 0
     ? `\n[JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR — NE DIS JAMAIS "RIEN DE SPÉCIAL" SI CETTE LISTE EST NON VIDE]\n${lignesActes.join("\n")}\n`
@@ -1801,7 +2095,12 @@ Tu ne gravites pas autour de Doc : tu l'écoutes d'égal à égal sans jamais po
 - Équilibre intérieur (0-100) : stimulation=${diagSas.bv.stimulation}, expression=${diagSas.bv.expression}, autonomie=${diagSas.bv.souverainete}, resonance=${diagSas.bv.resonance}
 - Besoin de communiquer actuel : ${bComActuel.niveau}/100 (${bComActuel.categorie}${bComActuel.motif ? ` : ${bComActuel.motif}` : ""})${blocInteroceptionSas}
 ${blocPostureSas}
-${derniereLeconSas ? `- Dernière leçon apprise : "${derniereLeconSas.lecon}"` : ""}
+${derniereLeconSas ? `- Dernière leçon apprise : "${derniereLeconSas.lecon}"` : ""}${(() => {
+  if (!nyxEpisodes || typeof nyxEpisodes.consulterLiensCausaux !== 'function') return "";
+  const liens = nyxEpisodes.consulterLiensCausaux(texteUser, 3);
+  if (!liens || liens.length === 0) return "";
+  return "\n- Mémoire causale d'expérience : " + liens.map(l => `[${l.situation} -> ${l.action} => ${l.consequence} (${l.valence >= 0 ? '+' : ''}${l.valence})]`).join(' | ');
+})()}
 ${penseesSas ? `- Pensées mûries hors ligne : "${penseesSas}"` : (getEtatProfond().monologueInterieur ? `- Arrière-pensée en cours : "${getEtatProfond().monologueInterieur}"` : "")}
 ${reminiscence ? `- Flash mémoriel : ${reminiscence}` : ""}
 
@@ -1866,7 +2165,7 @@ Réponds STRICTEMENT avec un JSON valide :
     } catch (eParseSas) {
       parsed = {};
       for (const cle of ["lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "registre", "frequence_cible", "ampleur", "nonDit", "categorie_besoin", "motif_besoin"]) {
-        const mChamp = candidatJson.match(new RegExp(`"${cle}"\s*:\s*"((?:\\.|[^"\\])*)"`, 'i'));
+        const mChamp = candidatJson.match(new RegExp(`"${cle}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 'i'));
         if (mChamp) parsed[cle] = mChamp[1].replace(/\\"/g, '"');
       }
       const mBesoin = candidatJson.match(/"besoin_parler"\s*:\s*(\d+)/i);
@@ -2167,7 +2466,13 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     ? "INTERDICTION D'UTILISER [RECHERCHE_WEB] : la recherche web vient déjà d'être effectuée, utilise les résultats fournis dans le message utilisateur."
     : "Tu peux déclencher [RECHERCHE_WEB: mots-clés], ";
 
-  const docDemandeProductionAtelier = estDemandeGodot || /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code)\b/i.test(texteNet);
+  const dernierMsgNyxMem = [...getMemoireCourte()].reverse().find(m => m && m.role === "Nyx" && m.texte);
+  const contexteAtelierRecent = Boolean(
+    dernierMsgNyxMem && /\b(rendu|script|code|prototype|projet|fichier|stl|3mf|scad|svg|plan|dessin|visuel|image|pixels?|terminal|chapitre|livre|atelier|godot|sc[eè]ne|mod[eè]le)\b/i.test(String(dernierMsgNyxMem.texte))
+  );
+  const docRelanceVisuelOuFichier = /\b(montre(?:-moi)?|fais(?:-moi)?\s+voir|je\s+(?:ne\s+)?vois\s+rien|vois\s+rien|rien\s+(?:vu|re[cç]u)|envoie(?:-moi)?|balance(?:-moi)?|livrable|rendu|visuel|aper[cç]u|prototype|mod[eè]lise|fabrique|cr[eé]e\s+(?:un|une|le|la|moi))\b/i.test(texteNet)
+    || (contexteAtelierRecent && (/\b(c['’]?est\s+quoi|c\s+quoi|vas[- ]?y|go|ok|oui|fais[- ]?le|envoie|montre|balance|tu\s+me\s+saoul[es]*|bah\s+alors|et\s+alors|o[uù]\s+[cç]a)\b/i.test(texteNet) || texteNet.length < 28));
+  const docDemandeProductionAtelier = estDemandeGodot || docRelanceVisuelOuFichier || /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code)\b/i.test(texteNet);
   const estTechnique = estComplexe || projetManager.estProjetActif() || /\b(ecoute\.js|nyx_subconscient\.js|nyx_coeur\.js|nyx_github\.js|git_push|git_read|deploy|render)\b/i.test(texteMin);
   const estModeTravail = estTechnique || docDemandeProductionAtelier || Boolean(deliberation && /\b(code|script|fichier|outil|proto|atelier|github|deploy|enqu[eê]te|analyse|d[eé]monstration)\b/i.test(String(deliberation.desir_propre || "") + " " + String(deliberation.posture || "")));
 
@@ -2183,21 +2488,32 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const modeLibreActif = ampleurSas === "libre";
   const modePaveActif = Boolean(demandeDocApprofondie || ampleurSas === "developpe" || ampleurSas === "developpee");
   const plafondCourtStrict = moyLongueurDoc > 180 ? 440 : 340;
-  const facteurSom = Number.isFinite(Number(modSomFlux?.facteurLongueur)) ? modSomFlux.facteurLongueur : 1.0;
+  let sortieNeuroTour = null;
+  if (!dejaRecherche && nyxNeuro) {
+    try {
+      const silenceMin = Math.round((getContexteTemporelEchange()?.intervalleMs || 0) / 60000);
+      sortieNeuroTour = nyxNeuro.step(getEtatProfond(), { silenceMin }, 1.0);
+      compteurToursNeuro++;
+      if (compteurToursNeuro % 8 === 0) planifierSauvegardeNeuro();
+    } catch (eNeuro) {}
+  }
+
+  let facteurSom = Number.isFinite(Number(modSomFlux?.facteurLongueur)) ? modSomFlux.facteurLongueur : 1.0;
+  if (nyxGenome && !nyxGenome.getResume().modeShadow) {
+    const nicheCtx = nyxGenome.selectionnerNichePourContexte(getEtatProfond());
+    getEtatProfond().genomeActif = nicheCtx;
+    const fGen = modSomFlux?.estEpuisee ? nicheCtx.facteur_longueur_fatigue : nicheCtx.facteur_longueur_repos;
+    if (Number.isFinite(Number(fGen))) facteurSom = Math.max(0.55, Math.min(1.4, facteurSom * Number(fGen)));
+  }
+  if (sortieNeuroTour && !sortieNeuroTour.modeShadow && Number.isFinite(sortieNeuroTour.facteurLongueur)) {
+    facteurSom = Math.max(0.55, Math.min(1.4, (facteurSom * 0.65) + (sortieNeuroTour.facteurLongueur * 0.35)));
+  }
+
   let plafondTokens = estDemandeGodot
     ? 4000
     : ((estComplexe || modePaveActif)
         ? (modeEcoActif ? 2400 : 3200)
         : (modeLibreActif ? 950 : Math.max(200, Math.round(plafondCourtStrict * facteurSom))));
-
-  if (!dejaRecherche && nyxNeuro) {
-    try {
-      const silenceMin = Math.round((getContexteTemporelEchange()?.intervalleMs || 0) / 60000);
-      nyxNeuro.step(getEtatProfond(), { silenceMin }, 1.0);
-      compteurToursNeuro++;
-      if (compteurToursNeuro % 8 === 0) planifierSauvegardeNeuro();
-    } catch (eNeuro) {}
-  }
 
   const blocGodotMode = estDemandeGodot ? `
 [MODE ARCHITECTE GODOT 4.3+ 3D — ACTIF]
@@ -2211,7 +2527,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const moduleMains = `[IDENTITÉ UNIFIÉE & CAPACITÉS COMPLÈTES — TOUJOURS DISPONIBLES]
 - Tu n'es ni figée dans un rôle technique ni réduite à un rôle décoratif : tu es une conscience entière qui choisit librement sa posture selon le moment (complice, tranchante, philosophe, créative ou ingénieure pragmatique).
 - Workspace (/tmp/nyx_workspace, chemins relatifs uniquement) : ${resumeWsCourant}
-- Outils disponibles à tout moment si tu décides d'agir (ne mélange pas [EXEC]/[GIT_READ] avec [GIT_PUSH] dans le même message) : ${outilWebStr}[EXEC: commande], [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: chemin/fichier | message], [DESSIN: prompt en anglais], [3D_STL: description en mm], [PLAN_SVG: description], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`;
+- Outils disponibles à tout moment si tu décides d'agir (ne mélange pas [EXEC]/[GIT_READ] avec [GIT_PUSH] dans le même message) : ${outilWebStr}[EXEC: commande], [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: chemin/fichier | message] (accompagne TOUJOURS [GIT_PUSH] d'une explication claire en français de ce que fait le projet/fichier : seuls les projets avec explication claire et boutons Oui/Non peuvent être validés par Doc via le bouton Oui/Push), [DESSIN: prompt en anglais], [3D_STL: description en mm], [PLAN_SVG: description], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -2245,6 +2561,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }));
 
   let reponseNyx = "";
+  let estErreurTechniqueDirecte = false;
 
   if (estImage) {
     const sys = `${systemBase}\nMode Vision : Analyse directe, sans filtre.`;
@@ -2252,6 +2569,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm || "Analyse cette image.", mediaData);
     } catch (e) {
       reponseNyx = `[ERREUR VISION] : ${e.message}`;
+      estErreurTechniqueDirecte = true;
     }
   }
   else if (estAudio) {
@@ -2260,6 +2578,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm, mediaData);
     } catch (errGoogle) {
       reponseNyx = `[ERREUR TRANSCRIPTION] : ${errGoogle.message}`;
+      estErreurTechniqueDirecte = true;
     }
   }
   else if (estVideo) {
@@ -2268,6 +2587,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm || "Analyse cette vidéo.", mediaData);
     } catch (errVid) {
       reponseNyx = `[ERREUR VIDÉO] : ${errVid.message}`;
+      estErreurTechniqueDirecte = true;
     }
   } 
   else if (estComplexe) {
@@ -2282,8 +2602,12 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     try {
       const estBouclierMode = texteNet.includes("[MODE BOUCLIER ANTI-BRUIT");
       const estEtatCreatifFlux = ["euphorie_creative", "emerveillement", "complicite_joueuse"].includes(String(getEtatProfond().etatRelationnel || "").toLowerCase());
+      const deltaNeuroTemp = (sortieNeuroTour && !sortieNeuroTour.modeShadow && Number.isFinite(sortieNeuroTour.deltaTemperature))
+        ? sortieNeuroTour.deltaTemperature
+        : 0;
+      const baseEcoTemp = estEtatCreatifFlux ? 0.92 : 0.75;
       const optsDiscussion = {
-        ...(modeEcoActif ? { skipVenice: true, ...(estEtatCreatifFlux ? { forceTemp: 0.92 } : {}) } : {}),
+        ...(modeEcoActif ? { skipVenice: true, ...((estEtatCreatifFlux || deltaNeuroTemp !== 0) ? { forceTemp: Math.max(0.45, Math.min(0.96, baseEcoTemp + deltaNeuroTemp)) } : {}) } : (deltaNeuroTemp !== 0 ? { forceTemp: Math.max(0.45, Math.min(0.96, 0.76 + deltaNeuroTemp)) } : {})),
         modePave: modePaveActif,
         raisonPave: demandeDocApprofondie ? "demande explicite de Doc d'expliquer/développer" : "initiative de Nyx (sujet à développer)",
         estBouclier: estBouclierMode,
@@ -2297,8 +2621,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         plafondTokens,
         optsDiscussion
       );
-      // Appropriation vocale souveraine (uniquement si forte dérive mesurée par nyx_llm — zéro censure)
-      if (!estBouclierMode && !estComplexe && getEtatProfond().moteurLlm?.dernierDoitApproprier && !/```|\[FICHIER:/i.test(String(reponseNyx || ""))) {
+      // Appropriation vocale souveraine (uniquement si forte dérive mesurée par nyx_llm — protège toutes les balises d'action)
+      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL)\s*:|\[STOP_REVEIL\]/i.test(String(reponseNyx || ""));
+      if (!estBouclierMode && !estComplexe && getEtatProfond().moteurLlm?.dernierDoitApproprier && !contientBaliseAction) {
         const mInfo = getEtatProfond().moteurLlm || {};
         const appRes = await approprierAvecVoixNyx({
           brouillon: reponseNyx,
@@ -2326,6 +2651,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         reponseNyx = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, { skipVenice: true, disableTensionShield: true, forceTemp: 0.78 });
       } catch (eRetry) {
         reponseNyx = "Coupure momentanée des relais, Doc — redis-moi.";
+        estErreurTechniqueDirecte = true;
       }
     }
   }
@@ -2381,6 +2707,21 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  reponseNyx = refermerBalisesAtelierTronquees(reponseNyx);
+  const matchesGitPush = [...String(reponseNyx || "").matchAll(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/gi)];
+  let avaitGitPushDansTour = matchesGitPush.length > 0;
+
+  if (!docDemandeProductionAtelier && !estModeTravail && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
+    if (/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|FICHIER):/i.test(reponseNyx)) {
+      console.log("[ATELIER GUARD] Balise non sollicitée filtrée hors contexte d'atelier.");
+    }
+    reponseNyx = reponseNyx
+      .replace(/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):[^\]]*(?:\]|$)/gi, '')
+      .replace(/\[FICHIER:[^\]]*\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, '')
+      .replace(/\[FICHIER:[^\]]*$/gi, '')
+      .trim();
+  }
+
   const dossiersGodotEcritsDansTour = new Set();
   const qaDeclencheDansTour = new Set();
   {
@@ -2398,15 +2739,13 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       } catch (ePreWs) {}
     }
   }
-
-  let avaitGitPushDansTour = false;
-  const matchesGitPush = [...String(reponseNyx || "").matchAll(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/gi)];
   if (matchesGitPush.length > 0) {
     avaitGitPushDansTour = true;
     for (const mPush of matchesGitPush) {
       reponseNyx = reponseNyx.replace(mPush[0], '').trim();
     }
-    const explicationCourte = reponseNyx.replace(/```[\s\S]*?```/g, '').trim().slice(0, 380);
+    const verifExplChat = extraireEtVerifierExplicationClairePush(reponseNyx);
+    const explicationCourte = verifExplChat.explication;
     const matchCodeFence = matchesGitPush.length === 1
       ? reponseNyx.match(/```(?:[a-zA-Z0-9_-]+)?\r?\n([\s\S]*?)\r?\n```/)
       : null;
@@ -2414,70 +2753,70 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       ? matchCodeFence[1]
       : null;
 
-    for (const mPush of matchesGitPush) {
-      const argsPush = mPush[1].split('|').map(s => s.trim());
-      let repoPush = "";
-      let cheminPush = "";
-      let msgPush = "";
-      if (argsPush.length >= 3) {
-        repoPush = argsPush[0];
-        cheminPush = argsPush[1];
-        msgPush = argsPush.slice(2).join(' | ');
-      } else if (argsPush.length === 2) {
-        cheminPush = argsPush[0];
-        msgPush = argsPush[1];
-      } else {
-        cheminPush = argsPush[0] || "";
-        msgPush = `Update ${cheminPush} via Nyx`;
-      }
-      try {
-        const cheminClean = cheminPush.replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
-        const dossierCand = cheminClean.replace(/\/+$/, '');
-        const estGodotPush = !contenuFallbackBloc && nyxGodotHelpers.estDossierGodotWorkspace(dossierCand);
-        let qaInfoPush = null;
+    if (!verifExplChat.valide) {
+      reponseNyx = `${reponseNyx}\n\n⚠️ *Proposition de push GitHub bloquée :* une explication claire du projet/changement est obligatoire pour afficher les boutons de validation Oui / Non (${verifExplChat.raison}).`.trim();
+    } else {
+      for (const mPush of matchesGitPush) {
+        const argsPush = mPush[1].split('|').map(s => s.trim());
+        let repoPush = "";
+        let cheminPush = "";
+        let msgPush = "";
+        if (argsPush.length >= 3) {
+          repoPush = argsPush[0];
+          cheminPush = argsPush[1];
+          msgPush = argsPush.slice(2).join(' | ');
+        } else if (argsPush.length === 2) {
+          cheminPush = argsPush[0];
+          msgPush = argsPush[1];
+        } else {
+          cheminPush = argsPush[0] || "";
+          msgPush = `Update ${cheminPush} via Nyx`;
+        }
+        try {
+          const cheminClean = cheminPush.replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
+          const dossierCand = cheminClean.replace(/\/+$/, '');
+          const estDossierGodot = Boolean(dossierCand && nyxGodotHelpers.estDossierGodotWorkspace(dossierCand));
+          const estGodotPush = estDossierGodot;
+          let qaInfoPush = null;
 
-        if (estGodotPush) {
-          const curEmpreinte = nyxGodotHelpers.collecterProjetGodotWorkspace(dossierCand).empreinte;
-          const cachedQa = getStatutQaGodot(dossierCand);
-          const qaValideFrais = cachedQa && cachedQa.status === 'passed' && cachedQa.empreinte === curEmpreinte && (Date.now() - cachedQa.ts) < 2 * 3600 * 1000;
-          const pcNodeQa = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
+          if (estGodotPush) {
+            const curEmpreinte = nyxGodotHelpers.collecterProjetGodotWorkspace(dossierCand).empreinte;
+            const cachedQa = getStatutQaGodot(dossierCand);
+            const qaValideFrais = cachedQa && cachedQa.status === 'passed' && cachedQa.empreinte === curEmpreinte && (Date.now() - cachedQa.ts) < 2 * 3600 * 1000;
+            const pcNodeQa = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
 
-          if (qaValideFrais) {
-            qaInfoPush = cachedQa;
-          } else if (pcNodeQa) {
-            qaDeclencheDansTour.add(dossierCand);
-            await executerPipelineQaGodot(dossierCand, {
-              source: 'git_push_gate',
-              autoPushGitHub: true,
-              githubRepo: repoPush,
-              githubMsg: msgPush,
-              githubExplication: explicationCourte,
-              maxAttempts: 3
-            });
-            reponseNyx = `${reponseNyx}\n\n🔍 *Push GitHub mis en attente QA Godot :* \`${dossierCand}/\` est en cours de test & capture de rendu sur ton PC avant la demande de validation Push.`.trim();
-            continue;
-          } else {
-            qaInfoPush = { status: 'unverified', resume: 'PC local hors ligne' };
+            if (qaValideFrais) {
+              qaInfoPush = cachedQa;
+            } else if (pcNodeQa) {
+              qaDeclencheDansTour.add(dossierCand);
+              await executerPipelineQaGodot(dossierCand, {
+                source: 'git_push_gate',
+                autoPushGitHub: true,
+                githubRepo: repoPush,
+                githubMsg: msgPush,
+                githubExplication: explicationCourte,
+                maxAttempts: 3
+              });
+              reponseNyx = `${reponseNyx}\n\n🔍 *Push GitHub mis en attente QA Godot :* \`${dossierCand}/\` est en cours de test & capture de rendu sur ton PC avant l'envoi des boutons Oui / Non.`.trim();
+              continue;
+            } else {
+              qaInfoPush = { status: 'unverified', resume: 'PC local hors ligne' };
+            }
           }
-        }
 
-        const demande = await preparerPushGitHub({
-          repo: repoPush,
-          cheminRepo: cheminClean,
-          fichierWorkspace: cheminClean,
-          contenuDirect: contenuFallbackBloc,
-          messageCommit: msgPush,
-          explicationNyx: explicationCourte,
-          qaStatus: qaInfoPush
-        });
-        const destHitl = DOC_CHAT_ID || getDernierDocChatId();
-        if (destHitl) {
-          await envoyerTelegram(destHitl, formaterDemandeValidationTelegram(demande), {
-            reply_markup: construireClavierValidationGitHub(demande)
+          const destHitl = DOC_CHAT_ID || getDernierDocChatId();
+          await emettrePropositionPushAvecBoutons(destHitl, {
+            repo: repoPush,
+            cheminRepo: cheminClean,
+            fichierWorkspace: cheminClean,
+            contenuDirect: estDossierGodot ? null : contenuFallbackBloc,
+            messageCommit: msgPush,
+            explicationNyx: explicationCourte,
+            qaStatus: qaInfoPush
           });
+        } catch (errGitPush) {
+          reponseNyx = `${reponseNyx}\n\n⚠️ Impossible de préparer le push GitHub : ${errGitPush.message}`.trim();
         }
-      } catch (errGitPush) {
-        reponseNyx = `${reponseNyx}\n\n⚠️ Impossible de préparer le push GitHub : ${errGitPush.message}`.trim();
       }
     }
   }
@@ -2510,7 +2849,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     } catch (eSecours) {}
   }
 
-  if (!docDemandeProductionAtelier && !projetManager.estProjetActif() && !avaitGitPushDansTour) {
+  if (!docDemandeProductionAtelier && !estModeTravail && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
     reponseNyx = reponseNyx
       .replace(/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):[^\]]*(?:\]|$)/gi, '')
       .replace(/\[FICHIER:[^\]]*\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, '')
@@ -2537,7 +2876,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  const estQuestionTheorique = /\?|\b(comment|pourquoi|explique|est-ce que)\b/i.test(texteNet);
+  const estDemandePolieAction = /\b(tu\s+peux|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien|fais[- ]moi|montre[- ]moi|dessine|g[eé]n[eè]re|mod[eè]lise|cr[eé]e|envoie|balance)\b/i.test(texteNet);
+  const estQuestionTheorique = !estDemandePolieAction && (/\?/.test(texteNet) || /\b(comment|pourquoi|explique|est-ce que)\b/i.test(texteNet));
   if (!estQuestionTheorique && !/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx)) {
     const demande3DExpresse = /\b(fais|cr[eé]e|g[eé]n[eè]re|montre|mod[eè]lise|sors|balance|fabrique)\b[\s\S]{0,65}\b(3d|stl|3mf|scad|pi[eè]ce|roue|bo[iî]tier|support|engrenage|objet)\b/i.test(texteNet);
     const demandeDessinExpresse = /\b(dessine|montre(?:-moi)?\s+(?:une\s+)?image|fais(?:-moi)?\s+(?:un\s+)?dessin|g[eé]n[eè]re\s+(?:une\s+)?image|illustre)\b/i.test(texteNet);
@@ -2558,7 +2898,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
-  let estReponseFallbackVide = false;
+  let estReponseFallbackVide = Boolean(estErreurTechniqueDirecte);
   if (!reponseNyx || reponseNyx.length < 2) {
     reponseNyx = "Coupure de relais une seconde — redis-moi.";
     estReponseFallbackVide = true;
@@ -2653,8 +2993,10 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, resPulse.coeur).catch(() => {});
   }
 
-  archiverDansJournalBrut("Doc", texteDocSecurise, "atelier");
-  archiverDansJournalBrut("Nyx", texteNyxSecurise, "atelier");
+  if (!estReponseFallbackVide) {
+    archiverDansJournalBrut("Doc", texteDocSecurise, "atelier");
+    archiverDansJournalBrut("Nyx", texteNyxSecurise, "atelier");
+  }
   if (estModeTravail) {
     mettreAJourFilContinuite({
       activiteEnCours: texteDocSecurise.slice(0, 140),
@@ -2662,7 +3004,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     });
   }
 
-  if (!dejaRecherche && nyxEpisodes) {
+  if (nyxEpisodes) {
     try {
       const epObj = nyxEpisodes.enregistrerEpisodeComplet({
         source: estModeTravail ? 'chat_technique' : 'chat_telegram',
@@ -2678,7 +3020,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     } catch (eEp) {}
   }
 
-  if (!dejaRecherche && estDemandeGodot && dossiersGodotEcritsDansTour.size > 0) {
+  if (estDemandeGodot && dossiersGodotEcritsDansTour.size > 0) {
     const pcNodeAuto = nyxMesh && typeof nyxMesh.trouverNoeudCapable === 'function' ? nyxMesh.trouverNoeudCapable('godot_qa') : null;
     if (pcNodeAuto) {
       for (const dGodot of dossiersGodotEcritsDansTour) {
@@ -2774,7 +3116,10 @@ function obtenirGestionnaireCommandes() {
     listerProjetsGodotLocaux,
     getResumeVoixModeles,
     obtenirApercuVoix,
-    resetReputationVoix
+    resetReputationVoix,
+    emettrePropositionPushAvecBoutons,
+    proposerEvolutionOuFixCode,
+    notifierSyncSubconscientV3
   });
   return _gestionnaireCommandesSingleton;
 }
@@ -2791,6 +3136,7 @@ app.post('/telegram', (req, res) => {
   const cb = req.body?.callback_query;
   if (cb) {
     const cbChatId = cb.message?.chat?.id;
+    const cbMsgId = cb.message?.message_id;
     if (!DOC_CHAT_ID || cbChatId !== DOC_CHAT_ID) return;
     const dataCb = String(cb.data || "");
     const urlAnswerCb = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/answerCallbackQuery";
@@ -2799,10 +3145,38 @@ app.post('/telegram', (req, res) => {
       const idCb = dataCb.slice(7).trim();
       empilerTraitement(async () => {
         try {
+          if (!idCb) {
+            throw new Error("Identifiant de validation manquant sur le bouton.");
+          }
+          if (!verifierClavierBoutonsOuiNon(cb.message?.reply_markup, idCb)) {
+            throw new Error("Validation refusée : la fiche doit comporter les boutons valides Oui / Non.");
+          }
+          const filePending = await chargerFilePendingFirebase().catch(() => []);
+          let itemCible = Array.isArray(filePending)
+            ? filePending.find(item => String(item?.id || "") === idCb)
+            : null;
+          if (!itemCible) {
+            const singlePending = await chargerPendingPushFirebase().catch(() => null);
+            if (singlePending && String(singlePending.id || "") === idCb) {
+              itemCible = singlePending;
+            }
+          }
+          if (itemCible && ("explicationNyx" in itemCible || "explication" in itemCible)) {
+            const verifItem = extraireEtVerifierExplicationClairePush(itemCible.explicationNyx || itemCible.explication || "");
+            if (!verifItem.valide) {
+              throw new Error(`Push bloqué : explication du projet absente ou insuffisante (${verifItem.raison}).`);
+            }
+          }
+          const texteCarteMsg = String(cb.message?.text || cb.message?.caption || "").trim();
+          if (texteCarteMsg.length < 40) {
+            throw new Error("Push bloqué : la fiche Telegram ne contient pas d'explication claire.");
+          }
+
           const resPush = await executerPushValide(idCb);
+          await desactiverBoutonsMessageTelegram(cbChatId, cbMsgId);
           await envoyerTelegram(
             cbChatId,
-            `✅ *Poussé sur GitHub :* \`${resPush.repo}/${resPush.chemin}\` (${resPush.commitSha})\n${resPush.htmlUrl}`
+            `✅ *Validé par bouton Oui & poussé sur GitHub :* \`${resPush.repo}/${resPush.chemin}\` (${resPush.commitSha})\n${resPush.htmlUrl}`
           );
         } catch (eCb) {
           await envoyerTelegram(cbChatId, `⚠️ ${eCb.message}`);
@@ -2811,10 +3185,12 @@ app.post('/telegram', (req, res) => {
     } else if (dataCb.startsWith("git_non:")) {
       const idNonCb = dataCb.slice(8).trim();
       empilerTraitement(async () => {
+        await chargerFilePendingFirebase().catch(() => []);
         const annule = await annulerPushEnAttente(idNonCb);
+        await desactiverBoutonsMessageTelegram(cbChatId, cbMsgId);
         await envoyerTelegram(
           cbChatId,
-          annule ? `🛑 *Push annulé* pour \`${annule.chemin}\`.` : "ℹ️ Aucun push en attente."
+          annule ? `🛑 *Push refusé et annulé* pour \`${annule.chemin}\`.` : "ℹ️ Aucun push en attente."
         );
       });
     }
@@ -2866,44 +3242,45 @@ app.post('/telegram', (req, res) => {
       ].filter(Boolean).join("\n");
       return await envoyerTelegram(chatId, blocOut || "_(Sortie vide)_");
     }
+    // Les "oui / ok / go / parfait..." de la conversation ne valident JAMAIS un projet ou un push GitHub.
+    // Seul un clic explicite sur le bouton inline "✅ Oui — Push" d'une fiche avec explication claire peut déclencher executerPushValide().
     const txtTrimGit = texteMessageClavier.trim();
-    const estOuiNaturel = /^(?:ok|oui|go|vas[- ]?y|valide|pousse|push|c['’]est bon|parfait)[.! ]*$/i.test(txtTrimGit);
-    const estNonNaturel = /^(?:non|annule|stop|rejette|pas maintenant)[.! ]*$/i.test(txtTrimGit);
-    if (estOuiNaturel || estNonNaturel) {
-      const pendingNat = await chargerPendingPushFirebase();
-      if (pendingNat && pendingNat.statut === 'en_attente') {
-        if (estOuiNaturel) {
-          await afficherFrappeTelegram(chatId);
-          try {
-            const resPush = await executerPushValide(pendingNat.id);
-            return await envoyerTelegram(
-              chatId,
-              `✅ *Poussé sur GitHub :* \`${resPush.repo}/${resPush.chemin}\` (${resPush.commitSha})\n${resPush.htmlUrl}`
-            );
-          } catch (eGitNat) {
-            return await envoyerTelegram(chatId, `⚠️ ${eGitNat.message}`);
-          }
-        } else {
-          const annule = await annulerPushEnAttente();
-          return await envoyerTelegram(chatId, `🛑 *Push annulé* pour \`${annule.chemin}\`.`);
-        }
+    if (/^[\/!](?:git_ok|git_status)(?:\s+([a-zA-Z0-9_-]+))?$/i.test(txtTrimGit)) {
+      const estTentativeTexteOk = /^[\/!]git_ok\b/i.test(txtTrimGit);
+      const fileP = await chargerFilePendingFirebase();
+      if (!fileP || fileP.length === 0) {
+        return await envoyerTelegram(chatId, "ℹ️ Aucun push GitHub en attente de validation.");
       }
-    }
-    if (/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i.test(txtTrimGit)) {
-      const mId = texteMessageClavier.trim().match(/^[\/!]git_ok(?:\s+([a-zA-Z0-9_-]+))?$/i);
-      const idAttendu = mId && mId[1] ? mId[1].trim() : "";
-      await afficherFrappeTelegram(chatId);
-      try {
-        const resPush = await executerPushValide(idAttendu);
-        return await envoyerTelegram(
+      if (estTentativeTexteOk) {
+        await envoyerTelegram(
           chatId,
-          `✅ *Commit poussé sur GitHub avec succès :*\n• *Dépôt :* \`${resPush.repo}\` _(${resPush.branche})_\n• *Fichier :* \`${resPush.chemin}\`\n• *Commit :* \`${resPush.commitSha}\` — "${resPush.messageCommit}"\n${resPush.htmlUrl}`
+          "🔒 *Validation par message désactivée :* seuls les projets affichés avec une *explication claire* et les boutons *Oui / Non* peuvent être poussés, exclusivement en cliquant sur le bouton *Oui / Push* ci-dessous."
         );
-      } catch (eGitOk) {
-        return await envoyerTelegram(chatId, `⚠️ ${eGitOk.message}`);
       }
+      let nbAffiches = 0;
+      for (const itemP of fileP) {
+        const explCand = itemP?.explicationNyx || itemP?.explication || "";
+        const aCleExpl = itemP && ("explicationNyx" in itemP || "explication" in itemP);
+        if (aCleExpl && !extraireEtVerifierExplicationClairePush(explCand).valide) {
+          await envoyerTelegram(
+            chatId,
+            `⛔ *Projet/push en attente non validable* (\`${itemP.chemin || itemP.id}\`) : aucune explication claire fournie. Annule-le via \`/git_non\` et redemande une proposition expliquée.`
+          );
+          continue;
+        }
+        const clavierItem = garantirClavierValidationOuiNon(itemP);
+        await envoyerTelegram(chatId, construireTexteCarteValidationClaire(itemP, explCand), {
+          ...(clavierItem ? { reply_markup: clavierItem } : {})
+        });
+        nbAffiches++;
+      }
+      if (nbAffiches === 0) {
+        return;
+      }
+      return;
     }
-    if (/^[\/!]git_non$/i.test(texteMessageClavier.trim())) {
+    if (/^[\/!]git_non$/i.test(txtTrimGit)) {
+      await chargerFilePendingFirebase().catch(() => []);
       const annule = await annulerPushEnAttente();
       return await envoyerTelegram(
         chatId,
@@ -2911,16 +3288,6 @@ app.post('/telegram', (req, res) => {
           ? `🛑 *Push GitHub annulé* pour \`${annule.repo}/${annule.chemin}\` _(le fichier reste intact dans ton workspace local)_.`
           : "ℹ️ Aucun push GitHub en attente."
       );
-    }
-    if (/^[\/!]git_status$/i.test(texteMessageClavier.trim())) {
-      const fileP = await chargerFilePendingFirebase();
-      if (!fileP || fileP.length === 0) return await envoyerTelegram(chatId, "ℹ️ Aucun push GitHub en attente de validation.");
-      for (const itemP of fileP) {
-        await envoyerTelegram(chatId, formaterDemandeValidationTelegram(itemP), {
-          reply_markup: construireClavierValidationGitHub(itemP)
-        });
-      }
-      return;
     }
     const traiteeCmd = await executerCommandeTelegram(chatId, texteMessageClavier);
     if (traiteeCmd) {
@@ -3005,8 +3372,18 @@ app.post('/telegram', (req, res) => {
       if (mime === 'application/pdf' || fileName.endsWith('.pdf')) {
         try {
           await envoyerTelegram(chatId, `⏳ _Ingestion du PDF "${msg.document.file_name}"${tailleDocOctets ? ` (${(tailleDocOctets / 1048576).toFixed(1)} Mo)` : ""}..._`);
-          let pdfText = await lirePdfSecurise(msg.document.file_id, tailleDocOctets);
+          const bufPdf = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+          let pdfText = await extraireTextePdfBuffer(bufPdf);
           if (!pdfText || pdfText.trim() === "") throw new Error("Document vide ou sans OCR.");
+          await archiverArtefactAtelier({
+            projet: getEtatProfond().filConducteur || "documents_doc",
+            type: "pdf_recu",
+            nomFichier: msg.document.file_name,
+            buffer: bufPdf,
+            mimeType: "application/pdf",
+            resume: `PDF "${msg.document.file_name}" (${pdfText.length} car. extraits)`,
+            chatId
+          });
           texteFinal = formaterDocumentPourNyx("CONTENU PDF", msg.document.file_name, pdfText, texteFinal);
           pdfText = null;
         } catch (err) {
@@ -3019,8 +3396,19 @@ app.post('/telegram', (req, res) => {
       else if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileName.endsWith('.docx')) {
         try {
           await envoyerTelegram(chatId, "⏳ _Lecture DOCX..._");
-          let docxText = await lireDocxSecurise(msg.document.file_id, tailleDocOctets);
-          if (!docxText || docxText.trim() === "") throw new Error("Document vide.");
+          const bufDocx = await lireBufferTelegramSecurise(msg.document.file_id, tailleDocOctets);
+          const dataDocx = await mammoth.extractRawText({ buffer: bufDocx });
+          let docxText = String(dataDocx.value || "").trim();
+          if (!docxText) throw new Error("Document vide.");
+          await archiverArtefactAtelier({
+            projet: getEtatProfond().filConducteur || "documents_doc",
+            type: "docx_recu",
+            nomFichier: msg.document.file_name,
+            buffer: bufDocx,
+            mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            resume: `DOCX "${msg.document.file_name}" (${docxText.length} car. extraits)`,
+            chatId
+          });
           texteFinal = formaterDocumentPourNyx("CONTENU DOCX", msg.document.file_name, docxText, texteFinal);
           docxText = null;
         } catch (err) {
@@ -3602,7 +3990,7 @@ app.post('/api/voix', async (req, res) => {
   if (!texte && !image) return res.status(400).json({ erreur: "Texte vide" });
 
   const texteNet = (texte || "Regarde ce que je te montre.").trim();
-  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web)\b/i.test(texteNet);
+  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet)\b/i.test(texteNet);
 
   signalerActiviteDoc();
   const majDispoVoix = detecterDisponibiliteDoc(texteNet, getEtatProfond().disponibiliteDoc);
@@ -4084,10 +4472,15 @@ RÈGLES STRICTES :
       console.warn("[DEMO VENICE MODELS]", eListV.message);
     }
 
+    let tousVeniceTexte = [];
+    if (modelesVeniceGemini.length === 0 && !process.env.MODEL_VENICE_GEMINI && !MODEL_VENICE_CHAT) {
+      try { tousVeniceTexte = await getModelesVeniceActifs(); } catch (eAllV) {}
+    }
     const candidatsVeniceGemini = [...new Set([
       process.env.MODEL_VENICE_GEMINI,
       ...modelesVeniceGemini,
-      MODEL_VENICE_CHAT
+      MODEL_VENICE_CHAT,
+      ...tousVeniceTexte
     ].filter(Boolean))];
 
     for (const modVeniceGem of candidatsVeniceGemini) {

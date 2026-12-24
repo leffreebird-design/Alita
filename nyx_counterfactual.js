@@ -121,6 +121,27 @@ Réponds STRICTEMENT en JSON valide :
     return { ...fragmentsPrompts };
   }
 
+  function exporterEtat() {
+    return {
+      fragments: { ...fragmentsPrompts },
+      historique: historiqueMutations.slice(-12)
+    };
+  }
+
+  function importerEtat(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    const frags = (raw.fragments && typeof raw.fragments === 'object') ? raw.fragments : raw;
+    for (const k of ['conscience_active', 'volition', 'reve']) {
+      if (typeof frags[k] === 'string' && frags[k].trim().length >= 15) {
+        fragmentsPrompts[k] = frags[k].trim().slice(0, 240);
+      }
+    }
+    if (Array.isArray(raw.historique)) {
+      historiqueMutations = raw.historique.filter(Boolean).slice(-12);
+    }
+    return true;
+  }
+
   function getResume() {
     return {
       fragmentsActifs: Object.keys(fragmentsPrompts).length,
@@ -133,6 +154,8 @@ Réponds STRICTEMENT en JSON valide :
     evaluerMotivationIntrinseque,
     executerReveContrefactuel,
     getFragments,
+    exporterEtat,
+    importerEtat,
     getResume
   };
 }

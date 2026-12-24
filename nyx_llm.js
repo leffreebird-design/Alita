@@ -778,7 +778,7 @@ function evaluerResonanceVoix(texte, options = {}) {
     signaux.push('incarnation_1p');
   }
 
-  const oralHits = sansCit.match(/\b(?:c['’]est|t['’]es|t['’]as|j['’]ai|y['’]a|dalle|quedalle|fou|foutu|cash|bref|putain|merde|bordel|nickel|claque|encaisser|tabasse|b[âa]ti|vrille|d[ée]gage|franchement|carr[ée]ment|clair)\b|[:—–!]/gi) || [];
+  const oralHits = sansCit.match(/\b(?:c['’]est|t['’]es|t['’]as|j['’]ai|y['’]a|cash|bref|nickel|claque|encaisser|b[âa]ti|franchement|carr[ée]ment|clair)\b|[:—–!]/gi) || [];
   if (oralHits.length > 0) {
     score += Math.min(0.10, 0.03 * oralHits.length);
     signaux.push('cadence_vive');
@@ -1545,13 +1545,20 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
   throw derniereErr || new Error("Tous les modèles Groq ont échoué.");
 }
 
-async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, promptActuel, mediaData = null) {
-  const cle = GEMINI_KEYS[0];
-  if (!cle) throw new Error("Aucune clé Gemini pour la vision.");
+async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, promptActuel, mediaData = null, opts = {}) {
+  const modeEco = Boolean(getEtatProfond()?.modeEco);
+  const cle = modeEco ? GEMINI_API_KEY_FREE : (GEMINI_KEYS[0] || GEMINI_API_KEY_FREE);
+  if (!cle) {
+    throw new Error(modeEco
+      ? "Clé GEMINI_API_KEY_FREE absente (mode /eco actif : clé payante bloquée)."
+      : "Aucune clé Gemini disponible pour la vision.");
+  }
 
   const contents = [];
   for (const m of (historiqueMessages || []).slice(-10)) {
-    contents.push({ role: m.role === "Doc" ? "user" : "model", parts: [{ text: m.texte }] });
+    if (m && m.texte) {
+      contents.push({ role: m.role === "Doc" ? "user" : "model", parts: [{ text: m.texte }] });
+    }
   }
 
   const partsActuelles = [{ text: promptActuel }];
@@ -1560,44 +1567,64 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   }
   contents.push({ role: "user", parts: partsActuelles });
 
-  const actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
-  const modeleVision = actifsVision[0] || "";
-  if (!modeleVision) throw new Error("Aucun modèle Gemini Vision actif découvert.");
-  enregistrerBasculeMoteur(formaterNomModeleGemini(modeleVision), "perception multimodale", "vision");
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
-  const t0 = Date.now();
-  try {
-    const res = await axios.post(url, {
-      system_instruction: { parts: [{ text: `${systemInstruction}\n${consignePosturale}` }] },
-      contents: contents,
-      generation_config: { temperature: 0.3, max_output_tokens: 900 }
-    }, {
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cle },
-      timeout: 25000
-    });
-    const txt = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: Boolean(txt.trim()), latenceMs: Date.now() - t0 });
-    return txt;
-  } catch (err) {
-    const st = err.response?.status;
-    _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
-    const msgVis = err.response?.data?.error?.message || err.message || "";
-    if (estErreurModeleRetire(st, msgVis)) {
-      retirerModeleDefinitivement('gemini', modeleVision, msgVis || `HTTP ${st}`);
-      marquerCooldownGemini(modeleVision, st || 404, msgVis);
-    } else if (st === 429 || st === 503) {
-      marquerCooldownGemini(modeleVision, st, msgVis);
-    }
-    throw err;
+  const maxOut = Math.max(300, Number(opts.maxTokens) || 1100);
+  const timeoutMs = Math.max(10000, Number(opts.timeoutMs) || 30000);
+  const inclurePosture = opts.inclurePosture !== false;
+  const sysText = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
+
+  let actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
+  if (actifsVision.length === 0) {
+    actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500, true);
   }
+  if (actifsVision.length === 0) throw new Error("Aucun modèle Gemini Vision actif découvert.");
+
+  let derniereErr = null;
+  for (const modeleVision of actifsVision.slice(0, 3)) {
+    enregistrerBasculeMoteur(formaterNomModeleGemini(modeleVision), "perception multimodale", "vision");
+    const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
+    const t0 = Date.now();
+    try {
+      const res = await axios.post(url, {
+        system_instruction: { parts: [{ text: sysText }] },
+        contents: contents,
+        generation_config: { temperature: 0.3, max_output_tokens: maxOut }
+      }, {
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cle },
+        timeout: timeoutMs
+      });
+      const txt = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      if (txt.trim()) {
+        _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: true, latenceMs: Date.now() - t0 });
+        return txt;
+      }
+    } catch (err) {
+      derniereErr = err;
+      const st = err.response?.status;
+      _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
+      const msgVis = err.response?.data?.error?.message || err.message || "";
+      if (estErreurModeleRetire(st, msgVis)) {
+        retirerModeleDefinitivement('gemini', modeleVision, msgVis || `HTTP ${st}`);
+        marquerCooldownGemini(modeleVision, st || 404, msgVis);
+        continue;
+      }
+      if (st === 429 || st === 503 || st === 400) {
+        marquerCooldownGemini(modeleVision, st, msgVis);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw derniereErr || new Error("Échec de lecture multimodale Gemini.");
 }
 
 async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 9500, maxTokens = null) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
   if (!model || estModeleRetire('venice', model)) {
-    const actifsVen = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i);
+    let actifsVen = await getModelesVeniceActifs(/venice-uncensored|dolphin|llama|mistral|gemini/i);
+    if (actifsVen.length === 0) actifsVen = await getModelesVeniceActifs();
     if (actifsVen.length > 0) model = actifsVen[0];
   }
+  if (!model) throw new Error("Aucun modèle texte Venice actif découvert.");
 
   const messages = [{ role: "system", content: `${systemInstruction}\n${consignePosturale}` }];
   for (const m of (historiqueMessages || []).slice(-20)) {
@@ -1658,21 +1685,85 @@ async function appelerVeniceDark(systemInstruction, historiqueMessages, promptAc
   return await appelerVeniceMultiTour(MODEL_DARK_PRIMARY, systemInstruction, historiqueMessages, promptActuel, null, temperature, 18000);
 }
 
+let cacheModelesVeniceImage = { ts: 0, liste: [] };
+
+async function getModelesVeniceImageActifs(forcerRefresh = false) {
+  if (!VENICE_API_KEY) return [];
+  const now = Date.now();
+  if (forcerRefresh || cacheModelesVeniceImage.liste.length === 0 || (now - cacheModelesVeniceImage.ts) >= CATALOGUE_TTL_MS) {
+    try {
+      const res = await axios.get("https://api.venice.ai/api/v1/models?type=image", {
+        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}` },
+        timeout: 8000
+      });
+      const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+      const scoreImg = (id) => {
+        let s = 0;
+        if (/flux/i.test(id)) s += 50;
+        else if (/lustify|pony|sdxl|qwen|hidream/i.test(id)) s += 30;
+        if (/dev|pro/i.test(id)) s += 10;
+        return s;
+      };
+      const actifs = raw
+        .filter(m => !m.type || m.type === "image")
+        .map(m => String(m.id || "").trim())
+        .filter(id => id && !estModeleRetire('venice_image', id))
+        .sort((a, b) => scoreImg(b) - scoreImg(a));
+      if (actifs.length > 0) {
+        cacheModelesVeniceImage = { ts: now, liste: [...new Set(actifs)] };
+        console.log(`🎨 [VENICE IMAGE AUTO-DISCOVERY] ${cacheModelesVeniceImage.liste.length} modèle(s) image actif(s) : ${cacheModelesVeniceImage.liste.slice(0, 4).join(', ')}`);
+      }
+    } catch (e) {
+      console.warn("[VENICE IMAGE MODELS LIST KO]", e.message);
+    }
+  }
+  const envImg = String(MODEL_IMAGE || "").trim();
+  const base = [
+    ...(envImg && !estModeleRetire('venice_image', envImg) ? [envImg] : []),
+    ...cacheModelesVeniceImage.liste.filter(id => !estModeleRetire('venice_image', id))
+  ];
+  return [...new Set(base)];
+}
+
 async function genererImageVenice(prompt) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
-  const cleanPrompt = prompt.replace(/^["']/, '').replace(/["']$/, '').trim();
+  const cleanPrompt = String(prompt || "").replace(/^["']/, '').replace(/["']$/, '').trim();
+  if (!cleanPrompt) throw new Error("Prompt image vide.");
 
-  const res = await axios.post("https://api.venice.ai/api/v1/images/generations", {
-    model: MODEL_IMAGE,
-    prompt: cleanPrompt,
-    response_format: "b64_json",
-    moderation: "low"
-  }, {
-    headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
-    timeout: 45000 
-  });
+  let candidats = await getModelesVeniceImageActifs(false);
+  if (candidats.length === 0) {
+    candidats = await getModelesVeniceImageActifs(true);
+  }
+  if (candidats.length === 0) {
+    throw new Error("Aucun modèle image Venice actif découvert.");
+  }
 
-  return res.data?.data?.[0]?.b64_json;
+  let derniereErr = null;
+  for (const modImg of candidats.slice(0, 3)) {
+    try {
+      const res = await axios.post("https://api.venice.ai/api/v1/images/generations", {
+        model: modImg,
+        prompt: cleanPrompt,
+        response_format: "b64_json",
+        moderation: "low"
+      }, {
+        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 45000
+      });
+      const b64 = res.data?.data?.[0]?.b64_json || res.data?.images?.[0] || null;
+      if (b64) return b64;
+    } catch (errImg) {
+      derniereErr = errImg;
+      const st = errImg?.response?.status;
+      const msgI = errImg?.response?.data?.error?.message || errImg.message || "";
+      if (estErreurModeleRetire(st, msgI) || st === 400) {
+        retirerModeleDefinitivement('venice_image', modImg, msgI || `HTTP ${st}`);
+        continue;
+      }
+      throw errImg;
+    }
+  }
+  throw derniereErr || new Error("Échec de génération d'image Venice.");
 }
 
 // ==========================================
@@ -2366,6 +2457,7 @@ module.exports = {
   appelerGoogleGeminiVision,
   appelerVeniceMultiTour,
   appelerVeniceDark,
+  getModelesVeniceImageActifs,
   genererImageVenice,
   TENSION_DEFAULT_SIGNALS,
   TENSION_DEFAULT_OPTIONS,

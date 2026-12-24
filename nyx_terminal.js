@@ -496,7 +496,8 @@ function monterRoutesTerminal(app) {
         const banner = document.getElementById('gitBanner');
         if (d.pending && d.pending.id) {
           pendingGitId = d.pending.id;
-          document.getElementById('gitBannerText').textContent = '🛑 Push en attente : ' + d.pending.repo + '/' + d.pending.chemin + ' — "' + d.pending.messageCommit + '"';
+          const explTxt = d.pending.explicationNyx ? (' · Explication : ' + d.pending.explicationNyx) : '';
+          document.getElementById('gitBannerText').textContent = '🛑 Push en attente (' + d.pending.id + ') : ' + d.pending.repo + '/' + d.pending.chemin + ' — "' + d.pending.messageCommit + '"' + explTxt;
           banner.style.display = 'flex';
         } else {
           pendingGitId = '';
@@ -511,7 +512,7 @@ function monterRoutesTerminal(app) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: pendingGitId })
         });
-        addEntry('git push (validé)', '/', { code: 0, stdout: '✅ Poussé : ' + r.repo + '/' + r.chemin + ' (' + r.commitSha + ')' });
+        addEntry('git push (validé par bouton Oui)', '/', { code: 0, stdout: '✅ Poussé : ' + r.repo + '/' + r.chemin + ' (' + r.commitSha + ')' });
         verifierGitPending();
       } catch (e) {
         addEntry('git push', '/', { code: 1, stderr: e.message });
@@ -519,7 +520,11 @@ function monterRoutesTerminal(app) {
     };
     window.rejeterGitBanner = async () => {
       try {
-        await apiCall('/api/github/reject', { method: 'POST' });
+        await apiCall('/api/github/reject', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: pendingGitId })
+        });
         addEntry('git reject', '/', { code: 0, stdout: '🛑 Push annulé.' });
         verifierGitPending();
       } catch (e) {}

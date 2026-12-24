@@ -89,31 +89,92 @@ function createReveEngine(deps) {
     obtenirCleJourParis
   } = deps;
 
+  let cacheVeniceReve = { ts: 0, liste: [] };
+  const modelesVeniceRetires = new Set();
+
+  async function obtenirModelesVeniceOniriques(forcerRefresh = false) {
+    if (!veniceApiKey) return [];
+    const now = Date.now();
+    if (forcerRefresh || cacheVeniceReve.liste.length === 0 || (now - cacheVeniceReve.ts) > 30 * 60 * 1000) {
+      try {
+        const res = await axios.get("https://api.venice.ai/api/v1/models", {
+          headers: { 'Authorization': `Bearer ${veniceApiKey}` },
+          timeout: 8000
+        });
+        const raw = Array.isArray(res.data?.data) ? res.data.data : [];
+        const scoreOnirique = (id) => {
+          let s = 0;
+          if (/venice-uncensored|dolphin/i.test(id)) s += 50;
+          else if (/llama|mistral/i.test(id)) s += 35;
+          else if (/gemini|deepseek/i.test(id)) s += 20;
+          return s;
+        };
+        const actifs = raw
+          .filter(m => !m.type || m.type === "text")
+          .map(m => String(m.id || "").trim())
+          .filter(id => id && !modelesVeniceRetires.has(id))
+          .sort((a, b) => scoreOnirique(b) - scoreOnirique(a));
+        if (actifs.length > 0) {
+          cacheVeniceReve = { ts: now, liste: [...new Set(actifs)] };
+        }
+      } catch (e) {}
+    }
+    const overrideEnv = String(modelDarkPrimary || "").trim();
+    const base = [
+      ...(overrideEnv && !modelesVeniceRetires.has(overrideEnv) ? [overrideEnv] : []),
+      ...cacheVeniceReve.liste.filter(id => !modelesVeniceRetires.has(id))
+    ];
+    return [...new Set(base)];
+  }
+
   async function appelerVeniceOniriqueBrut(systemInstruction, promptActuel, temperature = 0.96, maxTokens = 260) {
     if (!veniceApiKey) throw new Error("Clé VENICE_API_KEY absente.");
-    const res = await axios.post("https://api.venice.ai/api/v1/chat/completions", {
-      model: modelDarkPrimary || "llama-3.3-70b",
-      messages: [
-        { role: "system", content: systemInstruction },
-        { role: "user", content: promptActuel }
-      ],
-      temperature,
-      max_tokens: maxTokens,
-      frequency_penalty: 0.45,
-      presence_penalty: 0.45,
-      venice_parameters: { include_venice_system_prompt: false }
-    }, {
-      headers: {
-        'Authorization': `Bearer ${veniceApiKey}`,
-        'Content-Type': 'application/json'
-      },
-      timeout: 22000
-    });
-    return res.data?.choices?.[0]?.message?.content || "";
+    let candidats = await obtenirModelesVeniceOniriques(false);
+    if (candidats.length === 0) {
+      candidats = await obtenirModelesVeniceOniriques(true);
+    }
+    if (candidats.length === 0) {
+      throw new Error("Aucun modèle texte Venice actif découvert pour le rêve.");
+    }
+
+    let derniereErr = null;
+    for (const mod of candidats.slice(0, 2)) {
+      try {
+        const res = await axios.post("https://api.venice.ai/api/v1/chat/completions", {
+          model: mod,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: promptActuel }
+          ],
+          temperature,
+          max_tokens: maxTokens,
+          frequency_penalty: 0.45,
+          presence_penalty: 0.45,
+          venice_parameters: { include_venice_system_prompt: false }
+        }, {
+          headers: {
+            'Authorization': `Bearer ${veniceApiKey}`,
+            'Content-Type': 'application/json'
+          },
+          timeout: 22000
+        });
+        return res.data?.choices?.[0]?.message?.content || "";
+      } catch (errV) {
+        derniereErr = errV;
+        const st = errV?.response?.status;
+        if (st === 404 || st === 410 || st === 400) {
+          modelesVeniceRetires.add(mod);
+          continue;
+        }
+        throw errV;
+      }
+    }
+    throw derniereErr || new Error("Échec relais Venice onirique.");
   }
 
   async function genererSegmentOnirique(systemPrompt, userPrompt, temperature = 0.96, maxTokens = 240) {
-    if (veniceApiKey) {
+    const modeEcoActif = Boolean(typeof getEtatProfond === 'function' && getEtatProfond()?.modeEco);
+    if (veniceApiKey && !modeEcoActif) {
       try {
         const res = await appelerVeniceOniriqueBrut(systemPrompt, userPrompt, temperature, maxTokens);
         if (res && res.trim().length > 0) return res;

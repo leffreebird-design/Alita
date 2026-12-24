@@ -11,6 +11,7 @@ const {
   GEMINI_KEYS,
   supabase,
   obtenirHorodatageParis,
+  obtenirCleJourParis,
   calculerSha256
 } = require('./nyx_config');
 const { normaliserObjetReve } = require('./reve');
@@ -133,6 +134,13 @@ let cacheEtatProfond = {
   },
   lectureEnCours: null,
   bibliothequeLue: [],
+  bibliothequePause: [],
+  livreNyx: null,
+  journalActes: [],
+  projetsAutonomes: [],
+  dernieresPerceptions: [],
+  disponibiliteDoc: null,
+  quotaGemini: { jour: "", parModele: {} },
   misesAJour: [],
   empreinteCode: {},
   majEnAttenteAvis: null,
@@ -592,7 +600,7 @@ async function marquerAvisMiseAJourDonne(majId, avisTexte = "", architectureHash
 async function initialiserCache() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite] = await Promise.all([
+    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resLivreNyx, resActes, resProjets, resPerceptions, resBiblioPause, resDispoDoc, resQuotaGem] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: [] })),
       axios.get(`${FIREBASE_DB_URL}/emotions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/etat_relationnel.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -621,7 +629,14 @@ async function initialiserCache() {
       axios.get(`${FIREBASE_DB_URL}/nyx/intention_jour.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire_erreurs.json`, { timeout: 3000 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/journal_actes.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 3000 }).catch(() => ({ data: null }))
     ]);
 
     if (resMem.data) {
@@ -673,9 +688,6 @@ async function initialiserCache() {
     if (resHistReves?.data) {
       cacheEtatProfond.historiqueReves = (Array.isArray(resHistReves.data) ? resHistReves.data : Object.values(resHistReves.data)).filter(Boolean).slice(-6);
     }
-    if (resHistReves?.data) {
-      cacheEtatProfond.historiqueReves = (Array.isArray(resHistReves.data) ? resHistReves.data : Object.values(resHistReves.data)).filter(Boolean).slice(-6);
-    }
     if (!dernierDocChatId && resChatId?.data?.chatId) {
       dernierDocChatId = Number(resChatId.data.chatId) || null;
     }
@@ -718,6 +730,31 @@ async function initialiserCache() {
     }
     if (resContinuite?.data && typeof resContinuite.data === 'object') {
       cacheEtatProfond.filContinuite = { ...cacheEtatProfond.filContinuite, ...resContinuite.data };
+    }
+    if (resLivreNyx?.data && typeof resLivreNyx.data === 'object') {
+      cacheEtatProfond.livreNyx = resLivreNyx.data;
+    }
+    if (resActes?.data) {
+      const arrActes = Array.isArray(resActes.data) ? resActes.data : Object.values(resActes.data);
+      cacheEtatProfond.journalActes = arrActes.filter(Boolean).slice(-20);
+    }
+    if (resProjets?.data) {
+      const arrProj = Array.isArray(resProjets.data) ? resProjets.data : Object.values(resProjets.data);
+      cacheEtatProfond.projetsAutonomes = arrProj.filter(Boolean).slice(-10);
+    }
+    if (resPerceptions?.data) {
+      const arrPerc = Array.isArray(resPerceptions.data) ? resPerceptions.data : Object.values(resPerceptions.data);
+      cacheEtatProfond.dernieresPerceptions = arrPerc.filter(Boolean).slice(-10);
+    }
+    if (resBiblioPause?.data) {
+      const arrPause = Array.isArray(resBiblioPause.data) ? resBiblioPause.data : Object.values(resBiblioPause.data);
+      cacheEtatProfond.bibliothequePause = arrPause.filter(Boolean).slice(-15);
+    }
+    if (resDispoDoc?.data && typeof resDispoDoc.data === 'object') {
+      cacheEtatProfond.disponibiliteDoc = resDispoDoc.data;
+    }
+    if (resQuotaGem?.data && typeof resQuotaGem.data === 'object') {
+      cacheEtatProfond.quotaGemini = resQuotaGem.data;
     }
 
     await verifierMisesAJourAuDemarrage(resEmpreinte?.data, resMaj?.data);
@@ -927,11 +964,15 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
     const maintenantMs = Date.now();
 
     // Pondération organique : renforce les souvenirs rappelés et applique une courbe d'oubli douce sur les anciens jamais rappelés
+    const gMem = cacheEtatProfond.genomeActif || null;
+    const demiVie = Math.max(15, Math.min(120, Number(gMem?.demi_vie_jours) || 45));
+    const boostRappel = Math.max(0.01, Math.min(0.12, Number(gMem?.boost_rappel) || 0.04));
+
     candidats = candidats.map(s => {
       const imp = Number(s.importance) || 0.5;
       const refDate = s.last_accessed_at || s.created_at;
       const ageJours = refDate ? Math.max(0, (maintenantMs - new Date(refDate).getTime()) / (1000 * 60 * 60 * 24)) : 0;
-      const facteurOubli = Math.exp(-ageJours / 45); // Demi-vie ~31 jours sans rappel
+      const facteurOubli = Math.exp(-ageJours / demiVie);
       const scoreEffectif = (Number(s.similarity) || 0.5) * (0.65 + 0.35 * imp * facteurOubli);
       return { ...s, _scoreEffectif: scoreEffectif };
     }).sort((a, b) => b._scoreEffectif - a._scoreEffectif);
@@ -943,7 +984,7 @@ async function fouillerMemoireVectorielle(requete, mode = 'factuel', limite = 3)
     // Renforcement asynchrone des souvenirs effectivement rappelés
     for (const s of selection) {
       if (s && s.id) {
-        const nouvelleImp = Math.min(0.98, Math.round(((Number(s.importance) || 0.5) + 0.04) * 100) / 100);
+        const nouvelleImp = Math.min(0.98, Math.round(((Number(s.importance) || 0.5) + boostRappel) * 100) / 100);
         supabase
           .from('nyx_souvenirs')
           .update({ last_accessed_at: new Date().toISOString(), importance: nouvelleImp })
@@ -1034,7 +1075,7 @@ async function piocherPenseePrete() {
 async function synchroniserCarnetDepuisWorker() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync] = await Promise.all([
+    const [resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernier_reve.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/idees_folles.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1050,7 +1091,14 @@ async function synchroniserCarnetDepuisWorker() {
       axios.get(`${FIREBASE_DB_URL}/nyx/mises_a_jour.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/intention_jour.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 2500 }).catch(() => ({ data: null })),
-      axios.get(`${FIREBASE_DB_URL}/nyx/besoin_communiquer.json`, { timeout: 2500 }).catch(() => ({ data: null }))
+      axios.get(`${FIREBASE_DB_URL}/nyx/besoin_communiquer.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/journal_actes.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/bibliotheque_pause.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/disponibilite_doc.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/quota_gemini.json`, { timeout: 2500 }).catch(() => ({ data: null }))
     ]);
     if (resLT.data && typeof resLT.data === 'object') {
       cacheEtatProfond.long_terme = { ...cacheEtatProfond.long_terme, ...resLT.data };
@@ -1110,6 +1158,34 @@ async function synchroniserCarnetDepuisWorker() {
     }
     if (resBesoinSync?.data && typeof resBesoinSync.data === 'object') {
       cacheEtatProfond.besoinCommunication = { ...cacheEtatProfond.besoinCommunication, ...resBesoinSync.data };
+    }
+    if (resHistReves?.data) {
+      cacheEtatProfond.historiqueReves = (Array.isArray(resHistReves.data) ? resHistReves.data : Object.values(resHistReves.data)).filter(Boolean).slice(-6);
+    }
+    if (resLivreSync?.data !== undefined) {
+      cacheEtatProfond.livreNyx = (resLivreSync.data && typeof resLivreSync.data === 'object') ? resLivreSync.data : null;
+    }
+    if (resActesSync?.data) {
+      const arrActes = Array.isArray(resActesSync.data) ? resActesSync.data : Object.values(resActesSync.data);
+      cacheEtatProfond.journalActes = arrActes.filter(Boolean).slice(-20);
+    }
+    if (resProjetsSync?.data) {
+      const arrProj = Array.isArray(resProjetsSync.data) ? resProjetsSync.data : Object.values(resProjetsSync.data);
+      cacheEtatProfond.projetsAutonomes = arrProj.filter(Boolean).slice(-10);
+    }
+    if (resPercSync?.data) {
+      const arrPerc = Array.isArray(resPercSync.data) ? resPercSync.data : Object.values(resPercSync.data);
+      cacheEtatProfond.dernieresPerceptions = arrPerc.filter(Boolean).slice(-10);
+    }
+    if (resPauseSync?.data) {
+      const arrPause = Array.isArray(resPauseSync.data) ? resPauseSync.data : Object.values(resPauseSync.data);
+      cacheEtatProfond.bibliothequePause = arrPause.filter(Boolean).slice(-15);
+    }
+    if (resDispoSync?.data !== undefined) {
+      cacheEtatProfond.disponibiliteDoc = (resDispoSync.data && typeof resDispoSync.data === 'object') ? resDispoSync.data : null;
+    }
+    if (resQuotaSync?.data && typeof resQuotaSync.data === 'object') {
+      cacheEtatProfond.quotaGemini = resQuotaSync.data;
     }
   } catch (e) {}
 }
@@ -1294,6 +1370,14 @@ function mettreAJourFilContinuite(patch = {}) {
   return cacheEtatProfond.filContinuite;
 }
 
+function getResumeQuotaGemini() {
+  const q = cacheEtatProfond.quotaGemini || {};
+  return {
+    jour: q.jour || obtenirCleJourParis(),
+    parModele: (q.parModele && typeof q.parModele === 'object') ? { ...q.parModele } : {}
+  };
+}
+
 module.exports = {
   VolitionLimiter,
   limiteurVolition,
@@ -1342,5 +1426,6 @@ module.exports = {
   extraireApercuCodeMisesAJour,
   marquerAvisMiseAJourDonne,
   enregistrerErreurTechnique,
-  mettreAJourFilContinuite
+  mettreAJourFilContinuite,
+  getResumeQuotaGemini
 };

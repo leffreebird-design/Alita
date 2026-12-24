@@ -87,6 +87,34 @@ const CONTRATS_MODULES = {
   'nyx_neuro.js': {
     critique: false,
     exports: ['createNeuroEngine']
+  },
+  'nyx_config.js': {
+    critique: true,
+    exports: ['PORT', 'assainirParametre', 'comparerTokenSecurise', 'obtenirHorodatageParis', 'obtenirCleJourParis', 'axiosGetHttpsPublic', 'scraperPageWeb']
+  },
+  'nyx_etat.js': {
+    critique: true,
+    exports: ['getEtatProfond', 'getMemoireCourte', 'initialiserCache', 'synchroniserCarnetDepuisWorker', 'getResumeQuotaGemini']
+  },
+  'nyx_github.js': {
+    critique: false,
+    exports: ['preparerPushGitHub', 'executerPushValide', 'annulerPushEnAttente', 'verifierExplicationClaireGitHub', 'formaterDemandeValidationTelegram', 'construireClavierValidationGitHub', 'monterRoutesGitHub']
+  },
+  'nyx_godot.js': {
+    critique: false,
+    exports: ['monterRoutesGodot', 'genererProjetGodotBase', 'collecterProjetGodotWorkspace', 'validerStatiqueProjetGodot']
+  },
+  'nyx_mesh.js': {
+    critique: false,
+    exports: ['createMeshEngine']
+  },
+  'nyx_selfheal.js': {
+    critique: false,
+    exports: ['createSelfHealEngine']
+  },
+  'nyx_counterfactual.js': {
+    critique: false,
+    exports: ['createCounterfactualEngine']
   }
 };
 
@@ -293,6 +321,7 @@ if (require.main === module) {
 
 module.exports = {
   CONTRATS_MODULES,
+  extraireExportsStatiques,
   verifierSyntaxeFichier,
   verifierContratsModules,
   scannerDependancesCirculaires,

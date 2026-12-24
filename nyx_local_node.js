@@ -18,7 +18,7 @@ const CLOUD_URL = (process.env.NYX_CLOUD_URL || 'https://alita-gsoe.onrender.com
 const TOKEN = (process.env.CRON_SECRET || '').trim();
 const NODE_ID = process.env.NYX_LOCAL_NODE_ID || `pc-${os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '')}`;
 const VRAM_GO = Number(process.env.NYX_VRAM_GO) || 3;
-const CAPABILITIES = ['map_elites_batch', 'sandbox_test', 'godot_bridge', 'godot_qa', 'lora_micro'];
+const CAPABILITIES = ['map_elites_batch', 'sandbox_test', 'godot_bridge', 'godot_qa', 'godot_qa_local', 'lora_micro'];
 
 if (!TOKEN || TOKEN.length < 32) {
   console.error('❌ CRON_SECRET manquant (min 32 car.).');
@@ -659,8 +659,316 @@ async function executerGodotQA(job) {
   }
 }
 
+function scannerProjetsGodotLocaux() {
+  const rawEnv = String(process.env.NYX_GODOT_PROJECTS || 'E:\\nyx_clean').trim();
+  const candidats = rawEnv.split(';').map(s => s.trim().replace(/^"+|"+$/g, '')).filter(Boolean);
+  const projets = [];
+  const vus = new Set();
+
+  for (const dirRaw of candidats) {
+    try {
+      const abs = path.resolve(dirRaw);
+      const key = abs.toLowerCase();
+      if (vus.has(key) || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) continue;
+      const pgFile = path.join(abs, 'project.godot');
+      if (!fs.existsSync(pgFile)) continue;
+      vus.add(key);
+
+      let mainScene = '';
+      try {
+        const pgTxt = fs.readFileSync(pgFile, 'utf8');
+        const m = pgTxt.match(/run\/main_scene\s*=\s*"([^"]+)"/);
+        if (m) mainScene = m[1];
+      } catch (e) {}
+
+      let nbFichiers = 0;
+      const compter = (d, depth = 0) => {
+        if (depth > 4 || nbFichiers >= 500) return;
+        let ents = [];
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+        for (const ent of ents) {
+          if (ent.name === '.godot' || ent.name === '.git' || ent.name === 'node_modules' || ent.name === '.import') continue;
+          const f = path.join(d, ent.name);
+          if (ent.isDirectory()) compter(f, depth + 1);
+          else if (ent.isFile()) nbFichiers++;
+        }
+      };
+      compter(abs, 0);
+
+      projets.push({
+        name: path.basename(abs),
+        path: abs,
+        nbFichiers,
+        mainScene
+      });
+    } catch (e) {}
+  }
+  return projets;
+}
+
+function copierProjetLocalVersTemp(srcDir, dstDir) {
+  const sourceFiles = {};
+  let totalTextBytes = 0;
+  const rxTexte = /\.(gd|tscn|tres|godot|cfg|gdshader)$/i;
+
+  function copierRec(curSrc, curDst, relPrefix = '', depth = 0) {
+    if (depth > 6) return;
+    fs.mkdirSync(curDst, { recursive: true });
+    const entries = fs.readdirSync(curSrc, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.name === '.godot' || ent.name === '.git' || ent.name === 'node_modules' || ent.name === '.import' || ent.name.startsWith('__nyx_qa_')) continue;
+      if (ent.isSymbolicLink()) continue;
+      const fullSrc = path.join(curSrc, ent.name);
+      const fullDst = path.join(curDst, ent.name);
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        copierRec(fullSrc, fullDst, rel, depth + 1);
+      } else if (ent.isFile()) {
+        const st = fs.statSync(fullSrc);
+        if (st.size > 25 * 1024 * 1024) continue;
+        fs.copyFileSync(fullSrc, fullDst);
+        if (rxTexte.test(ent.name) && Object.keys(sourceFiles).length < 60 && totalTextBytes + st.size <= 1500 * 1024) {
+          try {
+            const txt = fs.readFileSync(fullSrc, 'utf8');
+            sourceFiles[rel] = txt;
+            totalTextBytes += Buffer.byteLength(txt, 'utf8');
+          } catch (e) {}
+        }
+      }
+    }
+  }
+
+  copierRec(srcDir, dstDir, '', 0);
+  return sourceFiles;
+}
+
+async function executerGodotQALocal(job) {
+  const payload = job.payload || {};
+  const localPathRaw = String(payload.localPath || '').trim();
+  const dossier = String(payload.dossier || payload.name || 'nyx_clean').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const overlayFiles = (payload.overlayFiles && typeof payload.overlayFiles === 'object') ? payload.overlayFiles : null;
+
+  const autorises = scannerProjetsGodotLocaux();
+  const cible = autorises.find(p => p.path.toLowerCase() === path.resolve(localPathRaw || '__none__').toLowerCase())
+    || autorises.find(p => p.name.toLowerCase() === String(payload.name || dossier).toLowerCase());
+
+  if (!cible || !fs.existsSync(cible.path)) {
+    return {
+      ok: true,
+      result: {
+        godotFound: godotInfo.available,
+        dossier,
+        stage1Ok: false,
+        stage2Ok: false,
+        errors: [`Projet local non autorisé ou introuvable : "${localPathRaw || dossier}". Vérifie NYX_GODOT_PROJECTS.`],
+        warnings: [],
+        stats: null,
+        pixelMetrics: {},
+        screenshots: []
+      }
+    };
+  }
+
+  if (!godotInfo.available) godotInfo = detecterGodotBin();
+  if (!godotInfo.available) {
+    return {
+      ok: true,
+      result: {
+        godotFound: false,
+        dossier,
+        stage1Ok: false,
+        stage2Ok: false,
+        errors: ['Exécutable Godot 4 introuvable sur le PC local. Définis GODOT_BIN.'],
+        warnings: [],
+        stats: null,
+        pixelMetrics: {},
+        screenshots: []
+      }
+    };
+  }
+
+  if (overlayFiles) {
+    const alertesOverlay = verifierSecuriteScriptsLocal(overlayFiles);
+    if (alertesOverlay.length > 0) {
+      return {
+        ok: true,
+        result: {
+          godotFound: true,
+          godotVersion: godotInfo.version,
+          blockedSecurity: true,
+          dossier,
+          stage1Ok: false,
+          stage2Ok: false,
+          errors: alertesOverlay.map(a => `[SÉCURITÉ OVERLAY BLOQUÉE] ${a}`),
+          warnings: [],
+          stats: null,
+          pixelMetrics: {},
+          screenshots: []
+        }
+      };
+    }
+  }
+
+  const safeJobId = String(job.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const tempDir = path.join(os.tmpdir(), 'nyx_godot_qa_local', `${dossier}_${safeJobId}`);
+  const logFile1 = path.join(tempDir, '__nyx_godot_stage1.log');
+  const logFile2 = path.join(tempDir, '__nyx_godot_stage2.log');
+
+  try {
+    const sourceFiles = copierProjetLocalVersTemp(cible.path, tempDir);
+    if (overlayFiles) {
+      for (const [relRaw, content] of Object.entries(overlayFiles)) {
+        const rel = normaliserCheminSafe(relRaw);
+        if (!rel) continue;
+        const dest = path.join(tempDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, String(content ?? ''), 'utf8');
+        sourceFiles[rel] = String(content ?? '');
+      }
+    }
+
+    const alertesLocales = verifierSecuriteScriptsLocal(sourceFiles);
+    if (alertesLocales.length > 0) {
+      return {
+        ok: true,
+        result: {
+          godotFound: true,
+          godotVersion: godotInfo.version,
+          blockedSecurity: true,
+          dossier,
+          stage1Ok: false,
+          stage2Ok: false,
+          errors: alertesLocales.map(a => `[SÉCURITÉ BLOQUÉE] ${a}`),
+          warnings: [],
+          stats: null,
+          pixelMetrics: {},
+          screenshots: []
+        }
+      };
+    }
+
+    const gdFiles = Object.keys(sourceFiles).filter(k => k.toLowerCase().endsWith('.gd'));
+    console.log(`🎮 [GODOT QA LOCAL READ-ONLY] ${cible.path} -> copie temp (${Object.keys(sourceFiles).length} sources)`);
+
+    const rStage1 = await executerCommandeGodot(
+      godotInfo.bin,
+      ['--headless', '--path', tempDir, '--editor', '--quit', '--log-file', logFile1],
+      tempDir,
+      { timeoutMs: 40000, windowsHide: true }
+    );
+    const logTxt1 = fs.existsSync(logFile1) ? fs.readFileSync(logFile1, 'utf8') : '';
+    let merged1 = `${rStage1.stdout}\n${rStage1.stderr}\n${logTxt1}`;
+
+    for (const gdRel of gdFiles.slice(0, 14)) {
+      const rGd = await executerCommandeGodot(
+        godotInfo.bin,
+        ['--headless', '--path', tempDir, '--check-only', '--script', `res://${gdRel}`],
+        tempDir,
+        { timeoutMs: 12000, windowsHide: true }
+      );
+      if (rGd.exitCode !== 0 || /Parse Error|SCRIPT ERROR|ERROR:/i.test(`${rGd.stdout}\n${rGd.stderr}`)) {
+        merged1 += `\n[${gdRel}] ${rGd.stdout}\n${rGd.stderr}`;
+      }
+    }
+
+    const parsed1 = extraireErreursLog(merged1);
+    const stage1Ok = !rStage1.timedOut && parsed1.errors.length === 0;
+    let allErrors = [...parsed1.errors];
+    let allWarnings = [...parsed1.warnings];
+    if (rStage1.timedOut) allErrors.push('Timeout étape 1 (import headless Godot > 40s).');
+
+    let stage2Ok = false;
+    let stats = null;
+    const pixelMetrics = {};
+    const screenshots = [];
+
+    if (stage1Ok && !payload.headlessOnly) {
+      fs.writeFileSync(path.join(tempDir, '__nyx_qa_runner.tscn'), QA_RUNNER_TSCN, 'utf8');
+      fs.writeFileSync(path.join(tempDir, '__nyx_qa_runner.gd'), QA_RUNNER_GD, 'utf8');
+
+      const resStr = /^\d{3,4}x\d{3,4}$/.test(String(payload.resolution || '')) ? String(payload.resolution) : '640x360';
+      const rStage2 = await executerCommandeGodot(
+        godotInfo.bin,
+        [
+          '--path', tempDir,
+          '--rendering-method', 'gl_compatibility',
+          '--resolution', resStr,
+          '--position', '40,40',
+          '--quit-after', '180',
+          '--log-file', logFile2,
+          'res://__nyx_qa_runner.tscn'
+        ],
+        tempDir,
+        { timeoutMs: 55000, windowsHide: false }
+      );
+
+      const logTxt2 = fs.existsSync(logFile2) ? fs.readFileSync(logFile2, 'utf8') : '';
+      const parsed2 = extraireErreursLog(`${rStage2.stdout}\n${rStage2.stderr}\n${logTxt2}`);
+      allErrors = [...new Set([...allErrors, ...parsed2.errors])].slice(0, 25);
+      allWarnings = [...new Set([...allWarnings, ...parsed2.warnings])].slice(0, 15);
+      if (rStage2.timedOut) allErrors.push('Timeout étape 2 (rendu / runtime Godot > 55s).');
+
+      const reportPath = path.join(tempDir, '__nyx_qa_report.json');
+      if (fs.existsSync(reportPath)) {
+        try {
+          stats = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+          if (Array.isArray(stats.runner_errors) && stats.runner_errors.length > 0) {
+            allErrors = [...new Set([...allErrors, ...stats.runner_errors])].slice(0, 25);
+          }
+        } catch (eRep) {
+          allErrors.push(`Rapport QA illisible : ${eRep.message}`);
+        }
+      } else {
+        allErrors.push('Aucun rapport __nyx_qa_report.json généré pendant le runtime.');
+      }
+
+      for (const shotName of ['__nyx_qa_shot_main.png', '__nyx_qa_shot_overview.png']) {
+        const shotPath = path.join(tempDir, shotName);
+        if (!fs.existsSync(shotPath)) continue;
+        const buf = fs.readFileSync(shotPath);
+        if (buf.length > 0 && buf.length <= 2.5 * 1024 * 1024) {
+          const label = shotName.includes('overview') ? 'overview' : 'main';
+          pixelMetrics[label] = analyserPngBuffer(buf);
+          screenshots.push({
+            name: label,
+            filename: `${dossier}_${label}.png`,
+            mimeType: 'image/png',
+            data: buf.toString('base64')
+          });
+        }
+      }
+      stage2Ok = !rStage2.timedOut && Boolean(stats?.loaded) && screenshots.length > 0 && parsed2.errors.length === 0;
+    }
+
+    const inclureSrc = Boolean(payload.includeSources || !stage1Ok || !stage2Ok || allErrors.length > 0);
+    return {
+      ok: true,
+      result: {
+        godotFound: true,
+        godotVersion: godotInfo.version,
+        dossier,
+        localPath: cible.path,
+        stage1Ok,
+        stage2Ok,
+        errors: allErrors,
+        warnings: allWarnings,
+        stats,
+        pixelMetrics,
+        screenshots,
+        ...(inclureSrc ? { sourceFiles } : {}),
+        ts: Date.now()
+      }
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (eClean) {}
+  }
+}
+
 async function enregistrer() {
   godotInfo = detecterGodotBin();
+  const localProjects = scannerProjetsGodotLocaux();
   const res = await axios.post(`${CLOUD_URL}/api/mesh/register`, {
     nodeId: NODE_ID,
     role: 'local_cortex_gpu',
@@ -669,7 +977,8 @@ async function enregistrer() {
     meta: {
       godotAvailable: godotInfo.available,
       godotVersion: godotInfo.version || '',
-      platform: process.platform
+      platform: process.platform,
+      localProjects
     }
   }, { headers, timeout: 8000 });
   localClock = Math.max(localClock, Number(res.data?.clock) || 0);
@@ -689,7 +998,8 @@ async function envoyerHeartbeat() {
       meta: {
         godotAvailable: godotInfo.available,
         godotVersion: godotInfo.version || '',
-        busy: isBusy
+        busy: isBusy,
+        localProjects: scannerProjetsGodotLocaux()
       },
       deltas: [{
         key: `heartbeat:${NODE_ID}`,
@@ -721,6 +1031,49 @@ async function verifierJobs() {
     let completion;
     if (job.type === 'godot_qa') {
       completion = await executerGodotQA(job);
+    } else if (job.type === 'godot_qa_local') {
+      completion = await executerGodotQALocal(job);
+    } else if (job.type === 'map_elites_batch') {
+      try {
+        const { createGenomeEngine } = require('./nyx_genome');
+        const genEngine = createGenomeEngine({ modeShadow: true });
+        if (job.payload?.genomeState) genEngine.importerEtat(job.payload.genomeState);
+        const nbGen = Math.max(1, Math.min(80, Number(job.payload?.generations) || 20));
+        const episodes = Array.isArray(job.payload?.episodes) ? job.payload.episodes : [];
+        let lastStats = null;
+        for (let g = 0; g < nbGen; g++) {
+          lastStats = await genEngine.evoluerGeneration(episodes, { candidats: 16, sigma: 0.09 });
+        }
+        completion = {
+          ok: true,
+          result: {
+            handledBy: NODE_ID,
+            type: 'map_elites_batch',
+            generationsRun: nbGen,
+            stats: lastStats,
+            genomeState: genEngine.exporterEtat(),
+            ts: Date.now()
+          }
+        };
+      } catch (eGenLocal) {
+        completion = { ok: false, error: `MAP-Elites local KO : ${eGenLocal.message}` };
+      }
+    } else if (job.type === 'sandbox_test') {
+      try {
+        const vm = require('vm');
+        const codeTest = String(job.payload?.code || '');
+        const nomTest = String(job.payload?.filename || 'candidat.js');
+        new vm.Script(codeTest, { filename: nomTest });
+        completion = {
+          ok: true,
+          result: { handledBy: NODE_ID, type: 'sandbox_test', filename: nomTest, syntaxOk: true, ts: Date.now() }
+        };
+      } catch (eSb) {
+        completion = {
+          ok: true,
+          result: { handledBy: NODE_ID, type: 'sandbox_test', syntaxOk: false, error: eSb.message, ts: Date.now() }
+        };
+      }
     } else {
       completion = {
         ok: true,

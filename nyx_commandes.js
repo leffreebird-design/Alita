@@ -74,7 +74,10 @@ function createCommandesHandler(deps) {
     listerProjetsGodotLocaux = null,
     getResumeVoixModeles = null,
     obtenirApercuVoix = null,
-    resetReputationVoix = null
+    resetReputationVoix = null,
+    emettrePropositionPushAvecBoutons = null,
+    proposerEvolutionOuFixCode = null,
+    notifierSyncSubconscientV3 = null
   } = deps;
 
   return async function executerCommandeTelegram(chatId, texteMessageClavier) {
@@ -425,7 +428,7 @@ CONSIGNE :
       const reglesTxt = (getEtatProfond().reglesApprises || []).slice(-4).map(r => `• [${(r.domaine || "").toUpperCase()}] ${r.lecon}`).join("\n") || "_Rien de nouveau retenu_";
       const obsTxt = (getEtatProfond().obsessions || []).map(o => `• [${(o.stade || "").toUpperCase()}] ${o.texte}`).join("\n") || "_L'esprit libre, aucune obsession_";
       const convTxt = (getEtatProfond().convictions || []).map(c => `• ${c.texte}${c.cicatrice ? ` _(cicatrice : ${c.cicatrice})_` : ""}`).join("\n") || "_Aucune conviction figée_";
-      const artTxt = (getEtatProfond().artefacts || []).slice(-5).map(a => `• \`${a.nom}\` — ${a.resume}`).join("\n") || "_Rien créé récemment_";
+      const artTxt = (getEtatProfond().artefacts || []).slice(-5).map(a => `• \`${a.nom}\` — ${a.resume}${a.signedUrl ? ` ([lien](${a.signedUrl}))` : ""}`).join("\n") || "_Rien créé récemment_";
       const diagAt = diagnostiquerBienEtre();
       const bvAt = diagAt.bv;
       const intentAt = getEtatProfond().intentionDuJour;
@@ -589,7 +592,9 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       }
     }
 
-    if (/^[\/](?:projets_nyx|volition_projets)$/i.test(texteMessageClavier.trim())) {
+    if (/^[\/!](?:projets_nyx|volition_projets)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
+      const argProj = texteMessageClavier.trim().replace(/^[\/!](?:projets_nyx|volition_projets)\s*/i, '').trim();
+      await synchroniserCarnetDepuisWorker();
       let listeP = [];
       if (FIREBASE_DB_URL) {
         try {
@@ -600,19 +605,99 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         } catch (e) {}
       }
       if (listeP.length === 0) {
-        return await envoyerTelegram(chatId, "🧭 *Aucun projet autonome validé pour l'instant.* Nyx filtre sévèrement ses propres idées (seuil ≥ 72/100 et intérêt monde réel ≥ 20/30) avant d'ouvrir un chantier.");
+        listeP = (getEtatProfond().projetsAutonomes || []).filter(Boolean);
       }
+      if (listeP.length === 0) {
+        return await envoyerTelegram(chatId, "🧭 *Aucun projet autonome validé pour l'instant.* Nyx filtre sévèrement ses propres idées avant d'ouvrir un chantier.");
+      }
+
+      const arts = getEtatProfond().artefacts || [];
       const txtProjets = listeP.slice(-5).reverse().map(p => {
-        if (p.score_total !== undefined) {
-          return `• *${p.titre}* — *${p.score_total}/100* _(${p.verdict || "audit"})_ · Statut : *${p.statut || "en_cours"}* (${p.avancement || 0}%)\n  _${p.diagnostic_cash || p.plan_mvp || ""}_`;
-        }
         const etapeTxt = p.etape ? `étape ${p.etape}/4` : "";
+        const scoreTxt = p.score_total !== undefined ? ` · *${p.score_total}/100*` : "";
         const fichierTxt = p.fichier_mvp ? ` · \`${p.fichier_mvp}\`` : "";
-        const descTxt = p.plan_mvp || p.architecture || p.critere_test || "";
         const errTxt = p.tentativesDebug ? ` · debug ${p.tentativesDebug}` : "";
-        return `• *${p.titre}* — *${p.statut || "en_cours"}* (${p.avancement || 0}%${etapeTxt ? ` · ${etapeTxt}` : ""}${errTxt})${fichierTxt}\n  _${String(descTxt).slice(0, 180)}_`;
+        const artMatch = !p.signedUrl && p.fichier_mvp ? [...arts].reverse().find(a => a && a.nom === p.fichier_mvp && a.signedUrl) : null;
+        const urlFinale = p.signedUrl || artMatch?.signedUrl || "";
+        const livrTxt = p.livreTelegram ? " · ✅ livré Telegram" : (p.enAttenteLivraisonTelegram ? " · ⏳ livraison en file" : "");
+        const gitTxt = p.proposeGitHub ? " · 🔘 boutons GitHub envoyés" : "";
+        const lienTxt = urlFinale ? `\n  🔗 [Télécharger le fichier](${urlFinale})` : "";
+        const descTxt = p.plan_mvp || p.diagnostic_cash || p.architecture || "";
+        return `• *${p.titre}*${scoreTxt} — *${p.statut || "en_cours"}* (${p.avancement || 0}%${etapeTxt ? ` · ${etapeTxt}` : ""}${errTxt}${livrTxt}${gitTxt})${fichierTxt}\n  _${String(descTxt).slice(0, 180)}_${lienTxt}`;
       }).join("\n\n");
-      return await envoyerTelegram(chatId, `🚀 *PROJETS AUTONOMES DE NYX (FILTRÉS PAR LUCIDITÉ)*\n\n${txtProjets}`);
+
+      await envoyerTelegram(chatId, `🚀 *PROJETS AUTONOMES DE NYX*\n\n${txtProjets}\n\n_Astuces : \`/projets_nyx livrer\` pour recevoir les fichiers · \`/projets_nyx push\` pour afficher la fiche explicative avec les boutons **Oui / Non** de push GitHub._`);
+
+      if (/^(?:push|github|valider|boutons?)$/i.test(argProj)) {
+        if (typeof emettrePropositionPushAvecBoutons !== 'function') {
+          await envoyerTelegram(chatId, "⚠️ Générateur de fiche de validation GitHub non injecté.");
+          return;
+        }
+        const fsMod = require('fs');
+        const pathMod = require('path');
+        const candidatsTermines = listeP.filter(p => p && p.fichier_mvp && p.statut === 'termine').slice(-2);
+        if (candidatsTermines.length === 0) {
+          await envoyerTelegram(chatId, "ℹ️ Aucun projet autonome terminé prêt à être proposé sur GitHub.");
+          return;
+        }
+        let nbFiches = 0;
+        for (const p of candidatsTermines) {
+          let codeP = "";
+          try {
+            codeP = fsMod.readFileSync(pathMod.join('/tmp/nyx_workspace', pathMod.basename(p.fichier_mvp)), 'utf8');
+          } catch (e) {
+            codeP = String(p.codeSnapshot || "");
+          }
+          if (!codeP || codeP.trim().length < 40) continue;
+          const explClaire = [
+            `Projet autonome "${p.titre}" (${p.fichier_mvp}, stack ${p.stack_executable || "node"}${p.score_total !== undefined ? `, lucidité ${p.score_total}/100` : ""}).`,
+            p.plan_mvp ? `Objectif : ${p.plan_mvp}` : "",
+            (p.architecture && p.architecture !== p.plan_mvp) ? `Architecture : ${p.architecture}` : "",
+            `Validation exécution : ${String(p.derniereSortie || "OK").slice(0, 140)}`
+          ].filter(Boolean).join(" ");
+          try {
+            await emettrePropositionPushAvecBoutons(chatId, {
+              repo: process.env.GITHUB_PROJECTS_REPO || "",
+              cheminRepo: `projets_autonomes/${pathMod.basename(p.fichier_mvp)}`,
+              fichierWorkspace: pathMod.basename(p.fichier_mvp),
+              contenuDirect: codeP,
+              messageCommit: `feat(projet-autonome): ${p.titre} (${pathMod.basename(p.fichier_mvp)})`,
+              explicationNyx: explClaire
+            });
+            nbFiches++;
+          } catch (eProp) {
+            await envoyerTelegram(chatId, `⚠️ Impossible d'émettre la fiche pour \`${p.fichier_mvp}\` : ${eProp.message}`);
+          }
+        }
+        if (nbFiches === 0) {
+          await envoyerTelegram(chatId, "ℹ️ Code source absent du disque/snapshot pour ces projets.");
+        }
+        return;
+      }
+
+      if (/^(?:livrer|send|fichiers?)$/i.test(argProj)) {
+        const fsMod = require('fs');
+        const pathMod = require('path');
+        let nbEnvoyes = 0;
+        for (const p of listeP.slice(-3)) {
+          if (!p || !p.fichier_mvp) continue;
+          let codeP = "";
+          try {
+            codeP = fsMod.readFileSync(pathMod.join('/tmp/nyx_workspace', pathMod.basename(p.fichier_mvp)), 'utf8');
+          } catch (e) {
+            codeP = String(p.codeSnapshot || "");
+          }
+          if (codeP) {
+            const mimeP = String(p.fichier_mvp).endsWith('.html') ? 'text/html' : 'text/javascript';
+            await envoyerDocumentTelegram(chatId, Buffer.from(codeP, 'utf8'), pathMod.basename(p.fichier_mvp), mimeP, `🛠️ ${p.titre} (${p.statut || 'prototype'})`);
+            nbEnvoyes++;
+          }
+        }
+        if (nbEnvoyes === 0) {
+          await envoyerTelegram(chatId, "ℹ️ Aucun code source trouvé sur le disque ou en snapshot pour ces projets.");
+        }
+      }
+      return;
     }
 
     if (texteMessageClavier.startsWith('/stop_projet') || texteMessageClavier.startsWith('!stop_projet') || texteMessageClavier.toLowerCase() === 'stop') {
@@ -633,13 +718,27 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       const etat = getEtatProfond();
       const livreNyx = etat.livreNyx;
       const pauses = Array.isArray(etat.bibliothequePause) ? etat.bibliothequePause.slice(-5) : [];
-      const blocLivre = (livreNyx && (livreNyx.titre || (livreNyx.chapitres || []).length > 0))
-        ? `✍️ *${livreNyx.titre || "Sans titre"}* _(${livreNyx.genre || "libre"})_ — ${(livreNyx.chapitres || []).length} chapitre(s)\nDernier chapitre : _${(livreNyx.chapitres || []).slice(-1)[0]?.titre || "aucun"}_`
+      const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
+      const blocLivre = (livreNyx && (livreNyx.titre || chaps.length > 0))
+        ? `✍️ *${livreNyx.titre || "Sans titre"}* _(${livreNyx.genre || "libre"})_ — ${chaps.length} chapitre(s)\nDernier chapitre : _${chaps.slice(-1)[0]?.titre || "aucun"}_${livreNyx.signedUrl ? `\n🔗 [Lien Supabase](${livreNyx.signedUrl})` : ""}`
         : "_Aucun chapitre rédigé par Nyx pour le moment._";
       const blocPauses = pauses.length > 0
         ? `\n\n🔖 *Marque-pages en pause :*\n${pauses.map(p => `• *${p.titre}* (${p.progression}) — _${p.raison || "pause"}_`).join("\n")}`
         : "";
-      return await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocPauses}`);
+      await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocPauses}`);
+      if (chaps.length > 0) {
+        const mdLivre = `# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps
+          .map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`)
+          .join("\n\n---\n\n");
+        await envoyerDocumentTelegram(
+          chatId,
+          Buffer.from(mdLivre, "utf8"),
+          "livre_nyx.md",
+          "text/markdown",
+          `📖 Manuscrit complet : ${livreNyx.titre || "Livre de Nyx"} (${chaps.length} chapitre(s))`
+        );
+      }
+      return;
     }
 
     if (/^[\/!](?:dispo|disponibilite)$/i.test(texteMessageClavier.trim())) {
@@ -687,32 +786,75 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
     }
 
     if (/^[\/!](?:evol|evolution|neuro|genome)(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
-      const argEvol = texteMessageClavier.trim().replace(/^[\/!](?:evol|evolution|neuro|genome)\s*/i, '').trim().toLowerCase();
+      const argEvolBrut = texteMessageClavier.trim().replace(/^[\/!](?:evol|evolution|neuro|genome)\s*/i, '').trim();
+      const argEvol = argEvolBrut.toLowerCase();
       if (argEvol === 'step') {
         if (!nyxGenome || !nyxEpisodes) {
           return await envoyerTelegram(chatId, "⚠️ Moteurs V3 (`nyx_genome.js` / `nyx_episodes.js`) non chargés en mémoire.");
         }
         const resGen = await nyxGenome.evoluerGeneration(nyxEpisodes.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }));
+        if (typeof notifierSyncSubconscientV3 === 'function') notifierSyncSubconscientV3();
         return await envoyerTelegram(chatId, `🧬 *Génération MAP-Elites #${resGen.generation} exécutée*\n• Niches : ${resGen.cellulesActives}/${resGen.totalCellules} (+${resGen.ajouts} amélioration(s))\n• Fitness max : ${resGen.meilleureFitness} · Actuelle : ${resGen.fitnessActuelle} · Shadow : ${resGen.modeShadow ? 'oui' : 'non'}`);
+      }
+      if (/^(?:reve|contrefactuel|counterfactual)$/i.test(argEvol)) {
+        if (!nyxCounterfactual || !nyxEpisodes) {
+          return await envoyerTelegram(chatId, "⚠️ Moteur contrefactuel (`nyx_counterfactual.js`) non chargé.");
+        }
+        await afficherFrappeTelegram(chatId);
+        const resCf = await nyxCounterfactual.executerReveContrefactuel(nyxEpisodes.echantillonnerReplay({ taille: 16, ratioRecent: 0.75 }), getEtatProfond());
+        if (!resCf) return await envoyerTelegram(chatId, "ℹ️ Pas assez d'épisodes récents en mémoire pour un rejeu contrefactuel.");
+        if (typeof notifierSyncSubconscientV3 === 'function') notifierSyncSubconscientV3();
+        const mutTxt = resCf.mutationValidee
+          ? `\n• *Mutation de prompt validée (${resCf.mutationValidee.cible}, score ${resCf.mutationValidee.metrics?.score}) :* _« ${resCf.mutationValidee.fragment} »_`
+          : "\n• _Aucune mutation de prompt retenue sur ce passage._";
+        return await envoyerTelegram(chatId, `🧪 *Rejeu contrefactuel terminé*\n• *Variante :* ${resCf.variante || 'N/A'}\n• *Leçon :* _${resCf.lecon || 'N/A'}_${mutTxt}`);
+      }
+      if (/^code\s+/i.test(argEvolBrut)) {
+        if (typeof proposerEvolutionOuFixCode !== 'function') {
+          return await envoyerTelegram(chatId, "⚠️ Pipeline d'évolution de code en sandbox non injecté.");
+        }
+        const specCode = argEvolBrut.replace(/^code\s+/i, '').trim();
+        const partsCode = specCode.split('|').map(s => s.trim()).filter(Boolean);
+        if (partsCode.length < 2) {
+          return await envoyerTelegram(chatId, "⚠️ Format attendu : `/evol code <fichier.js> | <évolution précise à coder>`\n_(Vérifié en sandbox par `nyx_selfheal` + `nyx_immunite`, puis soumis avec explication claire et boutons Oui / Non)._");
+        }
+        await envoyerTelegram(chatId, `🧬 _Évolution en cours dans le bac à sable sur \`${partsCode[0]}\` (vérification syntaxe + contrats d'exports + zéro suppression)..._`);
+        await afficherFrappeTelegram(chatId);
+        try {
+          await proposerEvolutionOuFixCode({
+            mode: 'evolution',
+            cible: partsCode[0],
+            objectifOuErreur: partsCode.slice(1).join(' | '),
+            chatId
+          });
+          return;
+        } catch (eEvolCode) {
+          return await envoyerTelegram(chatId, `⚠️ Évolution rejetée ou impossible : ${eEvolCode.message}`);
+        }
       }
       if ((argEvol === 'shadow off' || argEvol === 'actif') && nyxGenome) {
         nyxGenome.setModeShadow(false);
         if (nyxNeuro) nyxNeuro.setModeShadow(false);
         await nyxGenome.persisterAsync();
-        return await envoyerTelegram(chatId, "⚡ *Mode SHADOW désactivé* : MAP-Elites et CTRNN modulent désormais les seuils actifs.");
+        if (typeof notifierSyncSubconscientV3 === 'function') notifierSyncSubconscientV3();
+        return await envoyerTelegram(chatId, "⚡ *Mode SHADOW désactivé* : MAP-Elites et CTRNN modulent désormais les seuils actifs (Cortex + Subconscient).");
       }
       if ((argEvol === 'shadow on' || argEvol === 'shadow') && nyxGenome) {
         nyxGenome.setModeShadow(true);
         if (nyxNeuro) nyxNeuro.setModeShadow(true);
         await nyxGenome.persisterAsync();
+        if (typeof notifierSyncSubconscientV3 === 'function') notifierSyncSubconscientV3();
         return await envoyerTelegram(chatId, "🛡️ *Mode SHADOW activé* : MAP-Elites et CTRNN observent sans écraser les seuils historiques.");
       }
       if (argEvol === 'rollback' && nyxGenome) {
         const okRb = nyxGenome.rollback();
-        if (okRb) await nyxGenome.persisterAsync();
+        if (okRb) {
+          await nyxGenome.persisterAsync();
+          if (typeof notifierSyncSubconscientV3 === 'function') notifierSyncSubconscientV3();
+        }
         return await envoyerTelegram(chatId, okRb ? "↩️ *Rollback génome effectué* vers le dernier état sain." : "⚠️ Aucun génome sain de repli vérifié.");
       }
-      const lignes = ["🧬 *ÉTAT ÉVOLUTIF DE NYX (V3)*"];
+      const lignes = ["🧬 *ÉTAT ÉVOLUTIF DE NYX (V3 — CORTEX + SUBCONSCIENT)*"];
       if (nyxEpisodes && typeof nyxEpisodes.getResume === 'function') {
         const rEp = nyxEpisodes.getResume();
         lignes.push(`• *Épisodes :* ${rEp.totalRam} en RAM · ${rEp.liensCausaux} lien(s) causal(aux) · ${rEp.modelesSuivis} modèle(s) suivis (${rEp.ouverts} circuit(s) ouvert(s))`);
@@ -731,7 +873,11 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       } else {
         lignes.push("• *CTRNN + Hebb :* _module non câblé (`nyx_neuro.js`)_");
       }
-      lignes.push("\n_Commandes : `/evol step` · `/evol shadow on|off` · `/evol rollback` · `/relais`_");
+      if (nyxCounterfactual && typeof nyxCounterfactual.getResume === 'function') {
+        const rCf = nyxCounterfactual.getResume();
+        lignes.push(`• *Contrefactuel :* ${rCf.fragmentsActifs} fragments actifs · ${rCf.mutationsValidees} mutation(s) validée(s)${rCf.derniereMutation ? ` (dernier: \`${rCf.derniereMutation.cible}\`)` : ""}`);
+      }
+      lignes.push("\n_Commandes : `/evol step` · `/evol reve` · `/evol code <fichier.js> | <objectif>` · `/evol shadow on|off` · `/evol rollback` · `/selfheal fix`_");
       return await envoyerTelegram(chatId, lignes.join("\n"));
     }
 
@@ -810,8 +956,13 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       if (!nyxMesh) return await envoyerTelegram(chatId, "⚠️ Module `nyx_mesh.js` non chargé.");
       const argMesh = texteMessageClavier.trim().replace(/^[\/!]mesh\s*/i, '').trim().toLowerCase();
       if (argMesh === 'job') {
-        const j = nyxMesh.creerJob('map_elites_batch', { generations: 25, requestedAt: Date.now() });
-        return await envoyerTelegram(chatId, `🧩 *Job Mesh créé :* \`${j.id}\` (${j.type}) — en attente d'un nœud local PC.`);
+        const j = nyxMesh.creerJob('map_elites_batch', {
+          generations: 25,
+          genomeState: nyxGenome ? nyxGenome.exporterEtat() : null,
+          episodes: nyxEpisodes ? nyxEpisodes.echantillonnerReplay({ taille: 64, ratioRecent: 0.7 }) : [],
+          requestedAt: Date.now()
+        });
+        return await envoyerTelegram(chatId, `🧩 *Job Mesh MAP-Elites créé :* \`${j.id}\` (25 générations + épisodes réels) — dès que ton PC le termine, l'archive évoluée est réimportée automatiquement.`);
       }
       const rM = nyxMesh.getResume();
       const listeN = rM.nodes.length
@@ -820,13 +971,34 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, `🌐 *NYX MESH (FÉDÉRATION CLOUD/LOCAL)*\n• Horloge CRDT : ${rM.clock} · Clés : ${rM.crdtKeys}\n• Jobs : ${rM.jobs.pending} en attente · ${rM.jobs.running} en cours · ${rM.jobs.done} terminés\n${listeN}\n\n_Astuce : \`/mesh job\` pour pousser un calcul lourd vers le PC._`);
     }
 
-    if (/^[\/!]selfheal$/i.test(texteMessageClavier.trim())) {
+    if (/^[\/!]selfheal(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
       if (!nyxSelfHeal) return await envoyerTelegram(chatId, "⚠️ Module `nyx_selfheal.js` non chargé.");
+      const argSh = texteMessageClavier.trim().replace(/^[\/!]selfheal\s*/i, '').trim();
+      if (/^(?:fix|reparer|réparer|auto)(?:\s+|$)/i.test(argSh)) {
+        if (typeof proposerEvolutionOuFixCode !== 'function') {
+          return await envoyerTelegram(chatId, "⚠️ Pipeline d'auto-réparation non injecté.");
+        }
+        const resteSh = argSh.replace(/^(?:fix|reparer|réparer|auto)\s*/i, '').trim();
+        const partsSh = resteSh ? resteSh.split('|').map(s => s.trim()).filter(Boolean) : [];
+        await envoyerTelegram(chatId, "🩺 _Diagnostic & synthèse d'un correctif vérifié en bac à sable (`nyx_selfheal` + `nyx_immunite`)..._");
+        await afficherFrappeTelegram(chatId);
+        try {
+          await proposerEvolutionOuFixCode({
+            mode: 'selfheal',
+            cible: partsSh[0] || '',
+            objectifOuErreur: partsSh.slice(1).join(' | ') || '',
+            chatId
+          });
+          return;
+        } catch (eShFix) {
+          return await envoyerTelegram(chatId, `⚠️ Auto-réparation non émise : ${eShFix.message}`);
+        }
+      }
       const rap = nyxSelfHeal.auditerErreursRecurrentes();
       const errs = rap.erreursRecurrentes.length
         ? rap.erreursRecurrentes.map(e => `• [${e.contexte}] (${e.occurrences}x) ${e.erreur}`).join('\n')
         : '• _Aucune erreur récurrente détectée._';
-      return await envoyerTelegram(chatId, `🩺 *AUTO-RÉPARATION & INVARIANTS*\n• Statut : *${rap.statut.toUpperCase()}* · Immunité : ${rap.scoreImmunite ?? 'N/A'}/100\n${errs}`);
+      return await envoyerTelegram(chatId, `🩺 *AUTO-RÉPARATION & INVARIANTS*\n• Statut : *${rap.statut.toUpperCase()}* · Immunité : ${rap.scoreImmunite ?? 'N/A'}/100\n${errs}\n\n_Astuce : \`/selfheal fix\` pour générer un correctif vérifié sur la principale erreur récurrente (ou \`/selfheal fix <fichier.js> | <bug>\`), soumis avec boutons **Oui / Non**._`);
     }
 
     if (/^[\/!]godot$/i.test(texteMessageClavier.trim())) {

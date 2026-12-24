@@ -173,6 +173,9 @@ function createMeshEngine(deps = {}) {
         purgedFromRam: true
       }));
     }
+    if (clone.sourceFiles && typeof clone.sourceFiles === 'object') {
+      clone.sourceFiles = { count: Object.keys(clone.sourceFiles).length, purgedFromRam: true };
+    }
     return clone;
   }
 
@@ -189,10 +192,10 @@ function createMeshEngine(deps = {}) {
     };
 
     job.result = allegementResultatEnRam(result);
-    if (job.payload && job.payload.files) {
+    if (job.payload && (job.payload.files || job.payload.overlayFiles)) {
       job.payload = {
         dossier: job.payload.dossier || '',
-        nbFichiers: Object.keys(job.payload.files).length,
+        nbFichiers: Object.keys(job.payload.files || job.payload.overlayFiles || {}).length,
         attempt: job.payload.attempt || 1,
         purgedFromRam: true
       };
