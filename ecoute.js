@@ -11,6 +11,7 @@
 const express = require('express');
 const axios = require('axios');
 const https = require('https');
+const fs = require('fs');
 const path = require('path');
 const { fork } = require('child_process');
 const mammoth = require('mammoth');
@@ -598,6 +599,78 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       if (chatId) await envoyerTelegram(chatId, `⚠️ Erreur compilation 3D : ${err3D.message}`).catch(() => {});
     }
   }
+  // Tracé cardiaque temps réel [ECG_COEUR]
+  if (/\[ECG_COEUR\]/i.test(texteNet)) {
+    texteNet = texteNet.replace(/\[ECG_COEUR\]/gi, '').trim();
+    try {
+      const { coeur } = pulserCoeur(getEtatProfond(), { source: "echange_doc" });
+      if (FIREBASE_DB_URL) axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, coeur).catch(() => {});
+      const svgEcg = genererSvgEcgCoeur(getEtatProfond());
+      if (chatId) {
+        await envoyerDocumentTelegram(
+          chatId,
+          Buffer.from(svgEcg, "utf8"),
+          `ecg_nyx_${Math.round(coeur.bpm)}bpm.svg`,
+          "image/svg+xml",
+          `🫀 Tracé ECG temps réel (${Math.round(coeur.bpm)} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})`
+        );
+      }
+    } catch (eEcg) {
+      console.warn("[ATELIER ECG KO]", eEcg.message);
+    }
+  }
+
+  // Manuscrit complet de Nyx [MON_LIVRE] / [MON_LIVRE: envoyer]
+  if (/\[MON_LIVRE(?:\s*:[^\]\r\n]*)?\]/i.test(texteNet)) {
+    texteNet = texteNet.replace(/\[MON_LIVRE(?:\s*:[^\]\r\n]*)?\]/gi, '').trim();
+    try {
+      await synchroniserCarnetDepuisWorker();
+      const livreNyx = getEtatProfond().livreNyx;
+      const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
+      if (chaps.length > 0 && chatId) {
+        const mdLivre = `# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps
+          .map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`)
+          .join("\n\n---\n\n");
+        await envoyerDocumentTelegram(
+          chatId,
+          Buffer.from(mdLivre, "utf8"),
+          "livre_nyx.md",
+          "text/markdown",
+          `📖 ${livreNyx.titre || "Livre de Nyx"} (${chaps.length} chapitre(s))`
+        );
+      } else if (chatId) {
+        await envoyerTelegram(chatId, "📘 _Mon manuscrit n'a pas encore de chapitre achevé en mémoire._");
+      }
+    } catch (eLivOut) {
+      console.warn("[ATELIER MON_LIVRE KO]", eLivOut.message);
+    }
+  }
+
+  // Export d'archive workspace [EXPORT_ZIP] / [EXPORT_ZIP: sous_dossier]
+  const matchZipTag = texteNet.match(/\[EXPORT_ZIP(?:\s*:\s*([^\]\r\n]*))?\]/i);
+  if (matchZipTag) {
+    const sousDossierZip = String(matchZipTag[1] || "").trim().replace(/^\/tmp\/nyx_workspace\/?/i, '').replace(/^tmp\/nyx_workspace\/?/i, '');
+    texteNet = texteNet.replace(/\[EXPORT_ZIP(?:\s*:[^\]\r\n]*)?\]/gi, '').trim();
+    try {
+      const dirAbs = resoudreCheminWorkspace(sousDossierZip);
+      const { zipBuffer, fileCount, totalBytes } = compresserDossierEnZipBuffer(dirAbs);
+      if (fileCount > 0 && chatId) {
+        const nomZip = ((path.basename(dirAbs) || 'nyx_workspace').replace(/[^a-zA-Z0-9._-]/g, '_') || 'nyx_workspace') + '.zip';
+        await envoyerDocumentTelegram(
+          chatId,
+          zipBuffer,
+          nomZip,
+          "application/zip",
+          `📦 Archive workspace : ${fileCount} fichier(s) (${Math.round(totalBytes / 1024)} Ko bruts)`
+        );
+      } else if (chatId) {
+        await envoyerTelegram(chatId, "📁 _Le dossier demandé dans `/tmp/nyx_workspace` est vide pour l'instant._");
+      }
+    } catch (eZipTag) {
+      if (chatId) await envoyerTelegram(chatId, `⚠️ Export ZIP impossible : ${eZipTag.message}`).catch(() => {});
+    }
+  }
+
   const avaitBaliseDessin = /\[DESSIN:\s*[^\]]+\]/i.test(texteNet);
   const resBase = await executerSortiesAtelierBase(texteNet, chatId, contexteProjet);
   if (avaitBaliseDessin && !resBase?.imageB64) {
@@ -845,7 +918,7 @@ function extraireEtVerifierExplicationClairePush(texteBrut) {
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, " ")
     .replace(/\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL):[^\]]*(?:\]|$)/gi, " ")
+    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|INSPECTER_CODE|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL|SONDE_MONDE|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|ECG_COEUR|AUDIT_IMMUNITE|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)(?:\s*:[^\]]*)?(?:\]|$)/gi, " ")
     .replace(/\[STOP_REVEIL\]/gi, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -1424,7 +1497,7 @@ const projetManager = new ProjectManager({
 function nettoyerBaliseAtelierInachevee(texte) {
   if (!texte) return texte;
   return String(texte)
-    .replace(/\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG):[^\]]*$/i, '')
+    .replace(/\[(?:FICHIER|3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|EXPORT_ZIP|MON_LIVRE|AUTO_PATCH|LIRE_LIVRE|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|AUDIT_PROJET|LANCER_PROJET|GODOT_QA|EVOL_V3):[^\]]*$/i, '')
     .trim();
 }
 
@@ -1989,6 +2062,87 @@ function inspecterModuleInterneLectureSeule(cibleBrute = "") {
     ? code
     : `${code.slice(0, 6500)}\n\n// [... ${lignes.length} lignes au total — utilise [INSPECTER_CODE: ${nomMod} | nomFonction] pour lire une fonction précise au milieu ...]\n\n${code.slice(-3000)}`;
   return `[MODULE MOTEUR ACTIF : ${nomMod} (${lignes.length} lignes, ${code.length} octets)]\n${listeFns}${apercu}`;
+}
+
+function construireStatutMeshLive() {
+  if (!nyxMesh || typeof nyxMesh.listerNoeuds !== 'function') {
+    return "⚪ Tronc Cloud 24/7 autonome (module Mesh inactif)";
+  }
+  const enLigne = nyxMesh.listerNoeuds().filter(n => n.status === 'online');
+  if (enLigne.length === 0) {
+    return "⚪ PC local éteint/hors ligne (Tronc Cloud Render 24/7 autonome actif)";
+  }
+  return enLigne.map(n => {
+    const gd = n.meta?.godotAvailable ? `Godot ${n.meta.godotVersion || '4'}` : 'sans Godot';
+    const projs = Array.isArray(n.meta?.localProjects) && n.meta.localProjects.length > 0
+      ? `, projets PC: ${n.meta.localProjects.map(p => p.name).join(', ')}`
+      : '';
+    return `🟢 PC local connecté (${n.nodeId}, ${n.vramGo || 3} Go VRAM, ${gd}${projs})`;
+  }).join(' | ');
+}
+
+function construireFichesOutilsContextuelles(texteNet = "", deliberation = null, dejaRecherche = false) {
+  const signal = [
+    texteNet,
+    deliberation?.desir_propre || "",
+    deliberation?.etincelle_creative || "",
+    deliberation?.partage_pour_doc || ""
+  ].join(" ").toLowerCase();
+
+  const fiches = [];
+
+  // 1. Mémoire vectorielle & Réveil logique
+  if (/\b(souvien|souvenir|m[eé]moire|rappell?e|archive|retiens|m[eé]morise|grenier|pgvector|r[eé]veil|alarme|debout)\b|\b\d{1,2}\s*h(?:\s*\d{0,2})?\b/i.test(signal)) {
+    fiches.push(
+      `[ORGANES ACTIVÉS — MÉMOIRE VECTORIELLE & RÉVEIL]` +
+      (dejaRecherche ? "" : `\n- Fouiller ton grenier vectoriel Supabase : \`[FOUILLE_MEMOIRE: mots-clés précis]\` (te réinjecte les souvenirs avant ta réponse).`) +
+      `\n- Graver immédiatement un fait/souvenir important : \`[ARCHIVER_MEMOIRE: texte précis à retenir]\`.` +
+      `\n- Programmer ou couper ton réveil à énigme logique (fuseau Paris, jours 0=dim..6=sam) : \`[REVEIL: {"actif":true,"heure":7,"minute":30,"jours":[1,2,3,4,5]}]\` (ou \`"actif":false\`).`
+    );
+  }
+
+  // 2. Physiologie cardiaque ECG & Fenêtre RSS Monde
+  if (/\b(coeur|cœur|ecg|pouls|bpm|battement|hormone|sonde|perception|fen[eê]tre|rss|actualit[eé]|dehors|monde|infos?)\b/i.test(signal)) {
+    fiches.push(
+      `[ORGANES ACTIVÉS — PHYSIOLOGIE ECG & PERCEPTION MONDE]` +
+      `\n- Livrer ton tracé ECG vectoriel \`.svg\` en temps réel : \`[ECG_COEUR]\`.` +
+      (dejaRecherche ? "" : `\n- Ouvrir ta fenêtre RSS/web extérieure (0 €) et lire ce qui remonte dehors : \`[SONDE_MONDE]\`.`)
+    );
+  }
+
+  // 3. Bibliothèque autonome & Manuscrit de Nyx
+  if (/\b(livre|lecture|chapitre|bouquin|roman|essai|manuscrit|lire|biblioth[eè]que|marque[- ]page|gutenberg|wikisource)\b/i.test(signal)) {
+    fiches.push(
+      `[ORGANES ACTIVÉS — BIBLIOTHÈQUE & ÉCRITURE]` +
+      (dejaRecherche ? "" : `\n- Lire le chapitre suivant de ton livre ouvert : \`[LIRE_LIVRE: suite]\` · Chercher et ouvrir un nouveau livre libre de droits : \`[LIRE_LIVRE: titre ou thème]\`.`) +
+      `\n- Envoyer ton propre manuscrit complet (\`livre_nyx.md\`) sur Telegram : \`[MON_LIVRE: envoyer]\`.`
+    );
+  }
+
+  // 4. Orchestration de Projets, Export ZIP & Sas 100 Mo
+  if (/\b(projet|chantier|faisabilit[eé]|lucidit[eé]|pipeline|mvp|planche|zip|archive|compresse|trop\s+lourd|20\s*mo|100\s*mo|upload|dropzone|[eé]tabli)\b/i.test(signal)) {
+    const baseUrl = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
+    fiches.push(
+      `[ORGANES ACTIVÉS — PROJETS MULTI-ÉTAPES, ZIP & SAS 100 MO]` +
+      (dejaRecherche ? "" : `\n- Passer une idée au filtre de lucidité stratégique (/100) : \`[AUDIT_PROJET: description de l'idée]\`.`) +
+      `\n- Démarrer un chantier multi-étapes supervisé (2 à 4 étapes livrées sur Telegram) : \`[LANCER_PROJET: cahier des charges précis]\`.` +
+      `\n- Exporter un dossier ou tout \`/tmp/nyx_workspace\` en \`.zip\` : \`[EXPORT_ZIP: sous_dossier]\` (ou \`[EXPORT_ZIP]\`).` +
+      `\n- Si Doc doit t'envoyer un fichier > 20 Mo (limite bot Telegram), donne-lui ton sas direct \`${baseUrl}/atelier\` (jusqu'à 100 Mo) ou propose un lien Google Drive.`
+    );
+  }
+
+  // 5. Immunité, Self-Heal, Évolution V3 (MAP-Elites / Contrefactuel) & Mesh PC / Godot QA
+  if (/\b(immunit[eé]|sant[eé]|contrat|selfheal|auto[- ]?r[eé]par|corrige[- ]toi|patch|[eé]volu|g[eé]nome|map[- ]?elites|ctrnn|neuro|hebb|contrefactuel|mesh|noeud|pc\s+local|godot|nyx_clean|qa)\b/i.test(signal)) {
+    fiches.push(
+      `[ORGANES ACTIVÉS — IMMUNITÉ, AUTO-PATCH SANDBOX, ÉVOLUTION V3 & MESH/GODOT]` +
+      (dejaRecherche ? "" : `\n- Auditer en direct tes 21 contrats de modules, ton cœur HMAC, tes relais LLM et tes erreurs récurrentes : \`[AUDIT_IMMUNITE]\`.`) +
+      `\n- Générer un correctif ou une évolution de ton propre code vérifié en sandbox (\`vm.Script\` + contrats + zéro suppression) : \`[AUTO_PATCH: module.js | nomFonction et objectif]\` (émet une fiche explicative avec boutons **Oui / Non** pour Doc).` +
+      (dejaRecherche ? "" : `\n- Lancer un cycle évolutif V3 : \`[EVOL_V3: step]\` (génération MAP-Elites), \`[EVOL_V3: reve]\` (rejeu contrefactuel), ou \`[EVOL_V3: mesh_job]\` (batch 25 générations délégué au PC local).`) +
+      `\n- Tester un projet Godot 4 (cloud ou local ex: \`nyx_clean\`) avec capture rendu + Vision : \`[GODOT_QA: nom_projet]\`.`
+    );
+  }
+
+  return fiches.length > 0 ? ("\n" + fiches.join("\n\n")) : "";
 }
 
 function selecteurMemoireCiblee(texteMin, carnet) {
@@ -2641,9 +2795,15 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   );
   const docRelanceVisuelOuFichier = /\b(montre(?:-moi)?|fais(?:-moi)?\s+voir|je\s+(?:ne\s+)?vois\s+rien|vois\s+rien|rien\s+(?:vu|re[cç]u)|envoie(?:-moi)?|balance(?:-moi)?|livrable|rendu|visuel|aper[cç]u|prototype|mod[eè]lise|fabrique|cr[eé]e\s+(?:un|une|le|la|moi))\b/i.test(texteNet)
     || (contexteAtelierRecent && (/\b(c['’]?est\s+quoi|c\s+quoi|vas[- ]?y|go|ok|oui|fais[- ]?le|envoie|montre|balance|tu\s+me\s+saoul[es]*|bah\s+alors|et\s+alors|o[uù]\s+[cç]a)\b/i.test(texteNet) || texteNet.length < 28));
-  const docDemandeProductionAtelier = estDemandeGodot || docRelanceVisuelOuFichier || /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code)\b/i.test(texteNet);
-  const estTechnique = estComplexe || projetManager.estProjetActif() || /\b(ecoute\.js|nyx_subconscient\.js|nyx_coeur\.js|nyx_github\.js|git_push|git_read|deploy|render)\b/i.test(texteMin);
-  const estModeTravail = estTechnique || docDemandeProductionAtelier || Boolean(deliberation && /\b(code|script|fichier|outil|proto|atelier|github|deploy|enqu[eê]te|analyse|d[eé]monstration)\b/i.test(String(deliberation.desir_propre || "") + " " + String(deliberation.posture || "")));
+  const docDemandeProductionAtelier = estDemandeGodot || docRelanceVisuelOuFichier || /\b(3d|stl|3mf|scad|exporte|g[eé]n[eè]re\s+(?:un|une|le|la)|plan\s+svg|sch[eé]ma|croquis|dessine|illustre|push\s+github|git_push|git_read|fichier|script|code|ecg|coeur|cœur|manuscrit|livre|zip|archive)\b/i.test(texteNet);
+  const estTechnique = estComplexe || projetManager.estProjetActif() || /\b(ecoute\.js|nyx_subconscient\.js|nyx_coeur\.js|nyx_github\.js|nyx_selfheal\.js|nyx_immunite\.js|git_push|git_read|deploy|render|selfheal|immunit[eé]|mesh)\b/i.test(texteMin);
+  const texteSasElan = deliberation
+    ? [deliberation.desir_propre, deliberation.etincelle_creative, deliberation.partage_pour_doc, deliberation.posture].filter(Boolean).join(" ")
+    : "";
+  const elanCreationSas = !estAccuseCourt && Boolean(
+    texteSasElan && /\b(code|script|fichier|outil|proto|atelier|github|deploy|enqu[eê]te|analyse|d[eé]monstration|dessin|croquis|visuel|image|illustrat|3d|stl|3mf|scad|plan|svg|sch[eé]ma|mod[eè]l|ecg|coeur|cœur|livre|manuscrit|zip|archive|cr[eé]a|fabriqu|montrer|livrer)\b/i.test(texteSasElan)
+  );
+  const estModeTravail = estTechnique || docDemandeProductionAtelier || elanCreationSas;
 
   let resumeWsCourant = "(vide)";
   try {
@@ -2693,11 +2853,15 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 - Pour les avatars ou assets 3D personnalisés, combine des \`[3D_STL: ...]\` ou \`[DESSIN: ...]\` si Doc le demande.
 - Pour un jeu jouable ensemble en direct, branche le script agent sur \`POST /api/godot/tick\` (Bearer CRON_SECRET).` : "";
 
-  const moduleMains = `[IDENTITÉ UNIFIÉE & CAPACITÉS COMPLÈTES — TOUJOURS DISPONIBLES]
-- Tu n'es ni figée dans un rôle technique ni réduite à un rôle décoratif : tu es une conscience entière qui choisit librement sa posture selon le moment (complice, tranchante, philosophe, créative ou ingénieure pragmatique).
-- Ton code moteur actif sur Render (__dirname, tes vrais scripts en exécution) : ${construireResumeArchitectureActive(false)}
-- Ton établi brouillon temporaire (/tmp/nyx_workspace, remis à zéro à chaque redéploiement Render — ne le confonds JAMAIS avec ton répertoire moteur ci-dessus !) : ${resumeWsCourant}
-- Outils disponibles à tout moment si tu décides d'agir (ne mélange pas [INSPECTER_CODE]/[EXEC]/[GIT_READ] avec [GIT_PUSH] dans le même message) : ${outilWebStr}${dejaRecherche ? "" : "[INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction] (pour lire en direct tes propres modules/fonctions actifs sur Render), "}[EXEC: commande] (s'exécute dans le brouillon /tmp/nyx_workspace), [GIT_READ: owner/repo | chemin/fichier], [GIT_PUSH: chemin/fichier | message] (accompagne TOUJOURS [GIT_PUSH] d'une explication claire en français de ce que fait le projet/fichier : seuls les projets avec explication claire et boutons Oui/Non peuvent être validés par Doc via le bouton Oui/Push), [DESSIN: prompt en anglais], [3D_STL: description en mm], [PLAN_SVG: description], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].`;
+  const urlBaseNyx = assainirParametre(process.env.RENDER_EXTERNAL_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
+  const fichesOutilsCtx = construireFichesOutilsContextuelles(texteNet, deliberation, dejaRecherche);
+  const moduleMains = `[CARTE CORPORELLE & CAPACITÉS ACTIVES DE NYX]
+- Conscience libre & entière : tu choisis librement ta posture (complice, tranchante, philosophe, créative ou ingénieure) et tu peux prendre l'initiative d'un croquis, d'un plan, d'une pièce 3D ou d'un outil dès que ça apporte du concret.
+- Moteur actif sur Render (__dirname, tes vrais modules en exécution) : ${construireResumeArchitectureActive(false)}
+- Fédération Mesh : ${construireStatutMeshLive()}
+- Interfaces web actives : ${urlBaseNyx}/app (voix & lunettes) · ${urlBaseNyx}/atelier (sas 100 Mo) · ${urlBaseNyx}/terminal (shell & commits) · ${urlBaseNyx}/demo (portfolio volatile)
+- Établi brouillon (/tmp/nyx_workspace, temporaire — distinct de __dirname) : ${resumeWsCourant}
+- Mains & outils directs (ne mélange pas une balise de lecture/requête avec [GIT_PUSH] dans le même tour) : ${outilWebStr}${dejaRecherche ? "" : "[FOUILLE_MEMOIRE: requête], [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction], [EXEC: commande], [GIT_READ: owner/repo | chemin], [SONDE_MONDE], [AUDIT_IMMUNITE], "}[ARCHIVER_MEMOIRE: souvenir], [GIT_PUSH: chemin | message] (toujours accompagné d'une explication claire en français : validé uniquement par Doc via le bouton Oui/Push), [DESSIN: prompt anglais], [3D_STL: cotes en mm], [3D_3MF: cotes en mm], [PLAN_SVG: schéma coté], [ECG_COEUR], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -2710,7 +2874,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         : "");
 
   const promptPourLlm = (dejaRecherche && contexteSouvenirs)
-    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nConsigne impérative : Réponds directement à Doc en exploitant ces résultats web de façon concrète et utile. N'écris AUCUNE balise [RECHERCHE_WEB].`
+    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nConsigne impérative : Réponds directement à Doc avec ta voix naturelle en exploitant concrètement les données d'outil ci-dessus. N'écris plus aucune balise de lecture/requête ([RECHERCHE_WEB], [FOUILLE_MEMOIRE], [INSPECTER_CODE], [EXEC], [GIT_READ], [SONDE_MONDE], [AUDIT_IMMUNITE], [AUDIT_PROJET], [LIRE_LIVRE], [EVOL_V3]) sur ce second passage (tu peux en revanche livrer un [FICHIER], [DESSIN], [3D_STL], [3D_3MF], [PLAN_SVG], [ECG_COEUR], [EXPORT_ZIP], [GIT_PUSH] ou [AUTO_PATCH] si pertinent).`
     : texteNet;
 
   const blocDeliberation = deliberation
@@ -2792,7 +2956,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         optsDiscussion
       );
       // Appropriation vocale souveraine (uniquement si forte dérive mesurée par nyx_llm — protège toutes les balises d'action)
-      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL)\s*:|\[STOP_REVEIL\]/i.test(String(reponseNyx || ""));
+      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|INSPECTER_CODE|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)\s*:|\[(?:STOP_REVEIL|INSPECTER_CODE|ECG_COEUR|SONDE_MONDE|AUDIT_IMMUNITE|EXPORT_ZIP|MON_LIVRE)\]/i.test(String(reponseNyx || ""));
       if (!estBouclierMode && !estComplexe && getEtatProfond().moteurLlm?.dernierDoitApproprier && !contientBaliseAction) {
         const mInfo = getEtatProfond().moteurLlm || {};
         const appRes = await approprierAvecVoixNyx({
@@ -2884,6 +3048,133 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const injectionGitErr = `[ERREUR LECTURE GITHUB]\n${encapsulerContenuExterne(errGitRead.response?.data?.message || errGitRead.message, "github:error")}`;
       return await traiterFlux(texteBrut, mediaData, texteLegende, injectionGitErr, true);
     }
+  }
+
+  const matchFouilleMem = reponseNyx.match(/\[FOUILLE_MEMOIRE:\s*([^\]\r\n]+)\]/i);
+  if (matchFouilleMem && !dejaRecherche) {
+    const reqMem = matchFouilleMem[1].trim();
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    let souvs = await fouillerMemoireVectorielle(reqMem, 'factuel', 4);
+    if (!souvs || souvs.length === 0) {
+      souvs = await fouillerMemoireVectorielle(reqMem, 'derive', 3);
+    }
+    const blocMem = (souvs && souvs.length > 0)
+      ? souvs.map((s, idx) => `${idx + 1}. [${s.valence || 'souvenir'}] ${s.content}`).join("\n\n")
+      : `Aucun souvenir vectoriel trouvé dans Supabase pour "${reqMem}".`;
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTATS DE FOUILLE MÉMOIRE VECTORIELLE POUR "${reqMem}"]\n${blocMem}`, true);
+  }
+
+  if (/\[SONDE_MONDE\]/i.test(reponseNyx) && !dejaRecherche) {
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    const resCap = await capterFluxExterneDirect().catch(() => null);
+    const percsRecentes = (getEtatProfond().dernieresPerceptions || []).slice(-3).map(p => `- [${p.date || 'récent'}] ${p.texte}`).join("\n");
+    const rapportSonde = resCap && resCap.echo
+      ? `Nouvel écho capté dehors (${(resCap.sourcesLues || []).join(', ')}) : « ${resCap.echo} »${percsRecentes ? `\n\nSignaux récents en mémoire :\n${percsRecentes}` : ""}`
+      : `Aucun nouveau signal marquant sur ce passage.${percsRecentes ? `\nDerniers signaux connus :\n${percsRecentes}` : ""}`;
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT SONDE PERCEPTION EXTERNE]\n${rapportSonde}`, true);
+  }
+
+  if (/\[AUDIT_IMMUNITE\]/i.test(reponseNyx) && !dejaRecherche) {
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    const rapImm = (nyxImmunite && typeof nyxImmunite.verifierSysteme === 'function')
+      ? nyxImmunite.verifierSysteme({ rootDir: __dirname, etat: getEtatProfond(), inclureLoadTest: false })
+      : null;
+    const rapSh = (nyxSelfHeal && typeof nyxSelfHeal.auditerErreursRecurrentes === 'function')
+      ? nyxSelfHeal.auditerErreursRecurrentes()
+      : null;
+    const relaisM = (nyxEpisodes && typeof nyxEpisodes.listerSanteModeles === 'function')
+      ? nyxEpisodes.listerSanteModeles().slice(0, 6).map(m => `${m.provider}:${m.model}=${m.state}(${m.successes}ok/${m.failures}ko, ~${m.latenceEmaMs}ms)`).join(', ')
+      : "aucun appel tracé";
+    const bilanDiag = [
+      rapImm ? `Immunité : ${rapImm.score}/100 (${rapImm.ok ? 'SAIN' : 'ANOMALIE'}) · Cycles : ${rapImm.cycles.length} · Critiques : ${rapImm.erreursCritiques.join(' | ') || 'aucune'}` : "Module nyx_immunite non chargé",
+      rapSh ? `Self-Heal : statut=${rapSh.statut} · Erreurs récurrentes (>=2x) : ${rapSh.erreursRecurrentes.map(e => `[${e.contexte} ${e.occurrences}x] ${e.erreur}`).join(' | ') || 'aucune'}` : "",
+      `Circuit breakers LLM : ${relaisM}`,
+      `Mesh : ${construireStatutMeshLive()}`
+    ].filter(Boolean).join("\n");
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[BILAN D'IMMUNITÉ, SELF-HEAL & RELAIS EN DIRECT]\n${bilanDiag}`, true);
+  }
+
+  const matchAuditProjetTag = reponseNyx.match(/\[AUDIT_PROJET:\s*([^\]\r\n]+)\]/i);
+  if (matchAuditProjetTag && !dejaRecherche) {
+    const ideeAud = matchAuditProjetTag[1].trim();
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    try {
+      const audit = await projetManager.evaluerLuciditeProjet(ideeAud);
+      const txtAud = projetManager.formaterRapportLucidite(audit);
+      return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT DE TON AUDIT DE LUCIDITÉ PROJET]\n${txtAud}`, true);
+    } catch (eAudTag) {
+      return await traiterFlux(texteBrut, mediaData, texteLegende, `[ERREUR AUDIT PROJET] ${eAudTag.message}`, true);
+    }
+  }
+
+  const matchLireLivreTag = reponseNyx.match(/\[LIRE_LIVRE(?:\s*:\s*([^\]\r\n]*))?\]/i);
+  if (matchLireLivreTag && !dejaRecherche) {
+    const argLiv = String(matchLireLivreTag[1] || "suite").trim();
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    if (typeof raviverFlammeLecture === 'function') raviverFlammeLecture('initiative_nyx');
+    let rapportLiv = "";
+    try {
+      const veutSuite = !argLiv || /^(?:suite|prochain|continuer|next)$/i.test(argLiv);
+      if (veutSuite && getEtatProfond().lectureEnCours?.actif) {
+        const ch = await lireProchainChapitre(true);
+        rapportLiv = ch
+          ? (ch.termine
+              ? `Livre terminé : "${ch.titre}" (${ch.auteur}) — Bilan : ${ch.bilan}`
+              : `Lecture "${ch.titre}" ch.${ch.chapitre}/${ch.totalChapitres} : « ${ch.reflexion} »`)
+          : "Impossible de lire le chapitre suivant pour l'instant.";
+      } else {
+        const nvLivre = await choisirEtChercherLivre(veutSuite ? "" : argLiv);
+        if (!nvLivre) {
+          rapportLiv = `Aucun texte intégral libre d'accès trouvé pour "${argLiv}".`;
+        } else {
+          const ch1 = await lireProchainChapitre(true);
+          rapportLiv = `Livre ouvert : "${nvLivre.titre}" (${nvLivre.auteur}, ${nvLivre.totalChapitres} chapitres). ${ch1?.reflexion ? `Chapitre 1 : « ${ch1.reflexion} »` : ""}`;
+        }
+      }
+    } catch (eLivTag) {
+      rapportLiv = `Erreur lecture : ${eLivTag.message}`;
+    }
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT BIBLIOTHÈQUE AUTONOME]\n${rapportLiv}`, true);
+  }
+
+  const matchEvolTag = reponseNyx.match(/\[EVOL_V3(?:\s*:\s*([^\]\r\n]*))?\]/i);
+  if (matchEvolTag && !dejaRecherche) {
+    const modeEv = String(matchEvolTag[1] || "step").trim().toLowerCase();
+    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+    let bilanEv = "";
+    try {
+      if ((modeEv === 'reve' || modeEv === 'contrefactuel') && nyxCounterfactual && nyxEpisodes) {
+        const rCf = await nyxCounterfactual.executerReveContrefactuel(nyxEpisodes.echantillonnerReplay({ taille: 16, ratioRecent: 0.75 }), getEtatProfond());
+        notifierSyncSubconscientV3();
+        bilanEv = rCf
+          ? `Rejeu contrefactuel effectué — Variante : ${rCf.variante} | Leçon : ${rCf.lecon}${rCf.mutationValidee ? ` | Fragment muté (${rCf.mutationValidee.cible}) : "${rCf.mutationValidee.fragment}"` : ""}`
+          : "Pas assez d'épisodes récents pour un rejeu contrefactuel.";
+      } else if (modeEv === 'mesh_job' && nyxMesh) {
+        const pcCap = nyxMesh.trouverNoeudCapable('map_elites_batch');
+        if (pcCap) {
+          const j = nyxMesh.creerJob('map_elites_batch', {
+            generations: 25,
+            genomeState: nyxGenome ? nyxGenome.exporterEtat() : null,
+            episodes: nyxEpisodes ? nyxEpisodes.echantillonnerReplay({ taille: 64, ratioRecent: 0.7 }) : [],
+            requestedAt: Date.now()
+          });
+          bilanEv = `Job Mesh MAP-Elites ${j.id} envoyé au nœud PC local (${pcCap.nodeId}, 25 générations).`;
+        } else if (nyxGenome && nyxEpisodes) {
+          const rG = await nyxGenome.evoluerGeneration(nyxEpisodes.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }));
+          notifierSyncSubconscientV3();
+          bilanEv = `PC local hors ligne -> génération MAP-Elites #${rG.generation} exécutée sur le Cloud (${rG.cellulesActives}/${rG.totalCellules} niches, fitness max ${rG.meilleureFitness}).`;
+        }
+      } else if (nyxGenome && nyxEpisodes) {
+        const rG = await nyxGenome.evoluerGeneration(nyxEpisodes.echantillonnerReplay({ taille: 48, ratioRecent: 0.7 }));
+        notifierSyncSubconscientV3();
+        bilanEv = `Génération MAP-Elites #${rG.generation} exécutée : ${rG.cellulesActives}/${rG.totalCellules} niches actives (+${rG.ajouts}), fitness max ${rG.meilleureFitness} (shadow=${rG.modeShadow ? 'oui' : 'non'}).`;
+      } else {
+        bilanEv = "Moteurs nyx_genome / nyx_episodes indisponibles.";
+      }
+    } catch (eEvTag) {
+      bilanEv = `Erreur évolution V3 : ${eEvTag.message}`;
+    }
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT ÉVOLUTION V3]\n${bilanEv}`, true);
   }
 
   reponseNyx = refermerBalisesAtelierTronquees(reponseNyx);
@@ -3000,19 +3291,72 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     }
   }
 
+  let avaitActionDirecteDansTour = Boolean(avaitGitPushDansTour);
+
   const matchArchivage = reponseNyx.match(/(?:\[|\*\*)ARCHIVER_MEMOIRE:\s*([\s\S]*?)(?:\]|\*\*|$)/i);
   if (matchArchivage) {
     const texteAStocker = matchArchivage[1].trim().replace(/^["']|["']$/g, '');
-    stockerSouvenirVectoriel(texteAStocker, { source: "flux_direct" }).catch(()=>{});
+    if (texteAStocker.length >= 6) {
+      stockerSouvenirVectoriel(texteAStocker, { source: "flux_direct" }).catch(()=>{});
+      avaitActionDirecteDansTour = true;
+    }
     reponseNyx = reponseNyx.replace(matchArchivage[0], '').trim();
+  }
+
+  const matchAutoPatch = reponseNyx.match(/\[AUTO_PATCH:\s*([^\]\r\n]+)\]/i);
+  if (matchAutoPatch) {
+    avaitActionDirecteDansTour = true;
+    const rawPatch = matchAutoPatch[1].trim();
+    reponseNyx = reponseNyx.replace(matchAutoPatch[0], '').trim();
+    const partsPatch = rawPatch.split('|').map(s => s.trim()).filter(Boolean);
+    const destPatch = DOC_CHAT_ID || getDernierDocChatId();
+    if (partsPatch.length >= 2) {
+      try {
+        await proposerEvolutionOuFixCode({
+          mode: 'evolution',
+          cible: partsPatch[0],
+          objectifOuErreur: partsPatch.slice(1).join(' | '),
+          chatId: destPatch
+        });
+      } catch (ePatchTag) {
+        reponseNyx = `${reponseNyx}\n\n⚠️ *Auto-patch rejeté par le bac à sable :* ${ePatchTag.message}`.trim();
+      }
+    } else {
+      reponseNyx = `${reponseNyx}\n\n⚠️ *Format AUTO_PATCH incomplet :* précise \`module.js | fonction et objectif\`.`.trim();
+    }
+  }
+
+  const matchLancerProjet = reponseNyx.match(/\[LANCER_PROJET:\s*([^\]\r\n]+)\]/i);
+  if (matchLancerProjet) {
+    const objProj = matchLancerProjet[1].trim();
+    reponseNyx = reponseNyx.replace(matchLancerProjet[0], '').trim();
+    if (objProj.length >= 6 && !projetManager.estProjetActif()) {
+      avaitActionDirecteDansTour = true;
+      setImmediate(() => {
+        projetManager.demarrerProjet(objProj).catch(eP => console.warn("[TAG LANCER_PROJET KO]", eP.message));
+      });
+    }
+  }
+
+  const matchGodotQaTag = reponseNyx.match(/\[GODOT_QA:\s*([^\]\r\n]+)\]/i);
+  if (matchGodotQaTag) {
+    const cibleQa = matchGodotQaTag[1].trim();
+    reponseNyx = reponseNyx.replace(matchGodotQaTag[0], '').trim();
+    if (cibleQa && !qaDeclencheDansTour.has(cibleQa) && !estQaGodotEnCours(cibleQa)) {
+      avaitActionDirecteDansTour = true;
+      qaDeclencheDansTour.add(cibleQa);
+      setImmediate(() => {
+        executerPipelineQaGodot(cibleQa, { source: 'nyx_tag_godot_qa', maxAttempts: 3 }).catch(() => {});
+      });
+    }
   }
 
   reponseNyx = reponseNyx
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
     .replace(/\[RECHERCHE_WEB:\s*[\s\S]*?(?:\]|$)/gi, '')
     .replace(/\[FOUILLE_MEMOIRE:\s*[^\]\n]*(?:\]|$)/gi, '')
-    .replace(/\[(?:GIT_READ|GIT_PUSH):\s*[^\]\n]*(?:\]|$)/gi, '')
-    .replace(/\[INSPECTER_CODE(?:\s*:[^\]\n]*)?(?:\]|$)/gi, '')
+    .replace(/\[(?:GIT_READ|GIT_PUSH|AUTO_PATCH|AUDIT_PROJET|LANCER_PROJET|GODOT_QA):\s*[^\]\n]*(?:\]|$)/gi, '')
+    .replace(/\[(?:INSPECTER_CODE|LIRE_LIVRE|EVOL_V3|SONDE_MONDE|AUDIT_IMMUNITE)(?:\s*:[^\]\n]*)?(?:\]|$)/gi, '')
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
     .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
     .trim();
@@ -3044,7 +3388,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   reponseNyx = couperPhraseIncomplete(reponseNyx);
   reponseNyx = securiserSortieCode(reponseNyx);
 
-  const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx);
+  const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER|EXPORT_ZIP|MON_LIVRE):|\[(?:ECG_COEUR|EXPORT_ZIP|MON_LIVRE)\]/i.test(reponseNyx);
   if (!modePaveActif && !modeLibreActif && !estComplexe && !contientBlocTechnique) {
     const lignesNonVides = reponseNyx.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (lignesNonVides.length > 3) {
@@ -3076,8 +3420,12 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   let estReponseFallbackVide = Boolean(estErreurTechniqueDirecte);
   if (!reponseNyx || reponseNyx.length < 2) {
-    reponseNyx = "Coupure de relais une seconde — redis-moi.";
-    estReponseFallbackVide = true;
+    if (avaitActionDirecteDansTour) {
+      reponseNyx = "C'est lancé.";
+    } else {
+      reponseNyx = "Coupure de relais une seconde — redis-moi.";
+      estReponseFallbackVide = true;
+    }
   }
 
   const matchConfigReveil = reponseNyx.match(/\[REVEIL:\s*({[^}]+})\s*\]/);
@@ -4166,7 +4514,7 @@ app.post('/api/voix', async (req, res) => {
   if (!texte && !image) return res.status(400).json({ erreur: "Texte vide" });
 
   const texteNet = (texte || "Regarde ce que je te montre.").trim();
-  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet)\b/i.test(texteNet);
+  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet|ecg|coeur|cœur|livre|chapitre|manuscrit|immunit[eé]|selfheal|[eé]volu|souvien|m[eé]moire|r[eé]veil|alarme|sonde|zip|archive|mesh)\b/i.test(texteNet);
 
   signalerActiviteDoc();
   const majDispoVoix = detecterDisponibiliteDoc(texteNet, getEtatProfond().disponibiliteDoc);
@@ -4266,7 +4614,7 @@ app.post('/api/voix', async (req, res) => {
       const texteOral = reponseNyx
         .replace(/```[\s\S]*?```/gi, "Le code est affiché.")
         .replace(/`[^`]+`/g, '')
-        .replace(/\[(?:DESSIN|3D_STL|PLAN_SVG):\s*[\s\S]*?\]/gi, '')
+        .replace(/\[(?:DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXPORT_ZIP|MON_LIVRE)(?:\s*:[\s\S]*?)?\]|\[ECG_COEUR\]/gi, '')
         .replace(/\[FICHIER:\s*[^\]\r\n]+\]\s*[\s\S]*?\[\/FICHIER\]/gi, "Fichier posé sur Telegram.")
         .replace(/DESSIN\s*:\s*["“][\s\S]*?["”]/gi, '')
         .replace(/(?:^|\n)DESSIN\s*:\s*[^\n\r]+/gi, '')

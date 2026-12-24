@@ -702,7 +702,7 @@ function refermerBalisesAtelierTronquees(texte) {
   let t = String(texte).trim();
 
   // Si une balise [DESSIN: ...], [3D_STL: ...], [3D_3MF: ...], [CAO_3D: ...] ou [PLAN_SVG: ...] a été coupée sans ']', on la referme proprement
-  const regexBaliseOuverte = /\[(DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG):\s*([^\]]*)$/i;
+  const regexBaliseOuverte = /\[(DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXPORT_ZIP|MON_LIVRE):\s*([^\]]*)$/i;
   if (regexBaliseOuverte.test(t)) {
     t = t.replace(/[,;:\s-]+$/, '') + ']';
   }

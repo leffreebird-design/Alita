@@ -44,7 +44,7 @@ function verifierExplicationClaireGitHub(texteBrut) {
     .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, " ")
     .replace(/\[FICHIER:\s*[^\]\r\n]+\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL):[^\]]*(?:\]|$)/gi, " ")
+    .replace(/\[(?:GIT_PUSH|GIT_READ|EXEC|INSPECTER_CODE|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|REVEIL|SONDE_MONDE|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|ECG_COEUR|AUDIT_IMMUNITE|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)(?:\s*:[^\]]*)?(?:\]|$)/gi, " ")
     .replace(/\[STOP_REVEIL\]/gi, " ")
     .replace(/\s+/g, " ")
     .trim()
