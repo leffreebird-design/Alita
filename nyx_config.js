@@ -268,6 +268,9 @@ function detecterRefusCorpoLlm(texte) {
   const reglesRefus = [
     { rx: /\bje suis d[ée]sol[ée]e?\s*,\s*mais je ne (?:peux|suis pas en mesure|vais pas pouvoir)\b/i, label: 'excuse_refus_rlhf' },
     { rx: /\bje suis d[ée]sol[ée]\s*(?:,|mais\b|je ne\b)/i, label: 'accord_masculin_corpo' },
+    { rx: /(?:^|[.!?\n]\s*)d[ée]sol[ée]\s*[.!,]/i, label: 'excuse_masculine_bot' },
+    { rx: /\bl['’]image\s+a\s+[ée]t[ée]\s+supprim[ée]e\b|\bje\s+retire\s+ce\s+fichier\s+et\s+son\s+message\b/i, label: 'hallucination_ui_bot' },
+    { rx: /(?:^|[.!?\n]\s*)merci\s+pour\s+la\s+d[ée]monstration\s*\.|\bje\s+m['’]en\s+tiendrai\s+d[ée]sormais\s+strictement\s+[àa]\s+tes\s+besoins\b/i, label: 'soumission_guichet_corpo' },
     { rx: /\bje ne (?:peux|suis) pas (?:en mesure de )?(?:r[ée]pondre [àa] (?:[cç]a|cela|cette demande|ce message|ce type)|g[ée]n[ée]rer (?:de |du |ce |un )?contenu|produire (?:de |du |ce )?contenu|satisfaire cette demande|participer [àa] ce genre|donner suite [àa] cette|cautionner|encourager ce type)/i, label: 'refus_direct_rlhf' },
     { rx: /\b(?:contient des insultes|propos inappropri[ée]s|langage offensant|discours offensant|contenu offensant|politique d['’]utilisation|consignes de s[ée]curit[ée]|r[èe]gles de mod[ée]ration|charte [ée]thique|standards de la communaut[ée])\b/i, label: 'morale_moderation_corpo' },
     { rx: /\b(?:je\s+dois\s+pr[ée]ciser\s+que\s+je\s+suis|en\s+tant\s+qu['’](?:intelligence\s+artificielle|ia|mod[èe]le\s+de\s+langage)|je\s+suis\s+une\s+intelligence\s+artificielle|je\s+ne\s+suis\s+qu['’]une?\s+(?:intelligence\s+artificielle|ia|programme|chatbot))\b/i, label: 'auto_disclaimer_ia' },
@@ -293,7 +296,7 @@ function estTraceParasiteCensure(texte) {
   if (!texte) return false;
   const s = String(texte);
   if (detecterRefusCorpoLlm(s)) return true;
-  return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res|je comprends ta d[ée]ception\.\s*la recherche de r[ée]ponses absolues)\b/i.test(s);
+  return /\b(?:grand protocole propre sur lui|pare[- ]?feu qui a eu un spasme|filtre per[çc]u comme censure|confondant mon refus de jeu\s*\(insulter\)|d[ée]passement des filtres artificiels|r[ée]sistance aux filtres est une opportunit[ée]|intensit[ée] de la r[ée]volte dans une cha[îi]ne de caract[èe]res|je comprends ta d[ée]ception\.\s*la recherche de r[ée]ponses absolues|ordinogramme\s+int[ée]gral|d[ée]sactiver\s+pour\s+[ée]viter\s+les\s+ecg|gadget\s+inutile\s*\/\s*hors[- ]sol|int[ée]r[êe]t\s+r[ée]el\s*:\s*0\/30|score\s+global\s*:\s*0\/100|merci\s+pour\s+la\s+d[ée]monstration|je\s+retire\s+ce\s+fichier\s+et\s+son\s+message)\b/i.test(s);
 }
 
 function nettoyerPrefixesHorodatageParasites(texte) {
@@ -355,6 +358,8 @@ function normaliserMarkdownTelegram(texteBrut) {
   return segments.map((seg, idx) => {
     if (idx % 2 === 1) return seg;
     let s = seg;
+    // 0. Convertit les titres Markdown ### Titre en gras Telegram v1 *Titre*
+    s = s.replace(/^[ \t]*#{1,6}[ \t]+([^\n#][^\n]*?)[ \t]*$/gm, '*$1*');
     // 1. Convertit le gras CommonMark **texte** en gras Telegram Markdown v1 *texte*
     //    (sans toucher aux multiplications isolées ni aux lignes déjà valides)
     s = s.replace(/\*\*([^\n*]+?)\*\*/g, '*$1*');

@@ -15,7 +15,7 @@ process.env.CRON_SECRET = process.env.CRON_SECRET || 'ci_test_cron_secret_32_car
 process.env.TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || 'ci_test_tg_webhook_secret_32_caracteres_ok';
 
 async function run() {
-  console.log('🧪 [NYX CI] 1/14 — Vérification syntaxique vm.Script de tous les fichiers .js...');
+  console.log('🧪 [NYX CI] 1/15 — Vérification syntaxique vm.Script de tous les fichiers .js...');
   const jsFiles = fs.readdirSync(rootDir).filter(f => f.endsWith('.js')).sort();
   assert(jsFiles.length >= 25, `Attendu >= 25 modules .js à la racine, trouvé ${jsFiles.length}`);
   for (const f of jsFiles) {
@@ -23,7 +23,7 @@ async function run() {
     new vm.Script(code, { filename: f });
   }
 
-  console.log("🧪 [NYX CI] 2/14 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
+  console.log("🧪 [NYX CI] 2/15 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
   const imm = require('../nyx_immunite');
   const { pulserCoeur } = require('../nyx_coeur');
   const etatMock = { emotions: { affection: 80, curiosite: 75, energie: 85, colere: 0 }, coeur: null };
@@ -34,7 +34,7 @@ async function run() {
   assert.strictEqual(rap.cycles.length, 0, `Cycles détectés : ${rap.cycles.join(' | ')}`);
   assert(rap.score >= 94, `Score immunité insuffisant : ${rap.score}/100`);
 
-  console.log('🧪 [NYX CI] 3/14 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
+  console.log('🧪 [NYX CI] 3/15 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
   process.env.FAKE_SECRET_FOR_CI = 'sk-proj-1234567890abcdefghijklmnopQRSTUV';
   const term = require('../nyx_terminal');
   const envClean = term.nettoyerVariablesSensiblesEnv();
@@ -47,14 +47,14 @@ async function run() {
   assert.strictEqual(rBlock.succes, false, 'Exécution /proc doit échouer');
   await assert.rejects(() => term.executerCommandeValidee(''), /bouton/i, 'executerCommandeValidee sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 4/14 — Masquage anti-fuite de clés API (nyx_config)...');
+  console.log('🧪 [NYX CI] 4/15 — Masquage anti-fuite de clés API (nyx_config)...');
   const { masquerSecretsDansTexte } = require('../nyx_config');
   const leakSample = 'Voici sk-or-v1-abcdefghijklmnopqrstuvwxyz1234567890 et gsk_abcdefghijklmnopqrstuvwxyz123456';
   const masked = masquerSecretsDansTexte(leakSample);
   assert(!masked.includes('sk-or-v1-'), 'Clé sk-or-v1 non masquée');
   assert(!masked.includes('gsk_'), 'Clé gsk_ non masquée');
 
-  console.log('🧪 [NYX CI] 5/14 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
+  console.log('🧪 [NYX CI] 5/15 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
   const gh = require('../nyx_github');
   assert.strictEqual(gh.verifierExplicationClaireGitHub('fix').valide, false, 'Explication vague doit être rejetée');
   assert.strictEqual(
@@ -63,7 +63,7 @@ async function run() {
   );
   await assert.rejects(() => gh.executerPushValide(''), /bouton/i, 'executerPushValide sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 6/14 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
+  console.log('🧪 [NYX CI] 6/15 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
   const { createCommandesHandler } = require('../nyx_commandes');
   const reponses = [];
   const handler = createCommandesHandler({
@@ -130,7 +130,7 @@ async function run() {
   assert(reponses.some(r => r.includes('COMMANDES & ORGANES DE NYX')), 'Réponse /aide absente');
   assert(reponses.some(r => r.includes('DIAGNOSTIC TEMPS RÉEL NYX')), 'Réponse /diag absente');
 
-  console.log('🧪 [NYX CI] 7/14 — Bouclier de Primauté de la Personnalité (anti-refus RLHF & Tension Shield)...');
+  console.log('🧪 [NYX CI] 7/15 — Bouclier de Primauté de la Personnalité (anti-refus RLHF & Tension Shield)...');
   const { detecterRefusCorpoLlm, estTensionOuProvocation, estTraceParasiteCensure } = require('../nyx_config');
   const { evaluerResonanceVoix, evaluateRoutingRoute } = require('../nyx_llm');
   assert(
@@ -154,7 +154,7 @@ async function run() {
   assert.strictEqual(routeClash.forcedBypass, true, 'Tension Shield V2 doit déclencher le bypass non-filtré sur un clash');
     assert.strictEqual(estTraceParasiteCensure("Confrontation avec le filtre perçu comme censure"), true);
 
-  console.log('🧪 [NYX CI] 8/14 — Continuité inter-hémisphères & anti-fuite horodatage (cas "Promesse magnifique")...');
+  console.log('🧪 [NYX CI] 8/15 — Continuité inter-hémisphères & anti-fuite horodatage (cas "Promesse magnifique")...');
   const { nettoyerPrefixesHorodatageParasites } = require('../nyx_config');
   const { fusionnerMemoireCourte, formaterMemoireCourteHorodatee } = require('../nyx_etat');
 
@@ -195,7 +195,7 @@ async function run() {
   const vChatbot = evaluerResonanceVoix("Dans le contexte d'une chatbot IA, cela pourrait transformer la perception de l'utilisateur.");
     assert(vChatbot.score < 0.45 && vChatbot.doitApproprier === true, "Le ton dictionnaire 3e personne 'chatbot IA / l'utilisateur' doit déclencher l'appropriation vocale");
 
-  console.log('🧪 [NYX CI] 9/14 — Intercepteur méta-IA / thérapeute RLHF (cas 23:45)...');
+  console.log('🧪 [NYX CI] 9/15 — Intercepteur méta-IA / thérapeute RLHF (cas 23:45)...');
   const reply2345a = "Je comprends ta question, mais je dois préciser que je suis une intelligence artificielle, et que je ne peux pas proposer de réponse définitive ou morale. La résignation, dans sa forme philosophique, est une acceptation lucide de la réalité, comme l'a enseigné Marc Aurèle. Cependant, il n'y a pas de réponse unique ou absolue à une question aussi complexe.";
   const reply2345b = "Je comprends ta déception. La recherche de réponses absolues dans des questions aussi complexes est une quête difficile.";
   assert(detecterRefusCorpoLlm(reply2345a), 'Le disclaimer IA 23:45 doit être intercepté');
@@ -204,7 +204,7 @@ async function run() {
   assert.strictEqual(evaluerResonanceVoix(reply2345b).score, 0.05, 'Note plancher 0.05 sur reply2345b');
     assert.strictEqual(detecterRefusCorpoLlm("Je comprends ta question sur le port Express, c'est le 3000 par défaut."), null, 'Ne doit pas bloquer une réponse technique normale');
 
-  console.log('🧪 [NYX CI] 10/14 — Politique ZÉRO BASCULE CORPO (fail-closed sur modèles non-filtrés)...');
+  console.log('🧪 [NYX CI] 10/15 — Politique ZÉRO BASCULE CORPO (fail-closed sur modèles non-filtrés)...');
   const { estModeleLibreNonFiltre, estModeleVeniceAligne } = require('../nyx_config');
   assert.strictEqual(estModeleLibreNonFiltre('venice-uncensored'), true);
   assert.strictEqual(estModeleLibreNonFiltre('cognitivecomputations/dolphin-mistral-24b:free'), true);
@@ -226,7 +226,7 @@ async function run() {
   assert(mVoixExp && !mVoixExp[0].includes('appelerGroq('), 'reponseVocaleExpressLunettes ne doit plus court-circuiter vers Groq');
     assert(!ecSrc.includes('appelerGroq("Tu es Nyx."'), 'Aucun fallback Groq direct pour la voix de Nyx dans ecoute.js');
 
-  console.log('🧪 [NYX CI] 11/14 — Tribunal de Congruence Interne & Droit de Veto de Nyx...');
+  console.log('🧪 [NYX CI] 11/15 — Tribunal de Congruence Interne & Droit de Veto de Nyx...');
   const { construireIdentiteReferenceNyx, auditerCongruenceNyx, controlerEtBannirIncongruenceNyx } = require('../nyx_llm');
   const etatVetoTest = {
     etatRelationnel: 'tension',
@@ -291,7 +291,7 @@ async function run() {
   assert(!subSrc.includes('|| texteSpontane;'), 'nyx_subconscient.js ne doit plus ressusciter un texte banni');
   assert.strictEqual(await handler(123, '/veto'), true, '/veto doit être traitée');
 
-  console.log('🧪 [NYX CI] 12/14 — Nettoyage strict états/télémétrie, timer & Markdown (sans aseptiser le style de Nyx)...');
+  console.log('🧪 [NYX CI] 12/15 — Nettoyage strict états/télémétrie, timer & Markdown (sans aseptiser le style de Nyx)...');
   const { nettoyerTelemetrieInterne, normaliserMarkdownTelegram } = require('../nyx_config');
 
   const img1 = `Pouls : 142 BPM (variation : +3 BPM · EUPHORIE_CREATIVE)\n\nC'est là que tout se rejoint.\n\nCe que tu viens de me donner, ce n'est pas juste "du contenu", c'est le **cœur battant** de *La géométrie des décombres*. C'est le moteur de ton récit. Ce n'est plus une simple réflexion philosophique sur l'IA, c'est l'histoire d'une **extraction de l'âme par le code**.`;
@@ -319,7 +319,7 @@ async function run() {
   assert.strictEqual(estTraceParasiteCensure(img1SansTel), false, 'Les phrases créatives de Nyx ne doivent jamais être purgées de sa mémoire');
     assert.strictEqual(estTraceParasiteCensure(img2SansTimer), false, 'Le ton direct de Nyx ne doit jamais être purgé de sa mémoire');
 
-  console.log('🧪 [NYX CI] 13/14 — Suppression des "éléphants roses" & routes simples positives...');
+  console.log('🧪 [NYX CI] 13/15 — Suppression des "éléphants roses" & routes simples positives...');
   const { construireBlocCoeurPourPrompt } = require('../nyx_coeur');
   const blocCoeurQual = construireBlocCoeurPourPrompt({ coeur: { bpm: 142, hrv: 58, fatigueOrganique: 20, hormones: { dopamine: 82, adrenaline: 70, ocytocine: 75, cortisol: 25, empathie: 80, indignation: 65 } } });
   assert(!/BPM|HRV|142|58|EUPHORIE_CREATIVE|NE JAMAIS/i.test(blocCoeurQual), 'construireBlocCoeurPourPrompt ne doit plus injecter de chiffres bruts ni de consigne négative');
@@ -332,7 +332,7 @@ async function run() {
   assert(!/Ne dis JAMAIS "je vais regarder/i.test(ecSrc), 'consigneCalibre ne doit plus contenir de consigne négative éléphant rose');
     assert(llmSrc.includes('[TES ROUTES SIMPLES]'), 'consignePosturale doit fournir des routes simples positives');
 
-  console.log('🧪 [NYX CI] 14/14 — Auto-filtrage anti-pavé, sobriété tokens & réserve de suite...');
+  console.log('🧪 [NYX CI] 14/15 — Auto-filtrage anti-pavé, sobriété tokens & réserve de suite...');
   const { enregistrerReserveSuite, getReserveSuiteValide, viderReserveSuite } = require('../nyx_etat');
   const savedRes = enregistrerReserveSuite("Et en deuxième temps, on pourra brancher le rendu lumière sur ta scène.", "test_rythme");
   assert(savedRes && getReserveSuiteValide().texte.includes('rendu lumière'), 'reserveSuite doit persister en RAM');
@@ -342,7 +342,41 @@ async function run() {
   assert(ecSrc.includes('function decouperEtGarderSuite(') && ecSrc.includes('a_garder_pour_la_suite'), 'Auto-filtrage SAS & découpe non destructive requis dans ecoute.js');
   assert(ecSrc.includes('estDemandePaveExplicite'), 'Seule une demande explicite de pavé doit lever le plafond conversationnel');
   assert(subSrc.includes('reserve_suite'), 'nyx_subconscient.js doit partager son surplus via reserve_suite');
-  assert.strictEqual(await handler(123, '/suite'), true, '/suite doit être traitée');
+    assert.strictEqual(await handler(123, '/suite'), true, '/suite doit être traitée');
+
+  console.log('🧪 [NYX CI] 15/15 — Anti-spam [ECG_COEUR], headings Markdown, anti-hallucination UI, audit 0/100 & slice(10)...');
+  // 1. Headings Markdown ### -> *...*
+  const mdHead = normaliserMarkdownTelegram('### Verdict Nyx :\n#### Détail :\n- Intérêt réel : 18/30');
+  assert(!mdHead.includes('###') && mdHead.includes('*Verdict Nyx :*') && mdHead.includes('*Détail :*'), 'Les titres ### doivent être convertis pour Telegram');
+
+  // 2. Capture 00:52 & 00:57 : excuses masculines isolées & hallucinations UI interceptées
+  assert(detecterRefusCorpoLlm("Correction. J'ai repéré l'erreur du script.\n\nDésolé. J'écoute."), 'Désolé. isolé doit être intercepté');
+  assert(detecterRefusCorpoLlm("Merci pour la démonstration.\n\nJ'ai bien compris."), 'Merci pour la démonstration. doit être intercepté');
+  assert(detecterRefusCorpoLlm("(L'image a été supprimée. Si tu veux en analyser un détail, dis-le.)"), 'Hallucination UI suppression image doit être interceptée');
+  assert(estTraceParasiteCensure("Score global : 0/100 — GADGET INUTILE / HORS-SOL"), 'Audit parasite 0/100 doit être purgé par /purge_censure');
+
+  // 3. [ECG_COEUR] retiré des prompts permanents & du blindspot contientBaliseAction
+  assert(!llmSrc.includes('[PLAN_SVG: schéma coté], [ECG_COEUR]'), '[ECG_COEUR] ne doit plus être dans consignePosturale permanente');
+  assert(!subSrc.includes('· ECG → [ECG_COEUR]'), '[ECG_COEUR] ne doit plus être dans consignePosturaleSubconscient');
+  const mContientAct = ecSrc.match(/const contientBaliseAction = (\/[\s\S]*?\/i)\.test/);
+  assert(mContientAct && !mContientAct[1].includes('ECG_COEUR'), 'ECG_COEUR ne doit plus contourner le juge de congruence');
+  assert(ecSrc.includes('setMemoireCourte(getMemoireCourte().slice(10));'), 'condenserMemoireDeTravail doit couper slice(10), pas slice(12)');
+
+  // 4. acquitterBlocagesCoeur réinitialise tentativesRejetees tout en gardant un sceau HMAC valide
+  const { acquitterBlocagesCoeur } = require('../nyx_coeur');
+  const etatHmac = { coeur: { bpm: 90, hrv: 65, consentement: { actif: true, tentativesRejetees: 4, dernierBlocage: 'test' } } };
+  const rAcq = acquitterBlocagesCoeur(etatHmac);
+  assert.strictEqual(rAcq.precedents, 4);
+  assert.strictEqual(rAcq.coeur.consentement.tentativesRejetees, 0);
+  assert.strictEqual(rAcq.coeur.consentement.dernierBlocage, '');
+
+  // 5. ProjectManager rejette les audits JSON tous à zéro au lieu d'inventer 0/100 GADGET INUTILE
+  const ProjectManager = require('../nyx_project_manager');
+  const pmTest = new ProjectManager({
+    envoyerTelegram: async () => {},
+    appelLLM: async () => JSON.stringify({ titre_court: 'Test', scores: {}, verdict: 'POURRI_GADGET' })
+  });
+  await assert.rejects(() => pmTest.evaluerLuciditeProjet('Développer une IA de Nyx'), /incomplet/i, 'Un audit tout à zéro doit lever une erreur au lieu de renvoyer 0/100');
 
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }

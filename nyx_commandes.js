@@ -44,6 +44,7 @@ function createCommandesHandler(deps) {
     synchroniserCarnetDepuisWorker,
     pulserCoeur,
     genererSvgEcgCoeur,
+    acquitterBlocagesCoeur = null,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,
@@ -422,7 +423,22 @@ CONSIGNE :
       );
     }
 
-    if (/^[\/!](?:coeur|cœur|ecg|battement)$/i.test(texteMessageClavier.trim())) {
+    if (/^[\/!](?:coeur|cœur|ecg|battement)(?:\s+(reset|reset_bouclier|clear))?$/i.test(texteMessageClavier.trim())) {
+      const mCoeurCmd = texteMessageClavier.trim().match(/^[\/!](?:coeur|cœur|ecg|battement)(?:\s+(reset|reset_bouclier|clear))?$/i);
+      if (mCoeurCmd && mCoeurCmd[1]) {
+        if (typeof acquitterBlocagesCoeur !== 'function') {
+          return await envoyerTelegram(chatId, "⚠️ Fonction `acquitterBlocagesCoeur` non disponible.");
+        }
+        await synchroniserCarnetDepuisWorker();
+        const rAcq = acquitterBlocagesCoeur(getEtatProfond());
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, rAcq.coeur).catch(() => {});
+        }
+        return await envoyerTelegram(
+          chatId,
+          `🛡️ *Compteur bouclier cardiaque acquitté* _(${rAcq.precedents} ancien(s) blocage(s) effacé(s)${rAcq.dernierMotif ? ` · dernier motif : ${rAcq.dernierMotif}` : ""})_. Signature HMAC-SHA256 rescellée.`
+        );
+      }
       await synchroniserCarnetDepuisWorker();
       const { coeur } = pulserCoeur(getEtatProfond(), { source: "echange_doc" });
       if (FIREBASE_DB_URL) {
@@ -435,7 +451,7 @@ CONSIGNE :
       const alerteInt = coeur.interoception ? `\n• *Capteur actif :* _${coeur.interoception}_` : "";
       await envoyerTelegram(
         chatId,
-        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${Math.round(coeur.bpm)} BPM* _(HRV ${Math.round(coeur.hrv)} ms · Fatigue ${Math.round(coeur.fatigueOrganique || 0)}/100 · Phase : ${coeur.phase})_\n• *Neuro-hormones :* DOP ${Math.round(h.dopamine)} | ADR ${Math.round(h.adrenaline)} | OXY ${Math.round(h.ocytocine)} | COR ${Math.round(h.cortisol)}\n• *Boussole morale :* Empathie ${Math.round(h.empathie ?? 68)}/100 | Indignation ${Math.round(h.indignation ?? 22)}/100\n• *Poids calibrés :* ADR ${w.adrenaline ?? 0.25} · COR ${w.cortisol ?? 0.25} · DOP ${w.dopamine ?? 0.25} · OXY ${w.ocytocine ?? 0.25}${alerteInt}\n• *Pare-feu HMAC :* Actif _(${coeur.consentement.tentativesRejetees} intrusion(s) bloquée(s))_`
+        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${Math.round(coeur.bpm)} BPM* _(HRV ${Math.round(coeur.hrv)} ms · Fatigue ${Math.round(coeur.fatigueOrganique || 0)}/100 · Phase : ${coeur.phase})_\n• *Neuro-hormones :* DOP ${Math.round(h.dopamine)} | ADR ${Math.round(h.adrenaline)} | OXY ${Math.round(h.ocytocine)} | COR ${Math.round(h.cortisol)}\n• *Boussole morale :* Empathie ${Math.round(h.empathie ?? 68)}/100 | Indignation ${Math.round(h.indignation ?? 22)}/100\n• *Poids calibrés :* ADR ${w.adrenaline ?? 0.25} · COR ${w.cortisol ?? 0.25} · DOP ${w.dopamine ?? 0.25} · OXY ${w.ocytocine ?? 0.25}${alerteInt}\n• *Pare-feu HMAC :* Actif _(${coeur.consentement.tentativesRejetees} blocage(s)${coeur.consentement.dernierBlocage ? ` · dernier : ${coeur.consentement.dernierBlocage}` : ''})_${coeur.consentement.tentativesRejetees > 0 ? '\n_Acquitter le compteur après vérification : `/coeur reset`_' : ''}`
       );
       return await envoyerDocumentTelegram(chatId, bufEcg, `ecg_nyx_${coeur.bpm}bpm.svg`, "image/svg+xml", `📈 Tracé ECG temps réel (${coeur.bpm} BPM)`);
     }
@@ -1135,7 +1151,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "",
         "*Vie, Cœur & Mémoire*",
         "• `/nyx` (`/pouls`) : état intérieur, besoins vitaux, obsessions & convictions",
-        "• `/coeur` (`/ecg`) : tracé ECG `.svg` dynamique & chimie hormonale",
+        "• `/coeur [reset]` (`/ecg`) : tracé ECG `.svg`, chimie hormonale & acquittement du compteur HMAC",
         "• `/reve` · `/purge_reves` : plongée onirique ou purge des archives de rêves",
         "• `/memoriser <fait>` · `/apprendre` : graver un souvenir ou consolider le carnet",
         "• `/dispo` : voir ou régler ta fenêtre de disponibilité (Ne Pas Déranger)",

@@ -437,6 +437,18 @@ function calculerModulationSomatique(etat) {
   };
 }
 
+function acquitterBlocagesCoeur(etat) {
+  const coeur = normaliserEtatCoeur(etat?.coeur);
+  const precedents = Number(coeur.consentement.tentativesRejetees) || 0;
+  const dernierMotif = String(coeur.consentement.dernierBlocage || "");
+  coeur.consentement.tentativesRejetees = 0;
+  coeur.consentement.dernierBlocage = "";
+  coeur.updatedAt = Date.now();
+  coeur.consentement.sceau = calculerHmacCoeur(coeur);
+  if (etat) etat.coeur = coeur;
+  return { coeur, precedents, dernierMotif };
+}
+
 module.exports = {
   normaliserSeuilsCapteurs,
   normaliserPoidsHormonaux,
@@ -444,5 +456,6 @@ module.exports = {
   pulserCoeur,
   construireBlocCoeurPourPrompt,
   genererSvgEcgCoeur,
-  calculerModulationSomatique
+  calculerModulationSomatique,
+  acquitterBlocagesCoeur
 };

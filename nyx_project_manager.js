@@ -218,8 +218,20 @@ Réponds STRICTEMENT avec un JSON valide :
     } catch (eJsonAudit) {
       throw new Error("Audit de lucidité JSON mal formé.");
     }
-    const s = raw.scores || {};
-    const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+    const s = (raw && raw.scores && typeof raw.scores === 'object') ? raw.scores : null;
+    if (!s) throw new Error("Audit de lucidité incomplet (objet scores absent).");
+    const parseScore = (v) => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string') {
+        const mNum = v.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+        if (mNum) return parseFloat(mNum[0]);
+      }
+      return NaN;
+    };
+    const clamp = (v, max) => {
+      const n = parseScore(v);
+      return Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : 0;
+    };
     const scores = {
       interet_monde_reel: clamp(s.interet_monde_reel, 30),
       faisabilite: clamp(s.faisabilite, 20),
@@ -228,6 +240,9 @@ Réponds STRICTEMENT avec un JSON valide :
       realisme: clamp(s.realisme, 15)
     };
     const scoreTotal = scores.interet_monde_reel + scores.faisabilite + scores.viabilite + scores.cout_ressources + scores.realisme;
+    if (scoreTotal === 0) {
+      throw new Error("Audit de lucidité incomplet (tous les scores à 0 — réponse modèle invalide).");
+    }
 
     let verdict = String(raw.verdict || "").toUpperCase().trim();
     if (scoreTotal < 50 || scores.interet_monde_reel < 15) {

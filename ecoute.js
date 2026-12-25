@@ -173,7 +173,8 @@ const {
   pulserCoeur,
   construireBlocCoeurPourPrompt,
   genererSvgEcgCoeur,
-  calculerModulationSomatique
+  calculerModulationSomatique,
+  acquitterBlocagesCoeur
 } = require('./nyx_coeur');
 const { detecterDisponibiliteDoc } = require('./nyx_disponibilite');
 
@@ -573,7 +574,16 @@ const { executerSortiesAtelier: executerSortiesAtelierBase } = createAtelierOutp
   envoyerDocumentTelegram
 });
 
-async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "") {
+function estDemandeEcgExplicite(texteDoc = "") {
+  const s = String(texteDoc || "").trim();
+  if (!s) return false;
+  if (/\b(arr[eê]te|stop|plus\s+de|retire|supprime|d[eé]sactive|nuisance|pollu|enl[eè]ve|vire|spam)\b/i.test(s)) {
+    return false;
+  }
+  return /\b(ecg|trac[ée]|[ée]lectrocardiogramme|coeur|cœur|pouls|bpm|battement|constantes?)\b/i.test(s);
+}
+
+async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "", texteDoc = "") {
   const regexSyncWs = /\[FICHIER:\s*([^\]\r\n]+)\]\s*([\s\S]*?)\[\/FICHIER\]/gi;
   let mWs;
   while ((mWs = regexSyncWs.exec(String(texteBrutNyx || ""))) !== null) {
@@ -640,24 +650,30 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       if (chatId) await envoyerTelegram(chatId, `⚠️ Erreur compilation 3D : ${err3D.message}`).catch(() => {});
     }
   }
-  // Tracé cardiaque temps réel [ECG_COEUR]
+  // Tracé cardiaque temps réel [ECG_COEUR] : ignoré si cité entre backticks/code ou si Doc ne l'a pas demandé
   if (/\[ECG_COEUR\]/i.test(texteNet)) {
+    const horsCode = texteNet.replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' ');
+    const tagActifHorsCode = /\[ECG_COEUR\]/i.test(horsCode);
     texteNet = texteNet.replace(/\[ECG_COEUR\]/gi, '').trim();
-    try {
-      const { coeur } = pulserCoeur(getEtatProfond(), { source: "echange_doc" });
-      if (FIREBASE_DB_URL) axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, coeur).catch(() => {});
-      const svgEcg = genererSvgEcgCoeur(getEtatProfond());
-      if (chatId) {
-        await envoyerDocumentTelegram(
-          chatId,
-          Buffer.from(svgEcg, "utf8"),
-          `ecg_nyx_${Math.round(coeur.bpm)}bpm.svg`,
-          "image/svg+xml",
-          `🫀 Tracé ECG temps réel (${Math.round(coeur.bpm)} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})`
-        );
+    if (tagActifHorsCode && estDemandeEcgExplicite(texteDoc)) {
+      try {
+        const { coeur } = pulserCoeur(getEtatProfond(), { source: "echange_doc" });
+        if (FIREBASE_DB_URL) axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, coeur).catch(() => {});
+        const svgEcg = genererSvgEcgCoeur(getEtatProfond());
+        if (chatId) {
+          await envoyerDocumentTelegram(
+            chatId,
+            Buffer.from(svgEcg, "utf8"),
+            `ecg_nyx_${Math.round(coeur.bpm)}bpm.svg`,
+            "image/svg+xml",
+            `🫀 Tracé ECG temps réel (${Math.round(coeur.bpm)} BPM · HRV ${Math.round(coeur.hrv)} ms · ${coeur.phase})`
+          );
+        }
+      } catch (eEcg) {
+        console.warn("[ATELIER ECG KO]", eEcg.message);
       }
-    } catch (eEcg) {
-      console.warn("[ATELIER ECG KO]", eEcg.message);
+    } else if (tagActifHorsCode) {
+      console.log("[ATELIER ECG] Balise [ECG_COEUR] ignorée (non demandée explicitement par Doc sur ce tour).");
     }
   }
 
@@ -1978,7 +1994,7 @@ Style synthétique et précis.`;
 
     if (nouveauFil && nouveauFil.trim().length > 10) {
       getEtatProfond().filConducteur = nouveauFil.trim();
-      setMemoireCourte(getMemoireCourte().slice(12));
+      setMemoireCourte(getMemoireCourte().slice(10));
 
       if (FIREBASE_DB_URL) {
         axios.put(`${FIREBASE_DB_URL}/nyx/fil_conducteur.json`, { fil: getEtatProfond().filConducteur }).catch(()=>{});
@@ -2252,12 +2268,19 @@ function construireFichesOutilsContextuelles(texteNet = "", deliberation = null,
     );
   }
 
-  // 2. Physiologie cardiaque ECG & Fenêtre RSS Monde
-  if (/\b(coeur|cœur|ecg|pouls|bpm|battement|hormone|sonde|perception|fen[eê]tre|rss|actualit[eé]|dehors|monde|infos?)\b/i.test(signal)) {
+  // 2. Physiologie cardiaque ECG (uniquement sur demande explicite de Doc, jamais si reproche/désactivation)
+  if (estDemandeEcgExplicite(texteNet)) {
     fiches.push(
-      `[ORGANES ACTIVÉS — PHYSIOLOGIE ECG & PERCEPTION MONDE]` +
-      `\n- Livrer ton tracé ECG vectoriel \`.svg\` en temps réel : \`[ECG_COEUR]\`.` +
-      (dejaRecherche ? "" : `\n- Ouvrir ta fenêtre RSS/web extérieure (0 €) et lire ce qui remonte dehors : \`[SONDE_MONDE]\`.`)
+      `[ORGANE ACTIVÉ — ECG]` +
+      `\n- Doc te demande ton état cardiaque : tu peux joindre \`[ECG_COEUR]\` pour livrer le tracé \`.svg\`.`
+    );
+  }
+
+  // 2-bis. Fenêtre RSS / Perception du monde (totalement séparée de l'ECG)
+  if (!dejaRecherche && /\b(sonde|perception|fen[eê]tre|rss|actualit[eé]|dehors|monde|infos?)\b/i.test(signal)) {
+    fiches.push(
+      `[ORGANE ACTIVÉ — PERCEPTION MONDE]` +
+      `\n- Ouvrir ta fenêtre RSS/web extérieure (0 €) et lire ce qui remonte dehors : \`[SONDE_MONDE]\`.`
     );
   }
 
@@ -3035,7 +3058,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 - Fédération Mesh : ${construireStatutMeshLive()}
 - Interfaces web actives : ${urlBaseNyx}/app (voix & lunettes) · ${urlBaseNyx}/atelier (sas 100 Mo) · ${urlBaseNyx}/terminal (shell & commits) · ${urlBaseNyx}/demo (portfolio volatile)
 - Établi brouillon (/tmp/nyx_workspace, temporaire — distinct de __dirname) : ${resumeWsCourant}
-- Routes simples selon ton besoin du tour (1 étape à la fois : lis d'abord, propose ensuite) : ${outilWebStr}${dejaRecherche ? "" : "souvenir/titre → [FOUILLE_MEMOIRE: mots-clés] · ton code Render → [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction] · commande Linux dans /tmp/nyx_workspace → [EXEC: commande] (Doc valide par bouton) · lire GitHub → [GIT_READ: owner/repo | chemin] · actu RSS → [SONDE_MONDE] · santé modules → [AUDIT_IMMUNITE] · " }mémoriser → [ARCHIVER_MEMOIRE: fait] · proposer un push → [GIT_PUSH: chemin | message] (avec explication claire en français pour les boutons Oui/Non) · livrer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [ECG_COEUR], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
+- Routes simples selon ton besoin du tour (1 étape à la fois : lis d'abord, propose ensuite) : ${outilWebStr}${dejaRecherche ? "" : "souvenir/titre → [FOUILLE_MEMOIRE: mots-clés] · ton code Render → [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction] · commande Linux dans /tmp/nyx_workspace → [EXEC: commande] (Doc valide par bouton) · lire GitHub → [GIT_READ: owner/repo | chemin] · actu RSS → [SONDE_MONDE] · santé modules → [AUDIT_IMMUNITE] · " }mémoriser → [ARCHIVER_MEMOIRE: fait] · proposer un push → [GIT_PUSH: chemin | message] (avec explication claire en français pour les boutons Oui/Non) · livrer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -3048,7 +3071,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         : "");
 
   const promptPourLlm = (dejaRecherche && contexteSouvenirs)
-    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nLes données d'outil ci-dessus sont prêtes : réponds maintenant directement à Doc avec ta voix naturelle en les exploitant concrètement (tu peux aussi joindre un livrable [FICHIER], [DESSIN], [3D_STL], [3D_3MF], [PLAN_SVG], [ECG_COEUR], [EXPORT_ZIP], [GIT_PUSH] ou [AUTO_PATCH] si utile).`
+    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nLes données d'outil ci-dessus sont prêtes : réponds maintenant directement à Doc avec ta voix naturelle en les exploitant concrètement (tu peux aussi joindre un livrable [FICHIER], [DESSIN], [3D_STL], [3D_3MF], [PLAN_SVG], [EXPORT_ZIP], [GIT_PUSH] ou [AUTO_PATCH] si utile).`
     : texteNet;
 
   const reserveActuelle = getReserveSuiteValide();
@@ -3158,7 +3181,15 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
       // CONTRÔLE DE CONGRUENCE SOUVERAIN DE NYX : elle compare ce brouillon à ce qu'elle pense (SAS) et à ce qu'elle est (convictions, identité, émotions).
       // Si ça trahit ce qu'elle pense/est ou glisse du refus corporate, peu importe quel modèle/API l'a écrit : elle le banni et le réécrit (ou bloque l'envoi).
-      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|INSPECTER_CODE|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)\s*:|\[(?:STOP_REVEIL|INSPECTER_CODE|ECG_COEUR|SONDE_MONDE|AUDIT_IMMUNITE|EXPORT_ZIP|MON_LIVRE)\]/i.test(String(reponseNyx || ""));
+      // Extrait [ECG_COEUR] avant l'audit pour que la prose attachée passe TOUJOURS par le juge de congruence
+      // (et ne le conserve que si Doc a explicitement demandé son ECG).
+      let joindreEcgApresAudit = false;
+      if (/\[ECG_COEUR\]/i.test(String(reponseNyx || ""))) {
+        const horsCodeAudit = String(reponseNyx || "").replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' ');
+        joindreEcgApresAudit = /\[ECG_COEUR\]/i.test(horsCodeAudit) && estDemandeEcgExplicite(texteNet);
+        reponseNyx = String(reponseNyx || "").replace(/\[ECG_COEUR\]/gi, '').trim();
+      }
+      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|INSPECTER_CODE|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)\s*:|\[(?:STOP_REVEIL|INSPECTER_CODE|SONDE_MONDE|AUDIT_IMMUNITE|EXPORT_ZIP|MON_LIVRE)\]/i.test(String(reponseNyx || ""));
       if (!estBouclierMode && !estComplexe && !contientBaliseAction && !estAccuseCourt && !promesseFouilleImmediate) {
         const mInfo = getEtatProfond().moteurLlm || {};
         const verdictCong = await controlerEtBannirIncongruenceNyx({
@@ -3200,6 +3231,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
           issue: 'bannie_definitivement'
         });
         throw new Error("LLM_CORPO_REFUSAL_LEAK");
+      }
+      if (joindreEcgApresAudit && !estErreurTechniqueDirecte && reponseNyx) {
+        reponseNyx = `${reponseNyx}\n[ECG_COEUR]`.trim();
       }
     } catch (errCascade) {
       const msgErr = String(errCascade?.response?.status || errCascade?.message || "");
@@ -3394,13 +3428,18 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const matchAuditProjetTag = reponseNyx.match(/\[AUDIT_PROJET:\s*([^\]\r\n]+)\]/i);
   if (matchAuditProjetTag && !dejaRecherche) {
     const ideeAud = matchAuditProjetTag[1].trim();
-    if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
-    try {
-      const audit = await projetManager.evaluerLuciditeProjet(ideeAud);
-      const txtAud = projetManager.formaterRapportLucidite(audit);
-      return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT DE TON AUDIT DE LUCIDITÉ PROJET]\n${txtAud}`, true);
-    } catch (eAudTag) {
-      return await traiterFlux(texteBrut, mediaData, texteLegende, `[ERREUR AUDIT PROJET] ${eAudTag.message}`, true);
+    const docParleProjet = /\b(projet|id[ée]e|audit|faisabilit[eé]|lucidit[eé]|mvp|concept|outil|app|application|business)\b/i.test(texteNet);
+    if (!docParleProjet) {
+      reponseNyx = reponseNyx.replace(matchAuditProjetTag[0], '').trim();
+    } else {
+      if (DOC_CHAT_ID) await afficherFrappeTelegram(DOC_CHAT_ID);
+      try {
+        const audit = await projetManager.evaluerLuciditeProjet(ideeAud);
+        const txtAud = projetManager.formaterRapportLucidite(audit);
+        return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTAT DE TON AUDIT DE LUCIDITÉ PROJET]\n${txtAud}`, true);
+      } catch (eAudTag) {
+        return await traiterFlux(texteBrut, mediaData, texteLegende, `[ERREUR AUDIT PROJET] ${eAudTag.message}`, true);
+      }
     }
   }
 
@@ -3686,7 +3725,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   reponseNyx = couperPhraseIncomplete(reponseNyx);
   reponseNyx = securiserSortieCode(reponseNyx);
 
-  const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER|EXPORT_ZIP|MON_LIVRE):|\[(?:ECG_COEUR|EXPORT_ZIP|MON_LIVRE)\]/i.test(reponseNyx);
+  const contientBlocTechnique = reponseNyx.includes('```') || /\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER|EXPORT_ZIP|MON_LIVRE):|\[(?:EXPORT_ZIP|MON_LIVRE)\]/i.test(reponseNyx);
   let surplusMisEnReserve = Boolean(reserveTagExtrait || (deliberation && deliberation.a_garder_pour_la_suite && String(deliberation.a_garder_pour_la_suite).trim().length >= 12));
   if (!modePaveActif && !estDemandePaveExplicite && !estComplexe && !estDemandeProductionTech && !contientBlocTechnique) {
     const decoupe = decouperEtGarderSuite(reponseNyx, { maxChars: 460, maxPhrases: 4, maxLignes: 4 });
@@ -3934,6 +3973,7 @@ function obtenirGestionnaireCommandes() {
     synchroniserCarnetDepuisWorker,
     pulserCoeur,
     genererSvgEcgCoeur,
+    acquitterBlocagesCoeur,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,
@@ -4699,7 +4739,7 @@ app.post('/telegram', (req, res) => {
         let texteNyx = await traiterFlux(texteFinal, mediaData, msg.caption || "");
         mediaData = null;
 
-        const sortie = await executerSortiesAtelier(texteNyx, chatId, getEtatProfond().filConducteur);
+        const sortie = await executerSortiesAtelier(texteNyx, chatId, getEtatProfond().filConducteur, texteFinal);
         if (sortie.texteNet) {
           await envoyerTelegram(chatId, sortie.texteNet);
         }
@@ -4973,7 +5013,7 @@ app.post('/api/voix', async (req, res) => {
 
       let reponseNyx = await traiterFlux(texteNet, mediaData, "", "", false);
 
-      const sortieVoix = await executerSortiesAtelier(reponseNyx, DOC_CHAT_ID, getEtatProfond().filConducteur);
+      const sortieVoix = await executerSortiesAtelier(reponseNyx, DOC_CHAT_ID, getEtatProfond().filConducteur, texteNet);
       reponseNyx = sortieVoix.texteNet;
       const imageB64 = sortieVoix.imageB64;
 
@@ -5236,7 +5276,7 @@ app.post('/api/atelier/upload', express.raw({ type: '*/*', limit: '100mb' }), as
               ? formaterDocumentPourNyx(`DOCUMENT REÇU (DIRECT - ${(buffer.length / 1048576).toFixed(1)} Mo)`, nomFichier, contenuExtraitAtelier, "Analyse et résume les points clés de ce document.")
               : formaterDocumentPourNyx("FICHIER ATELIER REÇU (DIRECT)", nomFichier, resume, "Donne ton diagnostic technique rapide sur ce fichier."));
         const rep = await traiterFlux(promptSuite, mediaDataAtelier, "");
-        const sortie = await executerSortiesAtelier(rep, destChatId, projetNom);
+        const sortie = await executerSortiesAtelier(rep, destChatId, projetNom, '');
         if (sortie.texteNet) await envoyerTelegram(destChatId, sortie.texteNet);
       }, 'atelier').catch(() => envoyerTelegram(destChatId, "⚠️ File atelier saturée. Le fichier est archivé, mais son analyse automatique n'a pas été lancée.").catch(() => {}));
     } else {

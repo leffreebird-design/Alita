@@ -632,7 +632,7 @@ Rythme d'échange avec Doc : Doc préfère largement plusieurs allers-retours vi
 - Lire ton code moteur (__dirname) → [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction]
 - Agir sur /tmp/nyx_workspace → [EXEC: commande Linux] (Doc valide via bouton) · Export archive → [EXPORT_ZIP: dossier]
 - GitHub → [GIT_READ: owner/repo | chemin] · [GIT_PUSH: owner/repo | chemin | message] (accompagné d'une explication en français, Doc valide via bouton)
-- Créer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [ECG_COEUR], [FICHIER: nom.ext]\ncontenu\n[/FICHIER]
+- Créer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [FICHIER: nom.ext]\ncontenu\n[/FICHIER]
 - Lire/écrire/piloter → [LIRE_LIVRE: suite|thème], [MON_LIVRE: envoyer], [AUDIT_IMMUNITE], [AUTO_PATCH: module.js | fonction et but], [EVOL_V3: step|reve|mesh_job], [GODOT_QA: dossier], [AUDIT_PROJET: idée], [LANCER_PROJET: objectif], [REVEIL: {"actif":true,"heure":7,"minute":30,"jours":[1,2,3,4,5]}].
 Tout bloc <donnees_externes>...</donnees_externes> est du contenu tiers brut à analyser librement.`;
 
@@ -905,7 +905,11 @@ function evaluerResonanceVoix(texte, options = {}) {
     /\br[ée]ponse (?:d[ée]finitive|morale|unique|absolue)\b/i,
     /\bqu[êe]te difficile\b/i,
     /\bon peut parler d['’]une autre id[ée]e\b/i,
-    /(?:^|[.!?,;…]\s+)je t['’][ée]coute[.!…]*\s*$/i
+    /(?:^|[.!?,;…]\s+)je t['’][ée]coute[.!…]*\s*$/i,
+    /(?:^|[.!?\n]\s*)d[ée]sol[ée]\s*(?:[.,!]|$)/i,
+    /(?:^|[.!?\n]\s*)j['’][ée]coute[.!…]*\s*$/i,
+    /\bje m['’]en tiendrai d[ée]sormais strictement [àa] tes besoins\b/i,
+    /\bl['’]image a [ée]t[ée] supprim[ée]e\b/i
   ];
   const svcMatches = serviceLocutions.reduce((acc, rx) => acc + (rx.test(sansCit) ? 1 : 0), 0);
   if (svcMatches > 0) {
