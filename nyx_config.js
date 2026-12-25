@@ -32,6 +32,7 @@ const gunzipAsync = (buf, opts) => new Promise((ok, ko) => zlib.gunzip(buf, opts
 
 // VENICE AI — Auto-découverte dynamique via /api/v1/models (sauf override explicite dans l'env Render)
 const VENICE_API_KEY = assainirParametre(process.env.VENICE_API_KEY);
+const MODEL_VENICE_GEMINI = assainirParametre(process.env.MODEL_VENICE_GEMINI || process.env.VENICE_MODEL_GEMINI) || "";
 const MODEL_VENICE_CHAT = assainirParametre(process.env.VENICE_MODEL_CHAT) || "";
 const MODEL_DARK_PRIMARY = assainirParametre(process.env.VENICE_MODEL_DARK) || "";
 const MODEL_GLM_COMPLEXE = assainirParametre(process.env.VENICE_MODEL_GLM) || "";
@@ -311,6 +312,7 @@ module.exports = {
   LIMITE_DECOMPRESSION_OCTETS,
   gunzipAsync,
   VENICE_API_KEY,
+  MODEL_VENICE_GEMINI,
   MODEL_VENICE_CHAT,
   MODEL_DARK_PRIMARY,
   MODEL_GLM_COMPLEXE,

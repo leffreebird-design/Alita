@@ -137,6 +137,7 @@ const {
   appelerGroq,
   appelerGoogleGeminiTexte,
   appelerGoogleGeminiVision,
+  choisirModeleVeniceChat,
   appelerVeniceMultiTour,
   appelerVeniceDark,
   genererImageVenice,
@@ -2639,9 +2640,8 @@ Réponds STRICTEMENT avec un JSON valide :
     let brut = "";
     if (!modeEcoLeger && !appelVocal && VENICE_API_KEY) {
       try {
-        brut = MODEL_VENICE_CHAT
-          ? await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 16500, 650)
-          : await appelerVeniceDark("Conscience silencieuse de Nyx.", [], promptSas, 0.55);
+        const modSasVen = await choisirModeleVeniceChat();
+        brut = await appelerVeniceMultiTour(modSasVen, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 16500, 650);
       } catch (eVenSas) {
         console.warn("[SAS VENICE KO] Repli gratuit :", eVenSas.message);
       }
@@ -3182,7 +3182,12 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       console.error("[CASCADE ÉCHEC] :", msgErr);
       try {
         if (!modeEcoActif && VENICE_API_KEY) {
-          reponseNyx = await appelerVeniceDark(systemBase, historiqueHorodate, promptPourLlm, 0.82);
+          try {
+            const modRetryVen = await choisirModeleVeniceChat();
+            reponseNyx = await appelerVeniceMultiTour(modRetryVen, systemBase, historiqueHorodate, promptPourLlm, null, 0.78);
+          } catch (eVenGemRetry) {
+            reponseNyx = await appelerVeniceDark(systemBase, historiqueHorodate, promptPourLlm, 0.82);
+          }
         } else {
           reponseNyx = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, {
             skipVenice: true,

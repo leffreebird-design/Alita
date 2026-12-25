@@ -104,9 +104,10 @@ function createReveEngine(deps) {
         const raw = Array.isArray(res.data?.data) ? res.data.data : [];
         const scoreOnirique = (id) => {
           let s = 0;
-          if (/venice-uncensored|dolphin/i.test(id)) s += 50;
+          if (/gemini/i.test(id)) s += 75;
+          else if (/venice-uncensored|dolphin/i.test(id)) s += 50;
           else if (/llama|mistral/i.test(id)) s += 35;
-          else if (/gemini|deepseek/i.test(id)) s += 20;
+          else if (/deepseek/i.test(id)) s += 20;
           return s;
         };
         const actifs = raw
