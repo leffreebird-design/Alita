@@ -363,6 +363,7 @@ const {
   extraireFichiersArchive,
   genererPiece3D,
   genererPlanSvg,
+  detecterFormatImageBuffer,
   refermerBalisesAtelierTronquees,
   lireBufferTelegramSecurise,
   lireMediaSecurise,
@@ -472,30 +473,33 @@ async function afficherFrappeTelegram(chatId) {
   } catch (e) {}
 }
 
-function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
-  if (!TELEGRAM_BOT_TOKEN) return Promise.resolve();
-  let buffer = Buffer.from(base64Image, 'base64');
-  const boundary = '----TelegramBoundary' + Math.random().toString(16).slice(2);
-  const filename = options.filename || "nyx_art.jpg";
-  const mimeType = options.mimeType || "image/jpeg";
+async function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
+  if (!TELEGRAM_BOT_TOKEN || !chatId || !base64Image) return;
+  const cleanB64 = String(base64Image).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '').trim();
+  const bufferOrig = Buffer.from(cleanB64, 'base64');
+  const fmtAuto = detecterFormatImageBuffer(bufferOrig);
+  const filename = options.filename || `nyx_art.${fmtAuto.ext}`;
+  const mimeType = options.mimeType || fmtAuto.mimeType;
   const caption = options.caption ? String(options.caption).slice(0, 950) : "";
-  let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n`;
-  if (caption) {
-    postData += `--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption}\r\n`;
-  }
-  postData += `--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
-  let payload = Buffer.concat([Buffer.from(postData, 'utf8'), buffer, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]);
 
-  return new Promise((resolve, reject) => {
+  const tenterEnvoi = () => new Promise((resolve, reject) => {
+    const boundary = '----TelegramBoundary' + Math.random().toString(16).slice(2);
+    let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n`;
+    if (caption) {
+      postData += `--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption}\r\n`;
+    }
+    postData += `--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
+    let payload = Buffer.concat([Buffer.from(postData, 'utf8'), bufferOrig, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]);
+
     const req = https.request({
       hostname: 'api.telegram.org',
       port: 443,
       path: "/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendPhoto",
       method: 'POST',
       headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': payload.length },
-      timeout: 25000
+      timeout: 40000
     }, (res) => {
-      buffer = null; postData = null; payload = null;
+      postData = null; payload = null;
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
@@ -504,21 +508,33 @@ function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
           resolve();
         } else {
           console.error(`[TELEGRAM PHOTO HTTP ${res.statusCode}]`, rawBody.slice(0, 260));
-          reject(new Error(`Telegram sendPhoto HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`));
+          const errHttp = new Error(`Telegram sendPhoto HTTP ${res.statusCode}: ${rawBody.slice(0, 180)}`);
+          errHttp.statusCode = res.statusCode;
+          reject(errHttp);
         }
       });
     });
     req.on('timeout', () => {
-      buffer = null; payload = null;
+      postData = null; payload = null;
       req.destroy(new Error('Timeout Telegram sendPhoto'));
     });
     req.on('error', (err) => {
-      buffer = null; payload = null;
+      postData = null; payload = null;
       reject(err);
     });
     req.write(payload);
     req.end();
   });
+
+  try {
+    await tenterEnvoi();
+  } catch (err1) {
+    const st = Number(err1?.statusCode) || 0;
+    if (st === 400 || st === 401 || st === 403) throw err1;
+    console.warn(`[TELEGRAM PHOTO] Nouvel essai après erreur transitoire : ${err1.message}`);
+    await new Promise(r => setTimeout(r, 800));
+    await tenterEnvoi();
+  }
 }
 
 function envoyerDocumentTelegram(chatId, buffer, filename, mimeType = "application/octet-stream", caption = "") {
@@ -728,7 +744,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "",
     }
   }
 
-  const avaitBaliseDessin = /\[DESSIN:\s*[^\]]+\]/i.test(texteNet);
+  const avaitBaliseDessin = /\[DESSIN:\s*[^\]]+\]/i.test(texteNet.replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' '));
   const resBase = await executerSortiesAtelierBase(texteNet, chatId, contexteProjet);
   if (avaitBaliseDessin && !resBase?.imageB64) {
     try {
@@ -2874,7 +2890,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const estDemandeGodot = /\b(godot|gdscript|\.gd\b|\.tscn\b|\.tres\b|\.gdshader\b|jeu\s*3d|monde\s*3d|avatar\s*3d|sc[eè]ne\s*3d|personnage\s*3d|characterbody3d|node3d)\b/i.test(texteNet);
   const estDemandeSuiteExplicite = /^(?:la\s+)?suite\b|\b(dis[- ]m['’]en\s+plus|la\s+suite|vas[- ]?y\s+pour\s+la\s+suite|et\s+ensuite|continue|d[eé]veloppe\s+la\s+suite)\b/i.test(texteNet);
   const estDemandePaveExplicite = /\b(fais[- ]moi\s+un\s+pav[eé]|mode\s+pav[eé]|en\s+d[eé]tail|raconte[- ]moi\s+tout|tout\s+d['’]un\s+coup|sans\s+couper|longue\s+r[ée]ponse|analyse\s+compl[èe]te|d[eé]veloppe\s+[àa]\s+fond|explique\s+tout)\b/i.test(texteNet);
-  const estDemandeProductionTech = estDemandeGodot || estComplexe || /\b(fichier|scad|stl|3mf|plan\s+svg|sch[eé]ma|dessin|dessine|g[eé]n[eè]re|cr[eé]e|fabrique|script|code)\b/i.test(texteNet);
+  const estDemandeProductionTech = estDemandeGodot || estComplexe || /\b(fichier|scad|stl|3mf|plan\s+svg|sch[eé]ma|dessin|dessine|image|photo|photographie|portrait|illustre|illustration|peins|peinture|visuel|croquis|g[eé]n[eè]re|cr[eé]e|fabrique|script|code)\b/i.test(texteNet);
   const demandeDocApprofondie = estDemandePaveExplicite;
   const estAccuseCourt = /^(ok|d'acc|dacc|merci|cool|ouais|yep|ça marche|ca marche|parfait|noté|reçu)\b/i.test(texteNet) && texteNet.length < 20;
 
@@ -3740,15 +3756,25 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     viderReserveSuite().catch(() => {});
   }
 
-  const estDemandePolieAction = /\b(tu\s+peux|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien|fais[- ]moi|montre[- ]moi|dessine|g[eé]n[eè]re|mod[eè]lise|cr[eé]e|envoie|balance)\b/i.test(texteNet);
+  const estNegationImageDoc = /\b(arr[eê]te|stop|plus\s+d['’e]|supprime|retire|enl[eè]ve|d[eé]sactive|nuisance|pollu|spam)\b[\s\S]{0,28}\b(dessins?|images?|photos?|illustrations?|visuels?|portraits?)\b/i.test(texteNet);
+  const estQuestionMetaImage = /\b(comment|pourquoi|explique)\b[\s\S]{0,45}\b(g[eé]n[eè]r|marche|fonctionne|gal[eè]re|bug|api|venice|erreur|mod[eè]le)\b/i.test(texteNet);
+  const estDemandeImageExpliciteDoc = !estNegationImageDoc && !estQuestionMetaImage && (
+    /\b(dessine(?:-moi)?|illustre(?:-moi)?|peins(?:-moi)?)\b/i.test(texteNet) ||
+    /\b(fais|cr[eé]e|g[eé]n[eè]re|g[eé]n[eéè]rer|montre|envoie|balance|sors)(?:[- ]moi)?\s+(?:un|une|le|la|des)?\s*(?:dessin|image|photo|photographie|illustration|portrait|croquis|peinture|tableau|visuel)\b/i.test(texteNet) ||
+    (/\b(tu\s+(?:peux|me)|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien)\b/i.test(texteNet) && /\b(dessiner|dessin|illustrer|illustration|peindre|peinture|image|photo|portrait|croquis|visuel)\b/i.test(texteNet))
+  );
+  const estDemandePolieAction = estDemandeImageExpliciteDoc || /\b(tu\s+peux|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien|fais[- ]moi|montre[- ]moi|dessine|g[eé]n[eè]re|mod[eè]lise|cr[eé]e|envoie|balance)\b/i.test(texteNet);
   const estQuestionTheorique = !estDemandePolieAction && (/\?/.test(texteNet) || /\b(comment|pourquoi|explique|est-ce que)\b/i.test(texteNet));
   if (!estQuestionTheorique && !/\[(?:3D_STL|3D_3MF|CAO_3D|DESSIN|PLAN_SVG|FICHIER):/i.test(reponseNyx)) {
     const demande3DExpresse = /\b(fais|cr[eé]e|g[eé]n[eè]re|montre|mod[eè]lise|sors|balance|fabrique)\b[\s\S]{0,65}\b(3d|stl|3mf|scad|pi[eè]ce|roue|bo[iî]tier|support|engrenage|objet)\b/i.test(texteNet);
-    const demandeDessinExpresse = /\b(dessine|montre(?:-moi)?\s+(?:une\s+)?image|fais(?:-moi)?\s+(?:un\s+)?dessin|g[eé]n[eè]re\s+(?:une\s+)?image|illustre)\b/i.test(texteNet);
     if (demande3DExpresse) {
       reponseNyx = `${reponseNyx}\n[3D_STL: ${texteNet.slice(0, 280)}]`.trim();
-    } else if (demandeDessinExpresse) {
-      reponseNyx = `${reponseNyx}\n[DESSIN: ${texteNet.slice(0, 260)}]`.trim();
+    } else if (estDemandeImageExpliciteDoc) {
+      const promptNettoye = texteNet
+        .replace(/^(?:(?:est[- ]ce que\s+)?(?:tu\s+peux|peux[- ]tu|pourrais[- ]tu|tu\s+veux\s+bien)\s+(?:me\s+)?)?(?:dessiner|dessine[- ]moi|dessine|illustrer|illustre[- ]moi|illustre|peindre|peins[- ]moi|peins|fais[- ]moi|cr[eé]e[- ]moi|cr[eé]er|cr[eé]e|g[eé]n[eè]re[- ]moi|g[eé]n[eéè]rer|g[eé]n[eè]re|montre[- ]moi|envoie[- ]moi|balance[- ]moi|sors[- ]moi)\s+(?:(?:un|une|le|la|du|de\s+l['’])\s*(?:dessin|image|photo|photographie|illustration|portrait|croquis|peinture|tableau|visuel)\s*(?:d['’]|de\s+))?/i, '')
+        .replace(/[?.,!]+$/, '')
+        .trim();
+      reponseNyx = `${reponseNyx}\n[DESSIN: ${(promptNettoye || texteNet).slice(0, 280)}]`.trim();
     }
   }
 
@@ -5016,6 +5042,7 @@ app.post('/api/voix', async (req, res) => {
       const sortieVoix = await executerSortiesAtelier(reponseNyx, DOC_CHAT_ID, getEtatProfond().filConducteur, texteNet);
       reponseNyx = sortieVoix.texteNet;
       const imageB64 = sortieVoix.imageB64;
+      const imageMimeType = sortieVoix.imageMimeType || 'image/jpeg';
 
       if (DOC_CHAT_ID && reponseNyx) {
         await envoyerTelegram(DOC_CHAT_ID, `🗣️ *Nyx :*\n${reponseNyx}`);
@@ -5049,7 +5076,7 @@ app.post('/api/voix', async (req, res) => {
         reponse: reponseNyx,
         reponseVocale: texteOral,
         audio: audioB64,
-        image: imageB64 ? `data:image/jpeg;base64,${imageB64}` : null,
+        image: imageB64 ? `data:${imageMimeType};base64,${imageB64}` : null,
         imageB64: imageB64 || null
       });
     } catch (err) {

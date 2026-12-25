@@ -697,6 +697,23 @@ CONTRAINTES SVG STRICTES :
   };
 }
 
+function detecterFormatImageBuffer(buf) {
+  if (!buf || buf.length < 4) return { ext: 'jpg', mimeType: 'image/jpeg' };
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: 'png', mimeType: 'image/png' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mimeType: 'image/jpeg' };
+  }
+  if (buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') {
+    return { ext: 'webp', mimeType: 'image/webp' };
+  }
+  if (buf.slice(0, 4).toString('ascii') === 'GIF8') {
+    return { ext: 'gif', mimeType: 'image/gif' };
+  }
+  return { ext: 'jpg', mimeType: 'image/jpeg' };
+}
+
 function refermerBalisesAtelierTronquees(texte) {
   if (!texte) return texte;
   let t = String(texte).trim();
@@ -842,34 +859,50 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
     }
   }
 
-  // 4. Extraction des visuels [DESSIN: prompt] (tolère une balise coupée en fin de message)
-  const matchDessin = texteNet.match(/\[DESSIN:\s*([\s\S]*?)(?:\]|$)/i)
-    || texteNet.match(/\*{0,2}DESSIN\*{0,2}\s*:\s*["“]([\s\S]*?)["”]/i)
-    || texteNet.match(/(?:^|\n)\*{0,2}DESSIN\*{0,2}\s*:\s*([^\n\r]+)/i);
+  // 4. Extraction des visuels [DESSIN: prompt] (tolère une balise coupée, ignore les simples citations entre backticks)
+  const horsCodeDessin = texteNet.replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' ');
+  const matchDessin = horsCodeDessin.match(/\[DESSIN:\s*([\s\S]*?)(?:\]|$)/i)
+    || horsCodeDessin.match(/\*{0,2}DESSIN\*{0,2}\s*:\s*["“]([\s\S]*?)["”]/i)
+    || horsCodeDessin.match(/(?:^|\n)\*{0,2}DESSIN\*{0,2}\s*:\s*([^\n\r]+)/i);
 
   let imageB64 = null;
+  let imageMimeType = "image/jpeg";
   if (matchDessin) {
     const promptDessin = (matchDessin[1] || "").trim();
     texteNet = texteNet.replace(matchDessin[0], '').trim();
     if (getEtatProfond().modeEco) {
       if (chatId) await envoyerTelegram(chatId, `🔋 _Mode /eco actif : génération d'image Venice ignorée._\nPrompt prêt : \`${promptDessin.slice(0, 300)}\``);
-    } else {
+    } else if (promptDessin.length >= 2) {
       try {
         if (chatId) await afficherFrappeTelegram(chatId);
-        imageB64 = await genererImageVenice(promptDessin);
-        if (imageB64) {
+        const rawB64 = await genererImageVenice(promptDessin);
+        if (rawB64) {
+          imageB64 = String(rawB64).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '').trim();
           const imgBuf = Buffer.from(imageB64, 'base64');
-          const artImg = await archiverArtefactAtelier({
-            projet: contexteProjet || "visuels_atelier",
-            type: "image",
-            nomFichier: `vision_${Date.now()}.jpg`,
-            buffer: imgBuf,
-            mimeType: "image/jpeg",
-            resume: promptDessin.slice(0, 160),
-            chatId
-          });
-          artefactsProduits.push(artImg);
-          if (chatId) await envoyerPhotoTelegram(chatId, imageB64);
+          const fmt = detecterFormatImageBuffer(imgBuf);
+          imageMimeType = fmt.mimeType;
+          const nomImg = `vision_${Date.now()}.${fmt.ext}`;
+          // Envoi Telegram immédiat (sans attendre la latence éventuelle de Supabase Storage)
+          if (chatId) {
+            await envoyerPhotoTelegram(chatId, imageB64, {
+              filename: nomImg,
+              mimeType: fmt.mimeType
+            });
+          }
+          try {
+            const artImg = await archiverArtefactAtelier({
+              projet: contexteProjet || "visuels_atelier",
+              type: "image",
+              nomFichier: nomImg,
+              buffer: imgBuf,
+              mimeType: fmt.mimeType,
+              resume: promptDessin.slice(0, 160),
+              chatId
+            });
+            artefactsProduits.push(artImg);
+          } catch (errArchImg) {
+            console.warn("[ATELIER IMAGE ARCHIVE KO]", errArchImg.message);
+          }
         }
       } catch (errImg) {
         if (chatId) await envoyerTelegram(chatId, `[ÉCHEC IMAGE] : ${errImg.message}`);
@@ -877,7 +910,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
     }
   }
 
-  return { texteNet, imageB64, artefactsProduits };
+  return { texteNet, imageB64, imageMimeType, artefactsProduits };
 }
 
   return {
@@ -997,6 +1030,7 @@ module.exports = {
   genererPiece3D,
   nettoyerSvgSecurise,
   genererPlanSvg,
+  detecterFormatImageBuffer,
   refermerBalisesAtelierTronquees,
   lireBufferTelegramSecurise,
   lireMediaSecurise,

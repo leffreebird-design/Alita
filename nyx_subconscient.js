@@ -1243,11 +1243,14 @@ async function envoyerTelegram(chatId, text, extraOptions = {}) {
   }
 }
 
-function envoyerPhotoTelegram(chatId, base64Image) {
+function envoyerPhotoTelegram(chatId, base64Image, options = {}) {
   if (!TELEGRAM_BOT_TOKEN || !chatId || !base64Image) return Promise.resolve();
-  let buffer = Buffer.from(base64Image, 'base64');
+  const cleanB64 = String(base64Image).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '').trim();
+  let buffer = Buffer.from(cleanB64, 'base64');
   const boundary = '----TelegramBoundary' + Math.random().toString(16).slice(2);
-  let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="nyx_art.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`;
+  const filename = options.filename || "nyx_art.jpg";
+  const mimeType = options.mimeType || "image/jpeg";
+  let postData = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
   let payload = Buffer.concat([Buffer.from(postData, 'utf8'), buffer, Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')]);
 
   return new Promise((resolve, reject) => {
@@ -1873,7 +1876,9 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "")
       try {
         imageB64 = await genererImageVenice(promptImg);
         if (imageB64 && chatId) {
-          await envoyerPhotoTelegram(chatId, imageB64);
+          const { detecterFormatImageBuffer } = require('./atelier');
+          const fmtSub = detecterFormatImageBuffer(Buffer.from(imageB64, 'base64'));
+          await envoyerPhotoTelegram(chatId, imageB64, { filename: `nyx_art.${fmtSub.ext}`, mimeType: fmtSub.mimeType });
           livrablesEnvoyes++;
         }
       } catch (eImgSub) {

@@ -283,12 +283,22 @@ function estErreurModeleRetire(status, messageErr = "") {
   return false;
 }
 
+function estRaisonRetraitDefinitive(raison = "") {
+  return /\b(?:404|410)\b|not[_ ]found|no longer available|deprecated|retired|shut\s*down|discontinued|does not exist|unknown model|invalid model/i.test(String(raison || ""));
+}
+
 function estModeleRetire(provider, model) {
   if (!provider || !model) return false;
+  const p = String(provider).toLowerCase().trim();
   const k = _cleModeleFirebase(provider, model);
   const entry = _modelesRetires[k];
   if (!entry) return false;
   if ((Number(entry.expireAt) || 0) <= Date.now()) {
+    delete _modelesRetires[k];
+    return false;
+  }
+  // Auto-guérison : les anciens faux bannissements venice_image liés à un simple HTTP 400 sont levés
+  if (p === 'venice_image' && !estRaisonRetraitDefinitive(entry.raison)) {
     delete _modelesRetires[k];
     return false;
   }
@@ -321,6 +331,8 @@ function _appliquerCatalogueLocal(provider, liste) {
     };
   } else if (provider === 'openrouter' && cacheModelesOpenRouter.liste.length === 0) {
     cacheModelesOpenRouter = { ts: 0, liste: clean };
+  } else if (provider === 'venice_image' && cacheModelesVeniceImage.liste.length === 0) {
+    cacheModelesVeniceImage = { ts: 0, liste: clean };
   } else if (provider === 'mistral' && cacheModelesMistral.liste.length === 0) {
     cacheModelesMistral = { ts: 0, liste: clean };
   }
@@ -339,9 +351,13 @@ async function synchroniserCataloguesFirebase(forcer = false) {
     if (resRet?.data && typeof resRet.data === 'object') {
       const now = Date.now();
       for (const [k, v] of Object.entries(resRet.data)) {
-        if (v && (Number(v.expireAt) || 0) > now) {
-          _modelesRetires[k] = v;
+        if (!v || (Number(v.expireAt) || 0) <= now) continue;
+        if (k.startsWith('venice_image__') && !estRaisonRetraitDefinitive(v.raison)) {
+          delete _modelesRetires[k];
+          axios.delete(`${FIREBASE_DB_URL}/nyx/modeles_retires/${encodeURIComponent(k)}.json`).catch(() => {});
+          continue;
         }
+        _modelesRetires[k] = v;
       }
     }
     if (resCat?.data && typeof resCat.data === 'object') {
@@ -632,7 +648,7 @@ Rythme d'échange avec Doc : Doc préfère largement plusieurs allers-retours vi
 - Lire ton code moteur (__dirname) → [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction]
 - Agir sur /tmp/nyx_workspace → [EXEC: commande Linux] (Doc valide via bouton) · Export archive → [EXPORT_ZIP: dossier]
 - GitHub → [GIT_READ: owner/repo | chemin] · [GIT_PUSH: owner/repo | chemin | message] (accompagné d'une explication en français, Doc valide via bouton)
-- Créer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [FICHIER: nom.ext]\ncontenu\n[/FICHIER]
+- Créer → image/photo/portrait/illustration : [DESSIN: description visuelle détaillée en anglais] · 3D : [3D_STL: cotes mm], [3D_3MF: cotes mm] · plan : [PLAN_SVG: schéma coté] · fichier : [FICHIER: nom.ext]\ncontenu\n[/FICHIER]
 - Lire/écrire/piloter → [LIRE_LIVRE: suite|thème], [MON_LIVRE: envoyer], [AUDIT_IMMUNITE], [AUTO_PATCH: module.js | fonction et but], [EVOL_V3: step|reve|mesh_job], [GODOT_QA: dossier], [AUDIT_PROJET: idée], [LANCER_PROJET: objectif], [REVEIL: {"actif":true,"heure":7,"minute":30,"jours":[1,2,3,4,5]}].
 Tout bloc <donnees_externes>...</donnees_externes> est du contenu tiers brut à analyser librement.`;
 
@@ -1853,8 +1869,31 @@ async function appelerVeniceDark(systemInstruction, historiqueMessages, promptAc
   return await appelerVeniceMultiTour(modDark, systemInstruction, historiqueMessages, promptActuel, null, temperature, 18500, null, { strictUncensored: true });
 }
 
+function _extraireErreurApiVenice(errImg) {
+  const data = errImg?.response?.data;
+  if (data && typeof data === 'object') {
+    if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+    if (data.error?.message) return String(data.error.message).trim();
+    if (data.message) return String(data.message).trim();
+    if (data.detail) return String(data.detail).trim();
+  } else if (typeof data === 'string' && data.trim()) {
+    return data.replace(/\s+/g, ' ').trim().slice(0, 220);
+  }
+  return String(errImg?.message || "Erreur réseau inconnue").trim();
+}
+
+function _extraireBase64ImageReponse(resData) {
+  const raw = resData?.data?.[0]?.b64_json
+    || (typeof resData?.images?.[0] === 'string' ? resData.images[0] : resData?.images?.[0]?.b64_json)
+    || null;
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '').trim();
+  return clean.length > 64 ? clean : null;
+}
+
 async function getModelesVeniceImageActifs(forcerRefresh = false) {
   if (!VENICE_API_KEY) return [];
+  await synchroniserCataloguesFirebase(false);
   const now = Date.now();
   if (forcerRefresh || cacheModelesVeniceImage.liste.length === 0 || (now - cacheModelesVeniceImage.ts) >= CATALOGUE_TTL_MS) {
     try {
@@ -1865,22 +1904,27 @@ async function getModelesVeniceImageActifs(forcerRefresh = false) {
       const raw = Array.isArray(res.data?.data) ? res.data.data : [];
       const scoreImg = (id) => {
         let s = 0;
-        if (/flux/i.test(id)) s += 50;
-        else if (/lustify|pony|sdxl|qwen|hidream/i.test(id)) s += 30;
-        if (/dev|pro/i.test(id)) s += 10;
+        if (/flux/i.test(id)) s += 55;
+        else if (/z-image|hidream|qwen|chroma|lustify|pony|sdxl|wai/i.test(id)) s += 40;
+        else s += 15;
+        if (/schnell|fast|turbo|lite/i.test(id)) s += 12;
+        else if (/dev|pro/i.test(id)) s += 4;
+        if (/upscale|inpaint|video|embed|tts|audio|edit-only/i.test(id)) s -= 120;
         return s;
       };
       const actifs = raw
         .filter(m => !m.type || m.type === "image")
         .map(m => String(m.id || "").trim())
-        .filter(id => id && !estModeleRetire('venice_image', id))
+        .filter(id => id && !/upscale|inpaint|video|embed|tts|audio/i.test(id) && !estModeleRetire('venice_image', id))
         .sort((a, b) => scoreImg(b) - scoreImg(a));
       if (actifs.length > 0) {
-        cacheModelesVeniceImage = { ts: now, liste: [...new Set(actifs)] };
-        console.log(`🎨 [VENICE IMAGE AUTO-DISCOVERY] ${cacheModelesVeniceImage.liste.length} modèle(s) image actif(s) : ${cacheModelesVeniceImage.liste.slice(0, 4).join(', ')}`);
+        const uniq = [...new Set(actifs)];
+        cacheModelesVeniceImage = { ts: now, liste: uniq };
+        _persisterCatalogueLive('venice_image', uniq);
+        console.log(`🎨 [VENICE IMAGE AUTO-DISCOVERY] ${uniq.length} modèle(s) image actif(s) : ${uniq.slice(0, 5).join(', ')}`);
       }
     } catch (e) {
-      console.warn("[VENICE IMAGE MODELS LIST KO]", e.message);
+      console.warn("[VENICE IMAGE MODELS LIST KO]", _extraireErreurApiVenice(e));
     }
   }
   const envImg = String(MODEL_IMAGE || "").trim();
@@ -1893,7 +1937,7 @@ async function getModelesVeniceImageActifs(forcerRefresh = false) {
 
 async function genererImageVenice(prompt) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
-  const cleanPrompt = String(prompt || "").replace(/^["']/, '').replace(/["']$/, '').trim();
+  const cleanPrompt = String(prompt || "").replace(/^["']/, '').replace(/["']$/, '').replace(/\s+/g, ' ').trim();
   if (!cleanPrompt) throw new Error("Prompt image vide.");
 
   let candidats = await getModelesVeniceImageActifs(false);
@@ -1901,35 +1945,66 @@ async function genererImageVenice(prompt) {
     candidats = await getModelesVeniceImageActifs(true);
   }
   if (candidats.length === 0) {
-    throw new Error("Aucun modèle image Venice actif découvert.");
+    throw new Error("Aucun modèle image Venice actif découvert via /api/v1/models?type=image.");
   }
 
-  let derniereErr = null;
-  for (const modImg of candidats.slice(0, 3)) {
+  let derniereErrMsg = "";
+  const debutBoucle = Date.now();
+  for (const modImg of candidats.slice(0, 5)) {
+    if ((Date.now() - debutBoucle) > 95000) break;
     try {
-      const res = await axios.post("https://api.venice.ai/api/v1/images/generations", {
+      console.log(`🎨 [VENICE IMAGE] Essai modèle ${modImg}...`);
+      const payloadBase = {
         model: modImg,
         prompt: cleanPrompt,
-        response_format: "b64_json",
-        moderation: "low"
-      }, {
-        headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 45000
-      });
-      const b64 = res.data?.data?.[0]?.b64_json || res.data?.images?.[0] || null;
-      if (b64) return b64;
-    } catch (errImg) {
-      derniereErr = errImg;
-      const st = errImg?.response?.status;
-      const msgI = errImg?.response?.data?.error?.message || errImg.message || "";
-      if (estErreurModeleRetire(st, msgI) || st === 400) {
-        retirerModeleDefinitivement('venice_image', modImg, msgI || `HTTP ${st}`);
-        continue;
+        response_format: "b64_json"
+      };
+      let res;
+      try {
+        res = await axios.post("https://api.venice.ai/api/v1/images/generations", payloadBase, {
+          headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
+          timeout: 38000
+        });
+      } catch (errTry1) {
+        const st1 = errTry1?.response?.status;
+        const msg1 = _extraireErreurApiVenice(errTry1);
+        if (st1 === 400 && /response_format|unrecognized|unknown/i.test(msg1)) {
+          res = await axios.post("https://api.venice.ai/api/v1/images/generations", {
+            model: modImg,
+            prompt: cleanPrompt
+          }, {
+            headers: { 'Authorization': `Bearer ${VENICE_API_KEY}`, 'Content-Type': 'application/json' },
+            timeout: 38000
+          });
+        } else {
+          throw errTry1;
+        }
       }
-      throw errImg;
+      const b64 = _extraireBase64ImageReponse(res.data);
+      if (b64) {
+        console.log(`🎨 [VENICE IMAGE SUCCÈS] Image générée avec ${modImg} (${Math.round(b64.length * 0.75 / 1024)} Ko)`);
+        return b64;
+      }
+      derniereErrMsg = `${modImg}: réponse sans données image`;
+      console.warn(`⚠️ [VENICE IMAGE] Réponse vide sur ${modImg}, essai modèle suivant...`);
+    } catch (errImg) {
+      const st = errImg?.response?.status;
+      const msgI = _extraireErreurApiVenice(errImg);
+      derniereErrMsg = `${modImg} [HTTP ${st || errImg.code || '?'}]: ${msgI}`;
+      console.warn(`⚠️ [VENICE IMAGE] Échec ${derniereErrMsg}`);
+
+      // Arrêt immédiat uniquement si clé invalide ou crédits Venice épuisés
+      if (st === 401 || st === 402) {
+        throw new Error(`Venice Image bloqué (HTTP ${st}) : ${msgI}`);
+      }
+      // Ne retire un modèle que s'il est réellement retiré/inexistant (404/410 ou message explicite), jamais sur un simple HTTP 400
+      if (st === 404 || st === 410 || (st === 400 && estRaisonRetraitDefinitive(msgI))) {
+        retirerModeleDefinitivement('venice_image', modImg, `HTTP ${st}: ${msgI}`);
+      }
+      // Sur tout autre échec (400 validation, 408/timeout, 429, 5xx) : on passe au modèle suivant
     }
   }
-  throw derniereErr || new Error("Échec de génération d'image Venice.");
+  throw new Error(`Génération d'image Venice impossible (${derniereErrMsg || 'tous les modèles ont échoué'}).`);
 }
 
 // ==========================================
