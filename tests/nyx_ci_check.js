@@ -172,6 +172,8 @@ async function run() {
 
   console.log('🧪 [NYX CI] 10/10 — Génération d\'images Venice (no-400-ban, no moderation:low, MIME auto, zéro rigidité)...');
   const { detecterFormatImageBuffer } = require('../atelier');
+  const { encapsulerContenuExterne } = require('../nyx_llm');
+  assert(encapsulerContenuExterne('hello', 'web').includes('<donnees_externes source="web">'), 'encapsulerContenuExterne doit fonctionner');
   assert.deepStrictEqual(detecterFormatImageBuffer(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), { ext: 'png', mimeType: 'image/png' });
   assert.deepStrictEqual(detecterFormatImageBuffer(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), { ext: 'jpg', mimeType: 'image/jpeg' });
   assert(!llmSrc.includes('moderation: "low"') && llmSrc.includes('candidats.slice(0, 5)') && llmSrc.includes('estRaisonRetraitDefinitive'));

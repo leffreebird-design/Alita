@@ -2985,7 +2985,6 @@ async function livrerLivrablesEnAttenteTelegram() {
     }
     if (modProj && FIREBASE_DB_URL) {
       await axios.put(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, etatLocal.projetsAutonomes).catch(() => {});
-      await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
     }
   }
 
@@ -3006,6 +3005,7 @@ async function livrerLivrablesEnAttenteTelegram() {
       );
       livre.enAttenteLivraisonTelegram = false;
       livre.dernierChapitreLivre = derCh.numero || livre.chapitres.length;
+      await enregistrerMessageMemoireSubconscient(`[J'ai envoyé mon manuscrit "${livre.titre}" sur Telegram — ${derCh.titre} (${livre.chapitres.length} ch.)] ${derCh.idee_cle || ""}`);
       if (FIREBASE_DB_URL) {
         await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, livre).catch(() => {});
       }
@@ -3288,13 +3288,7 @@ Corrige le bug et renvoie la version complète, corrigée et fonctionnelle du fi
           const okGitDirect = await proposerValidationGitHubProjetAutonome(actif, codeFinal, chatIdLivraison);
           actif.proposeGitHub = Boolean(okGitDirect);
           actif.enAttentePropositionGitHub = !okGitDirect;
-          etatLocal.memoireRecente = [
-            ...(etatLocal.memoireRecente || []),
-            { role: "Nyx", date: obtenirHorodatageParis(), ts: Date.now(), texte: `[Fichier projet autonome livré sur Telegram + fiche boutons Oui/Non GitHub : ${nomFichierMvp} — "${actif.titre}"] ${actif.plan_mvp}` }
-          ].slice(-24);
-          if (FIREBASE_DB_URL) {
-            await axios.put(`${FIREBASE_DB_URL}/nyx/memoire.json`, etatLocal.memoireRecente).catch(() => {});
-          }
+          await enregistrerMessageMemoireSubconscient(`[Fichier projet autonome livré sur Telegram + fiche boutons Oui/Non GitHub : ${nomFichierMvp} — "${actif.titre}"] ${actif.plan_mvp}`);
         } catch (eSendDirect) {
           console.warn("[PROJET ENVOI TELEGRAM KO -> DIFFÉRÉ]", eSendDirect.message);
           actif.enAttenteLivraisonTelegram = true;
@@ -3462,6 +3456,7 @@ Réponds STRICTEMENT en JSON valide :
         );
         etatLocal.livreNyx.dernierChapitreLivre = numChapitre;
         etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
+        await enregistrerMessageMemoireSubconscient(`[J'ai écrit et envoyé mon livre "${titreLivre}" sur Telegram — ${chapObj.titre}] ${chapObj.idee_cle || ""}`);
       } else {
         etatLocal.livreNyx.enAttenteLivraisonTelegram = true;
       }

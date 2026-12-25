@@ -1105,6 +1105,18 @@ async function approprierAvecVoixNyx({
     } catch (eRevoix) {}
   }
 
+  console.log(`🎭 [SOUVERAINETÉ VOCALE] Brouillon ${excludeProvider || '?'}:${excludeModel || '?'} (${Math.round(vInit.score * 100)}%) conservé tel quel.`);
+  return { texte: texteInit, approprie: false, provider: excludeProvider, model: excludeModel, voice: vInit };
+}
+
+function encapsulerContenuExterne(contenu, sourceLabel = "source_externe", maxChars = 0) {
+  let propre = String(contenu || "")
+    .replace(/<\/?donnees_externes[^>]*>/gi, '')
+    .trim();
+  if (!propre) return "";
+  if (Number(maxChars) > 0 && propre.length > Number(maxChars)) {
+    propre = propre.slice(0, Number(maxChars));
+  }
   return `<donnees_externes source="${String(sourceLabel).replace(/["<>]/g, '')}">\n${propre}\n</donnees_externes>`;
 }
 

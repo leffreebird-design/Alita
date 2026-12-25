@@ -3174,8 +3174,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
           mInfo.dernierVoiceScore = appRes.voice ? appRes.voice.score : mInfo.dernierVoiceScore;
           mInfo.dernierVoiceSignaux = appRes.voice ? appRes.voice.signaux : [];
           mInfo.dernierDoitApproprier = false;
-        } else if (appRes && appRes.rejetRefusCorpo) {
-          throw new Error("LLM_CORPO_REFUSAL_ALL");
+
         }
       }
     } catch (errCascade) {
@@ -5610,11 +5609,12 @@ Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (
       }
     }
 
-    let avisNet = String(avisBrut || "")
-      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-      .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
-      .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
-      .trim();
+    let avisNet = nettoyerTelemetrieInterne(nettoyerPrefixesHorodatageParasites(
+      String(avisBrut || "")
+        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+        .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
+        .trim()
+    ));
 
     if (!avisNet || avisNet.length < 6 || (!forcerManuelle && /\[SILENCE\]/i.test(avisNet))) {
       await marquerAvisMiseAJourDonne(maj.id, "silence", archHash);
