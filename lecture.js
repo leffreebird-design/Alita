@@ -293,7 +293,7 @@ Ton état intérieur :
 - Convictions : ${convTxt}
 - Dernières leçons apprises : ${leconTxt}
 - Dernier rêve : ${reveTxt}
-- Livres déjà lus (choisis une nouvelle œuvre) : ${dejaLus}
+- Livres déjà lus (interdit de répéter) : ${dejaLus}
 
 CONSIGNE :
 ${consigneTheme}
@@ -445,7 +445,7 @@ EXTRAIT DU CHAPITRE ${idx + 1} :
 ${texteChapitre}
 """
 
-CONSIGNE DE LECTURE CRITIQUE (réaction personnelle vivante avec ton franc-parler direct) :
+CONSIGNE DE LECTURE CRITIQUE (ton franc-parler direct, zéro résumé scolaire) :
 1. "reflexion" : ce que ce passage te fait ressentir, ce que tu en penses, ce qui t'intrigue ou te fait réagir (2 à 4 phrases à la 1re personne).
 2. "passage_marquant" : une idée clé ou phrase forte à graver dans ta mémoire (1 phrase).
 3. "lecon_apprise" : si ce chapitre t'apprend quelque chose d'applicable sur le monde, les humains ou ta façon de penser : {"lecon": "...", "domaine": "technique|relation|methode"} (sinon null).

@@ -337,7 +337,7 @@ MODE PROJET GODOT 4 OBLIGATOIRE :
   * Étape 1 : écrire \`${dossierGodot}/project.godot\` (config_version=5, renderer/rendering_method="gl_compatibility", run/main_scene="res://...") + la scène principale \`.tscn\` (format=3) cohérente.
   * Étape 2 : écrire les scripts GDScript 2.0 (\`.gd\`) strictement typés référencés par les \`ext_resource\` de la scène (caméra active, lumières, géométrie procédurale).
   * (Optionnel) Étape 3 : polish visuel / gameplay / UI si nécessaire.
-- Décris chaque étape Godot par ses fichiers exécutables (.godot, .tscn, .gd, .tres, .gdshader).` : "";
+- N'utilise JAMAIS de mots "image"/"illustration"/"dessin" dans "action" pour une étape Godot (sauf asset texture dédié).` : "";
 
     const promptPlanification = `Tu es Nyx, cheffe de projet technique autonome.
 Doc demande : "${demandeDoc}".
@@ -482,7 +482,7 @@ CONSIGNES : ${consignes || "(aucune consigne supplémentaire)"}
 ${MATRICE_COMPETENCES}
 
 Fournis directement le livrable complet de cette étape (texte, scénario ou code), sans préambule.
-Rédige le code complet, prêt à être exécuté et vérifié ensuite.`;
+Tu ne prétends JAMAIS avoir exécuté ou testé du code : tu le rédiges, c'est tout.`;
 
     let blocExistantGodot = "";
     if (this.projet.estGodot && this.godotHelpers?.collecterProjetGodotWorkspace) {
@@ -504,7 +504,7 @@ Rédige le code complet, prêt à être exécuté et vérifié ensuite.`;
 - GDScript 2.0 strictement typé (CharacterBody3D, @onready, @export, await, .instantiate(), move_and_slide() SANS argument).
 - Scènes \`.tscn\` en \`format=3\` avec \`ext_resource\` quotés (\`id="1_..."\`).
 - \`project.godot\` avec \`config_version=5\` et \`renderer/rendering_method="gl_compatibility"\`.
-- Utilise les API locales de scène/gameplay Godot et les chemins \`res://\` ou \`user://\`.`
+- Interdiction totale de \`OS.execute\`, \`HTTPRequest\`, ou accès fichier hors \`res://\`/\`user://\`.`
       : prompt;
 
     const rep = await this.appelLLM("Exécutante technique Nyx.", consignesFinales, this.projet.estGodot ? 4000 : 3500);

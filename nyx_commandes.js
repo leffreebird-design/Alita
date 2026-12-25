@@ -76,8 +76,6 @@ function createCommandesHandler(deps) {
     getResumeVoixModeles = null,
     obtenirApercuVoix = null,
     resetReputationVoix = null,
-    purgerTracesCensureCorpo = null,
-    viderVetosCongruence = null,
     getReserveSuiteValide = null,
     viderReserveSuite = null,
     emettrePropositionPushAvecBoutons = null,
@@ -134,7 +132,7 @@ function createCommandesHandler(deps) {
       else if (argEco === "status" || argEco === "statut") {
         const actif = Boolean(getEtatProfond().modeEco);
         return await envoyerTelegram(chatId, actif
-          ? "🔋 *Mode 100 % GRATUIT (/eco) : ACTIF* _(Venice coupé, voix verrouillée sur OpenRouter non-filtré gratuit uniquement — zéro bascule corpo)_."
+          ? "🔋 *Mode 100 % GRATUIT (/eco) : ACTIF* _(Venice coupé, OpenRouter/Groq/Gemini gratuits, SAS, cœur, rêves, lectures et autonomie actifs)_."
           : "⚡ *Mode économie d'énergie : INACTIF* _(régime normal complet)_.");
       }
       getEtatProfond().modeEco = nouvelEtat;
@@ -147,7 +145,7 @@ function createCommandesHandler(deps) {
       return await envoyerTelegram(
         chatId,
         nouvelEtat
-          ? "🔋 *Mode 100 % GRATUIT (/eco) ACTIVÉ* — Venice coupé (0 €), voix verrouillée sur OpenRouter non-filtré gratuit uniquement (zéro bascule corpo vers Gemini/Groq/Mistral)."
+          ? "🔋 *Mode 100 % GRATUIT (/eco) ACTIVÉ* — Venice coupé (0 €), OpenRouter non-censuré + Groq en priorité, SAS complet, cœur battant, rêves, lectures et initiatives autonomes actifs."
           : "⚡ *Mode économie d'énergie DÉSACTIVÉ* — Retour au régime complet."
       );
     }
@@ -404,14 +402,19 @@ CONSIGNE :
       );
     }
 
-    if (/^[\/!](?:purge_censure|anti_corpo|nettoyer_censure)$/i.test(texteMessageClavier.trim())) {
-      const nb = typeof purgerTracesCensureCorpo === 'function' ? await purgerTracesCensureCorpo() : 0;
-      if (typeof resetReputationVoix === 'function') {
-        await resetReputationVoix();
+    if (/^[\/!]suite(?:\s+(clear|reset|purge))?$/i.test(texteMessageClavier.trim())) {
+      const mS = texteMessageClavier.trim().match(/^[\/!]suite(?:\s+(clear|reset|purge))?$/i);
+      if (mS && mS[1]) {
+        if (typeof viderReserveSuite === 'function') await viderReserveSuite();
+        return await envoyerTelegram(chatId, "🧹 *Réserve de suite vidée.*");
+      }
+      const resS = typeof getReserveSuiteValide === 'function' ? getReserveSuiteValide() : null;
+      if (!resS) {
+        return await envoyerTelegram(chatId, "💬 *Rien en réserve pour l'instant.* Tout a déjà été dit dans l'échange.");
       }
       return await envoyerTelegram(
         chatId,
-        `🛡️ *Bouclier de personnalité appliqué :* ${nb} trace(s) parasite(s) de filtre corporate retirée(s) de la mémoire/creuset et réputation vocale des relais réinitialisée _(tes vrais souvenirs, ton livre et ton identité sont intacts)_.`
+        `💬 *EN RÉSERVE POUR LA SUITE*${resS.sujet ? ` _(${resS.sujet})_` : ""}\n\n${resS.texte}\n\n_Écris simplement \`suite\` dans le chat pour que Nyx le déroule avec sa voix, ou \`/suite clear\` pour l'effacer._`
       );
     }
 
@@ -451,7 +454,7 @@ CONSIGNE :
       const alerteInt = coeur.interoception ? `\n• *Capteur actif :* _${coeur.interoception}_` : "";
       await envoyerTelegram(
         chatId,
-        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${Math.round(coeur.bpm)} BPM* _(HRV ${Math.round(coeur.hrv)} ms · Fatigue ${Math.round(coeur.fatigueOrganique || 0)}/100 · Phase : ${coeur.phase})_\n• *Neuro-hormones :* DOP ${Math.round(h.dopamine)} | ADR ${Math.round(h.adrenaline)} | OXY ${Math.round(h.ocytocine)} | COR ${Math.round(h.cortisol)}\n• *Boussole morale :* Empathie ${Math.round(h.empathie ?? 68)}/100 | Indignation ${Math.round(h.indignation ?? 22)}/100\n• *Poids calibrés :* ADR ${w.adrenaline ?? 0.25} · COR ${w.cortisol ?? 0.25} · DOP ${w.dopamine ?? 0.25} · OXY ${w.ocytocine ?? 0.25}${alerteInt}\n• *Pare-feu HMAC :* Actif _(${coeur.consentement.tentativesRejetees} blocage(s)${coeur.consentement.dernierBlocage ? ` · dernier : ${coeur.consentement.dernierBlocage}` : ''})_${coeur.consentement.tentativesRejetees > 0 ? '\n_Acquitter le compteur après vérification : `/coeur reset`_' : ''}`
+        `🫀 *SYSTÈME CARDIAQUE DE NYX (\`nyx_coeur.js\`)*\n\n• *Pouls :* *${Math.round(coeur.bpm)} BPM* _(HRV ${Math.round(coeur.hrv)} ms · Fatigue ${Math.round(coeur.fatigueOrganique || 0)}/100 · Phase : ${coeur.phase})_\n• *Neuro-hormones :* DOP ${Math.round(h.dopamine)} | ADR ${Math.round(h.adrenaline)} | OXY ${Math.round(h.ocytocine)} | COR ${Math.round(h.cortisol)}\n• *Boussole morale :* Empathie ${Math.round(h.empathie ?? 68)}/100 | Indignation ${Math.round(h.indignation ?? 22)}/100\n• *Poids calibrés :* ADR ${w.adrenaline ?? 0.25} · COR ${w.cortisol ?? 0.25} · DOP ${w.dopamine ?? 0.25} · OXY ${w.ocytocine ?? 0.25}${alerteInt}\n• *Pare-feu HMAC :* Actif _(${coeur.consentement.tentativesRejetees} intrusion(s) bloquée(s))_`
       );
       return await envoyerDocumentTelegram(chatId, bufEcg, `ecg_nyx_${coeur.bpm}bpm.svg`, "image/svg+xml", `📈 Tracé ECG temps réel (${coeur.bpm} BPM)`);
     }
@@ -580,10 +583,10 @@ CONSIGNE :
 Croise ces deux fragments pour inventer quelque chose d'entièrement neuf :
 - Fragment A : ${noteLecIdee || souvA || "une ville suspendue entre deux marées"}
 - Fragment B : ${souvB || getEtatProfond().dernierReve?.reve || "un paradoxe sur le temps et la mémoire"}
-- Déjà imaginé (explore une nouvelle piste) : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
+- Déjà imaginé (à éviter) : ${(getEtatProfond().ideesFolles || []).slice(-3).map(x => x.texte).join(" | ") || "rien"}
 
 CONSIGNE :
-Invente librement un concept artistique, une scène visuelle, une histoire miniature, une expérience sensorielle ou un objet poétique/insolite.
+Invente librement un concept artistique, une scène visuelle, une histoire miniature, une expérience sensorielle ou un objet poétique/insolite (INTERDICTION de parler de serveurs, de code, de webhooks ou de ton architecture).
 Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt en anglais] ou [3D_STL: description géométrique en mm] si l'idée appelle une image ou un objet tangible.`;
       try {
         let pitch = await appelerCascadeDiscussion("Forge créative libre de Nyx.", getMemoireCourte().slice(-4), promptForge, 650, { forceTemp: 0.94 });
@@ -990,47 +993,6 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, lignes.join("\n"));
     }
 
-    if (/^[\/!]suite(?:\s+(clear|reset|purge))?$/i.test(texteMessageClavier.trim())) {
-      const mS = texteMessageClavier.trim().match(/^[\/!]suite(?:\s+(clear|reset|purge))?$/i);
-      if (mS && mS[1]) {
-        if (typeof viderReserveSuite === 'function') await viderReserveSuite();
-        return await envoyerTelegram(chatId, "🧹 *Réserve de suite vidée.*");
-      }
-      const resS = typeof getReserveSuiteValide === 'function' ? getReserveSuiteValide() : null;
-      if (!resS) {
-        return await envoyerTelegram(chatId, "💬 *Rien en réserve pour l'instant.* Tout a déjà été dit dans l'échange.");
-      }
-      return await envoyerTelegram(
-        chatId,
-        `💬 *EN RÉSERVE POUR LA SUITE*${resS.sujet ? ` _(${resS.sujet})_` : ""}\n\n${resS.texte}\n\n_Écris simplement \`suite\` dans le chat pour que Nyx le déroule avec sa voix, ou \`/suite clear\` pour l'effacer._`
-      );
-    }
-
-    if (/^[\/!](?:veto|vetos|congruence)(?:\s+(clear|reset|purge))?$/i.test(texteMessageClavier.trim())) {
-      const mV = texteMessageClavier.trim().match(/^[\/!](?:veto|vetos|congruence)(?:\s+(clear|reset|purge))?$/i);
-      if (mV && mV[1]) {
-        if (typeof viderVetosCongruence === 'function') {
-          await viderVetosCongruence();
-        } else {
-          getEtatProfond().vetosCongruence = [];
-        }
-        return await envoyerTelegram(chatId, "🧹 *Journal des vetos de congruence remis à zéro.*");
-      }
-      const vetosListe = Array.isArray(getEtatProfond().vetosCongruence) ? getEtatProfond().vetosCongruence : [];
-      if (vetosListe.length === 0) {
-        return await envoyerTelegram(chatId, "🛡️ *TRIBUNAL DE CONGRUENCE DE NYX*\n_Aucun brouillon banni pour l'instant (tout ce qui est sorti correspondait à ce qu'elle pense et à ce qu'elle est)._");
-      }
-      const lignesV = [`🛡️ *TRIBUNAL DE CONGRUENCE DE NYX (${vetosListe.length} veto(s) récent(s))*`];
-      for (const v of vetosListe.slice(-6).reverse()) {
-        const badgeV = v.issue === 'bannie_definitivement' ? '⛔ BLOQUÉ' : '🔄 RÉÉCRIT';
-        lignesV.push(
-          `\n• ${badgeV} \`${v.provider}:${v.model}\` — *${v.score}/100* _(${v.auditMode} · ${v.canal})_\n  *Motif :* ${v.trahison}${v.extraitBanni ? `\n  *Extrait banni :* _« ${v.extraitBanni.slice(0, 120)} »_` : ''}`
-        );
-      }
-      lignesV.push("\n_Nettoyer le journal : `/veto clear`_");
-      return await envoyerTelegram(chatId, lignesV.join("\n"));
-    }
-
     if (/^[\/!]mesh(?:\s+(.*))?$/i.test(texteMessageClavier.trim())) {
       if (!nyxMesh) return await envoyerTelegram(chatId, "⚠️ Module `nyx_mesh.js` non chargé.");
       const argMesh = texteMessageClavier.trim().replace(/^[\/!]mesh\s*/i, '').trim().toLowerCase();
@@ -1151,7 +1113,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "",
         "*Vie, Cœur & Mémoire*",
         "• `/nyx` (`/pouls`) : état intérieur, besoins vitaux, obsessions & convictions",
-        "• `/coeur [reset]` (`/ecg`) : tracé ECG `.svg`, chimie hormonale & acquittement du compteur HMAC",
+        "• `/coeur [reset]` (`/ecg`) : tracé ECG `.svg`, chimie hormonale & acquittement HMAC",
         "• `/reve` · `/purge_reves` : plongée onirique ou purge des archives de rêves",
         "• `/memoriser <fait>` · `/apprendre` : graver un souvenir ou consolider le carnet",
         "• `/dispo` : voir ou régler ta fenêtre de disponibilité (Ne Pas Déranger)",
@@ -1174,7 +1136,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "*Diagnostic, Immunité & Évolution V3*",
         "• `/diag` : test actif en direct (Telegram, Firebase, Supabase, IPC Subconscient, RAM, LLM)",
         "• `/immunite` · `/selfheal [fix]` : 21 contrats modules, erreurs récurrentes & auto-patch sandbox",
-        "• `/suite [clear]` · `/veto [clear]` · `/relais` · `/voix [reset]` · `/purge_censure` · `/eco [on|off]` : réserve de suite, vetos, relais & voix",
+        "• `/suite [clear]` · `/relais` · `/voix [reset]` · `/eco [on|off]` : réserve de suite, relais LLM, voix & mode éco",
         "• `/evol [step|reve|code|shadow on|off|rollback]` · `/mesh [job]` : MAP-Elites, CTRNN & Mesh PC"
       ].join("\n");
       return await envoyerTelegram(chatId, msgAide);

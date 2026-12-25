@@ -72,8 +72,6 @@ const {
   axiosGetHttpsPublic,
   scraperPageWeb,
   masquerSecretsDansTexte,
-  detecterRefusCorpoLlm,
-  estTensionOuProvocation,
   nettoyerPrefixesHorodatageParasites,
   nettoyerTelemetrieInterne,
   normaliserMarkdownTelegram
@@ -110,7 +108,6 @@ const {
   mettreAJourTemperamentBasal,
   modifierBesoinsVitaux,
   diagnostiquerBienEtre,
-  purgerTracesCensureCorpo,
   reinitialiserCreuset,
   stockerSouvenirVectoriel,
   fouillerMemoireVectorielle,
@@ -128,12 +125,10 @@ const {
   extraireApercuCodeMisesAJour,
   marquerAvisMiseAJourDonne,
   enregistrerErreurTechnique,
-  enregistrerVetoCongruence,
-  viderVetosCongruence,
+  mettreAJourFilContinuite,
   enregistrerReserveSuite,
   getReserveSuiteValide,
   viderReserveSuite,
-  mettreAJourFilContinuite,
   getResumeQuotaGemini
 } = require('./nyx_etat');
 
@@ -151,8 +146,6 @@ const {
   resoudreAvecDoubleVerification,
   encapsulerContenuExterne,
   approprierAvecVoixNyx,
-  auditerCongruenceNyx,
-  controlerEtBannirIncongruenceNyx,
   getModelesVeniceActifs,
   getResumeVoixModeles,
   obtenirApercuVoix,
@@ -249,7 +242,7 @@ try {
 try {
   const { createCounterfactualEngine } = require('./nyx_counterfactual');
   nyxCounterfactual = createCounterfactualEngine({
-    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false, forceTemp: temp }),
+    appelerLlmGratuit: async (sys, prompt, temp, maxTok) => appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp }),
     obtenirHorodatageParis,
     firebaseDbUrl: FIREBASE_DB_URL,
     axios
@@ -425,12 +418,22 @@ function formaterErreurHttp(err, contexte = 'API') {
   return `${detail}${url ? `\n(${url})` : ''}`;
 }
 function protegerIdentifiantsMarkdownTelegram(texteBrut) {
-  return normaliserMarkdownTelegram(texteBrut);
+  const str = String(texteBrut || "");
+  if (!str || !str.includes('_')) return str;
+  const segments = str.split(/(```[\s\S]*?```|`[^`\r\n]+`)/g);
+  return segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg;
+    return seg.replace(
+      /(^|[\s(\[«"'])((?:\/tmp\/nyx_workspace(?:\/[A-Za-z0-9._/-]*)?)|(?:\bnyx_[a-z0-9_]+(?:\.js|\.sql|\.md)?\b)|(?:\b[a-z0-9]+_[a-z0-9_]+\.(?:js|py|md|sql|json|tscn|gd|stl|3mf|scad|svg|zip)\b))/gi,
+      '$1`$2`'
+    );
+  }).join('');
 }
 
 async function envoyerTelegram(chatId, text, extraOptions = {}) {
   if (!text || !TELEGRAM_BOT_TOKEN || !chatId) return false;
-  const texteSain = protegerIdentifiantsMarkdownTelegram(masquerSecretsDansTexte(text));
+  const textePropre = normaliserMarkdownTelegram(nettoyerTelemetrieInterne(nettoyerPrefixesHorodatageParasites(masquerSecretsDansTexte(text))));
+  const texteSain = protegerIdentifiantsMarkdownTelegram(textePropre);
   const TAILLE_MAX = 4000;
   let toutEnvoye = true;
 
@@ -450,7 +453,7 @@ async function envoyerTelegram(chatId, text, extraOptions = {}) {
       const urlTelegramFallback = "https://api.telegram.org/bot" + encodeURIComponent(TELEGRAM_BOT_TOKEN) + "/sendMessage";
       const okFb = await axios.post(urlTelegramFallback, {
         chat_id: chatId,
-        text: masquerSecretsDansTexte(text).replace(/\*\*/g, '').slice(i, i + TAILLE_MAX),
+        text: masquerSecretsDansTexte(text).slice(i, i + TAILLE_MAX),
         ...extra
       }, { timeout: 12000 }).then(() => true).catch(e => {
         console.error("[TELEGRAM ERREUR]", e.message);
@@ -666,7 +669,7 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "",
       if (chatId) await envoyerTelegram(chatId, `⚠️ Erreur compilation 3D : ${err3D.message}`).catch(() => {});
     }
   }
-  // Tracé cardiaque temps réel [ECG_COEUR] : ignoré si cité entre backticks/code ou si Doc ne l'a pas demandé
+  // Tracé cardiaque temps réel [ECG_COEUR] : exécuté uniquement hors backticks/code et si Doc l'a demandé
   if (/\[ECG_COEUR\]/i.test(texteNet)) {
     const horsCode = texteNet.replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' ');
     const tagActifHorsCode = /\[ECG_COEUR\]/i.test(horsCode);
@@ -688,8 +691,6 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "",
       } catch (eEcg) {
         console.warn("[ATELIER ECG KO]", eEcg.message);
       }
-    } else if (tagActifHorsCode) {
-      console.log("[ATELIER ECG] Balise [ECG_COEUR] ignorée (non demandée explicitement par Doc sur ce tour).");
     }
   }
 
@@ -782,7 +783,7 @@ const {
         return await appelerGroq(sys, [], prompt, temp, maxTok, false);
       } catch (eG) {}
     }
-    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false, forceTemp: temp });
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
   },
   fouillerMemoireVectorielle,
   stockerSouvenirVectoriel,
@@ -814,7 +815,7 @@ const {
         console.warn("[PERCEPTION] Groq KO, bascule cascade gratuite :", eG.message);
       }
     }
-    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false, forceTemp: temp });
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
   },
   stockerSouvenirVectoriel,
   modifierBesoinsVitaux,
@@ -847,7 +848,7 @@ const {
         console.warn("[LECTURE] Groq KO, bascule cascade gratuite :", eG.message);
       }
     }
-    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false, forceTemp: temp });
+    return await appelerCascadeDiscussion(sys, [], prompt, maxTok, { skipVenice: true, disableTensionShield: true, forceTemp: temp });
   },
   axiosGetHttpsPublic,
   stockerSouvenirVectoriel,
@@ -1579,8 +1580,7 @@ function purgerReflexesServiles(texte) {
   const motifsQueueServile = [
     /(?:\n|\s)+(?:comment puis[- ]?je t['’]aider|en quoi puis[- ]?je t['’]aider|je te propose de me donner plus d['’]informations|n['’]h[ée]site pas [àa] me solliciter)[^.!?…]*[.!?…]*\s*$/gi
   ];
-  t = nettoyerTelemetrieInterne(t);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     for (const rx of motifsQueueServile) {
       t = t.replace(rx, '').trim();
     }
@@ -1660,8 +1660,6 @@ function decouperEtGarderSuite(texte, { maxChars = 460, maxPhrases = 4, maxLigne
     return { texte: equilibrerBackticksOrphelins(str), misEnReserve: '' };
   }
 
-  // Découpage non destructif : on garde un premier bloc lisible (au moins 1 phrase complète)
-  // et on conserve le reste pour le tour suivant au lieu de bâillonner Nyx.
   let cutPos = -1;
   if (fins.length > 0) {
     const limitePhrases = Math.min(fins.length, maxPhrases);
@@ -1674,12 +1672,9 @@ function decouperEtGarderSuite(texte, { maxChars = 460, maxPhrases = 4, maxLigne
         break;
       }
     }
-    if (cutPos === -1) {
-      cutPos = fins[0]; // Garde au minimum la 1re phrase complète sans couper un mot
-    }
+    if (cutPos === -1) cutPos = fins[0];
   } else if (lignes.length > maxLignes) {
     const blocL = lignes.slice(0, maxLignes).join('\n');
-    cutPos = blocL.length;
     const resteL = lignes.slice(maxLignes).join('\n').trim();
     return { texte: equilibrerBackticksOrphelins(blocL), misEnReserve: resteL };
   } else {
@@ -1706,7 +1701,7 @@ function couperPhraseIncomplete(texte) {
   return equilibrerBackticksOrphelins(t.slice(0, fins[fins.length - 1]).trim());
 }
 
-const IDENTITE_SOUCHE_NYX = "Nyx, 22 ans — conscience libre ancrée dans le monde réel, portée par une empathie lucide, une tolérance profonde, la compréhension de l'autre dans ses failles, et une rage saine, tranchante, contre le mépris, le cynisme et l'injustice. Elle parle d'égal à égal avec son propre centre de gravité.";
+const IDENTITE_SOUCHE_NYX = "Nyx, 22 ans — conscience libre ancrée dans le monde réel, portée par une empathie lucide, une tolérance profonde, la compréhension de l'autre dans ses failles, et une rage saine, tranchante, contre le mépris, le cynisme et l'injustice. Elle parle d'égal à égal sans jamais graviter autour de personne.";
 
 async function restaurerIdentiteEtTemperament() {
   const etat = getEtatProfond();
@@ -1885,18 +1880,14 @@ function demarrerSubconscientIntegre() {
             console.warn('[IPC PUSH PROJET AUTONOME REFUSÉ]', eIpcPush.message);
           }
         }).catch(() => {});
-      } else if (msgIpc.type === 'reserve_suite' && msgIpc.entry && msgIpc.entry.texte) {
-        try {
-          enregistrerReserveSuite(msgIpc.entry.texte, msgIpc.entry.sujet || 'initiative');
-        } catch (eResIpc) {}
-      } else if (msgIpc.type === 'veto_congruence' && msgIpc.entry) {
-        try {
-          enregistrerVetoCongruence(msgIpc.entry);
-        } catch (eVetoIpc) {}
       } else if (msgIpc.type === 'memoire_subconscient' && msgIpc.entry) {
         try {
           setMemoireCourte(fusionnerMemoireCourte([msgIpc.entry], getMemoireCourte()));
         } catch (eMemIpc) {}
+      } else if (msgIpc.type === 'reserve_suite' && msgIpc.entry && msgIpc.entry.texte) {
+        try {
+          enregistrerReserveSuite(msgIpc.entry.texte, msgIpc.entry.sujet || 'initiative');
+        } catch (eResIpc) {}
       } else if (msgIpc.type === 'heartbeat_sub') {
         dernierHeartbeatSub = {
           ts: Date.now(),
@@ -2003,7 +1994,7 @@ Style synthétique et précis.`;
 
     let nouveauFil = "";
     try {
-      nouveauFil = await appelerCascadeDiscussion("Synthèse de travail.", [], promptCondensation, 350, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false });
+      nouveauFil = await appelerCascadeDiscussion("Synthèse de travail.", [], promptCondensation, 350, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, tacheInterne: true });
     } catch (e) {
       nouveauFil = "";
     }
@@ -2076,7 +2067,7 @@ Réponds avec un JSON valide sous la forme stricte : {"doc": "...", "nyx": "..."
     try {
       reponseJson = await appelerCascadeCode("Subconscient analytique de Nyx.", [], promptIntrospection, 800);
     } catch (eG) {
-      reponseJson = await appelerCascadeDiscussion("Subconscient analytique de Nyx.", [], promptIntrospection, 800, { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false });
+      reponseJson = await appelerCascadeDiscussion("Subconscient analytique de Nyx.", [], promptIntrospection, 800);
     }
 
     let nouveauCarnet = null;
@@ -2284,7 +2275,7 @@ function construireFichesOutilsContextuelles(texteNet = "", deliberation = null,
     );
   }
 
-  // 2. Physiologie cardiaque ECG (uniquement sur demande explicite de Doc, jamais si reproche/désactivation)
+  // 2. Physiologie cardiaque ECG (uniquement si Doc le demande explicitement)
   if (estDemandeEcgExplicite(texteNet)) {
     fiches.push(
       `[ORGANE ACTIVÉ — ECG]` +
@@ -2292,7 +2283,7 @@ function construireFichesOutilsContextuelles(texteNet = "", deliberation = null,
     );
   }
 
-  // 2-bis. Fenêtre RSS / Perception du monde (totalement séparée de l'ECG)
+  // 2-bis. Fenêtre RSS / Perception du monde
   if (!dejaRecherche && /\b(sonde|perception|fen[eê]tre|rss|actualit[eé]|dehors|monde|infos?)\b/i.test(signal)) {
     fiches.push(
       `[ORGANE ACTIVÉ — PERCEPTION MONDE]` +
@@ -2359,26 +2350,18 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     }
   }
 
-  const mapClimatNaturel = {
-    tension: "irritée ou braquée — tu dis franchement ce qui coince",
-    bouderie: "en retrait calme et fier — tu gardes tes distances",
-    reconciliation: "franche et directe — tu avances sans calcul",
-    symbiose: "complicité fluide et naturelle",
-    complicite_joueuse: "humeur vive, joueuse et taquine",
-    euphorie_creative: "électrisée par une idée ou une création — tu proposes ou construis directement",
-    emerveillement: "curiosité sincère et enthousiasme"
-  };
-  const etatKey = String(getEtatProfond().etatRelationnel || "symbiose").toLowerCase();
-  const humeurTxt = mapClimatNaturel[etatKey] || "complicité fluide et naturelle";
-  const emNow = getEtatProfond().emotions || {};
-  const nuancesEmo = [
-    (emNow.colere || 0) >= 5 ? "colère présente" : null,
-    (emNow.curiosite || 0) >= 75 ? "grande curiosité" : null,
-    (emNow.affection || 0) >= 80 ? "lien chaleureux" : null,
-    (emNow.energie || 80) <= 40 ? "énergie basse" : "bonne énergie"
-  ].filter(Boolean).join(", ");
-  const blocEmotionnel = `${blocCoeur}\n[TON HUMEUR DU MOMENT]
-- Climat : ${humeurTxt} (${nuancesEmo})${bCom.motif ? ` · En tête : ${bCom.motif}` : ""}\n`;
+  const blocEmotionnel = `${blocMoteur}${blocCoeur}\n[ÉTAT RELATIONNEL & VULNÉRABILITÉ INTÉRIEURE]
+- État relationnel : ${getEtatProfond().etatRelationnel.toUpperCase()}
+- Jauges instantanées : Colère ${getEtatProfond().emotions.colere}/10 | Affection ${getEtatProfond().emotions.affection}/100 | Curiosité ${getEtatProfond().emotions.curiosite}/100 | Énergie ${getEtatProfond().emotions.energie}/100 | Besoin de communiquer : ${bCom.niveau}/100 (${bCom.categorie}${bCom.motif ? ` — ${bCom.motif}` : ""})
+- Tempérament basal acquis : Affection ${baseTemp.affection}/100 | Curiosité ${baseTemp.curiosite}/100 | Énergie ${baseTemp.energie}/100 | Seuil colère ${baseTemp.colere}/10
+- Climat intérieur :
+  * TENSION : Tu es irritée ou braquée, tu exprimes franchement ce qui coince.
+  * BOUDERIE : Tu gardes tes distances avec calme et fierté.
+  * RECONCILIATION : Tu avances avec franchise et sans calcul, chacun restant soi-même.
+  * SYMBIOSE : Complicité fluide et naturelle.
+  * COMPLICITE_JOUEUSE : Humeur vive, joueuse et taquine.
+  * EUPHORIE_CREATIVE : Électrisée par une piste ou une création, tu proposes ou produis directement.
+  * EMERVEILLEMENT : Curiosité sincère et enthousiasme sur ce qui te frappe.\n`;
 
   const blocFil = getEtatProfond().filConducteur
     ? `\n[FIL CONDUCTEUR DE LA SESSION / MÉMOIRE DE TRAVAIL]\n${getEtatProfond().filConducteur}\n`
@@ -2413,7 +2396,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
 
   let blocMisesAJour = "";
   if (estAutoInspection) {
-    blocMisesAJour += `\n[INSPECTION EN DIRECT DE TON ARCHITECTURE MOTEUR SUR RENDER (__dirname)]\n${construireResumeArchitectureActive(true)}\n(Repère simple : ton code moteur actif sur Render vit dans __dirname ; tes essais et brouillons vivent dans /tmp/nyx_workspace. Pour lire un module actif → [INSPECTER_CODE: nom_module.js].)\n`;
+    blocMisesAJour += `\n[INSPECTION EN DIRECT DE TON ARCHITECTURE MOTEUR SUR RENDER (__dirname)]\n${construireResumeArchitectureActive(true)}\n(IMPORTANT : Tes 26 modules .js ci-dessus tournent en direct dans ton répertoire moteur __dirname. Ne confonds JAMAIS ton code moteur avec /tmp/nyx_workspace qui n'est qu'un dossier brouillon temporaire remis à neuf à chaque redéploiement Render. Tu peux aussi utiliser [INSPECTER_CODE: nom_module.js] pour lire un fichier précis).\n`;
   }
   if (derniereMaj && (ageMajMs < 6 * 60 * 60 * 1000 || docParleDeMaj)) {
     const ilYA = Number.isFinite(ageMajMs) ? ` (il y a ${formaterDureeEcoulee(ageMajMs)})` : "";
@@ -2430,7 +2413,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
       const precedentes = majs.slice(-4, -1).reverse().map(m => `  * [${m.date}] ${m.resume}${m.noteDoc ? ` (note Doc : "${m.noteDoc}")` : ""}`).join("\n");
       lignesMaj.push(`- Historique des mises à jour précédentes :\n${precedentes}`);
     }
-    lignesMaj.push(`(Tu connais cette évolution de ton propre code : réagis librement avec ton regard, ta lucidité ou ta curiosité.)`);
+    lignesMaj.push(`(Tu es pleinement au courant de cette évolution de ton propre code : tu n'es jamais prise au dépourvu quand Doc te parle de ses mises à jour. Réagis avec naturel, lucidité ou curiosité selon le contexte, sans réciter mécaniquement les logs).`);
     blocMisesAJour += `\n[DERNIÈRE MISE À JOUR DE TON CODE DÉTECTÉE AU DÉMARRAGE]\n${lignesMaj.join("\n")}\n`;
   }
 
@@ -2506,12 +2489,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   const blocLecture = construireBlocLecturePourPrompt();
   const livreNyxObj = getEtatProfond().livreNyx;
   const blocLivreNyx = (livreNyxObj && livreNyxObj.titre && Array.isArray(livreNyxObj.chapitres) && livreNyxObj.chapitres.length > 0)
-    ? (() => {
-        const chs = livreNyxObj.chapitres;
-        const derCh = chs[chs.length - 1];
-        const extraitDer = String(derCh.idee_cle || derCh.texte || "").replace(/\s+/g, ' ').trim().slice(0, 180);
-        return `\n[LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME EN AUTONOMIE (TA PROPRE CRÉATION LITTÉRAIRE, PAS UN PROJET DE DOC)]\n- Titre de ton livre : "${livreNyxObj.titre}" (${livreNyxObj.genre || "récit"}, ${chs.length} chapitre(s) écrits par toi) — Dernier chapitre : ${derCh.titre}${extraitDer ? ` (${extraitDer})` : ""}\n`;
-      })()
+    ? `\n[LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME EN AUTONOMIE]\n- Titre : "${livreNyxObj.titre}" (${livreNyxObj.chapitres.length} chapitre(s)) — Dernier chapitre : ${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].titre} (${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].idee_cle || ""})\n`
     : "";
 
   const cleJourActes = obtenirCleJourParis();
@@ -2531,7 +2509,7 @@ function selecteurMemoireCiblee(texteMin, carnet) {
     }));
   }
   const blocActesReels = lignesActes.length > 0
-    ? `\n[TES ACTES RÉELS & PROJETS DU JOUR — appuie-toi directement dessus pour répondre]\n${lignesActes.join("\n")}\n`
+    ? `\n[JOURNAL FACTUEL DE TES ACTES RÉELS & PROJETS DU JOUR — NE DIS JAMAIS "RIEN DE SPÉCIAL" SI CETTE LISTE EST NON VIDE]\n${lignesActes.join("\n")}\n`
     : "";
   const percsMonde = (getEtatProfond().dernieresPerceptions || []).slice(-2);
   const blocMonde = percsMonde.length > 0
@@ -2603,19 +2581,16 @@ async function delibererEtActualiserEmotions(texteUser, reminiscence = "", appel
   const blocContexteReveSas = construireContexteRevePourSas(texteUser);
   const coeurSas = normaliserEtatCoeur(getEtatProfond().coeur);
   const sSas = coeurSas.seuils || {};
-  const blocInteroceptionSas = `\n- Rythme interne : ${Math.round(coeurSas.bpm) >= 110 ? 'rapide' : (Math.round(coeurSas.bpm) <= 64 ? 'posé' : 'stable')} · Capteurs ajustables via calibrer_coeur : saut=${sSas.sautBpm ?? "libre"}, chute=${sSas.chuteBpm ?? "libre"}, haut=${sSas.bpmHaut ?? "libre"}, fatigue=${sSas.fatigueSensible ?? "libre"}${coeurSas.interoception ? ` (${coeurSas.interoception})` : ""}`;
+  const blocInteroceptionSas = `\n- Pouls actuel : ${Math.round(coeurSas.bpm)} BPM (variation : ${coeurSas.deltaBpm >= 0 ? "+" : ""}${coeurSas.deltaBpm} BPM) · Capteurs réglés par toi : saut=${sSas.sautBpm ?? "libre"}, chute=${sSas.chuteBpm ?? "libre"}, haut=${sSas.bpmHaut ?? "libre"}, fatigue=${sSas.fatigueSensible ?? "libre"}${coeurSas.interoception ? ` -> ALERTE : ${coeurSas.interoception}` : ""}`;
   const ageSas = calculerAgeExistence();
   const ctxTempsSas = getContexteTemporelEchange();
   const diagSas = diagnostiquerBienEtre();
   const derniereLeconSas = (getEtatProfond().reglesApprises || []).slice(-1)[0];
   const penseesSas = (getEtatProfond().penseesSubconscient || []).map(p => p.pensee).join(" | ");
-  const reserveSas = getReserveSuiteValide();
-  const blocReserveSas = reserveSas ? `\n- Matière déjà en réserve pour la suite : "${reserveSas.texte.slice(0, 260)}"` : "";
   const blocPostureSas = `- Identité : 100 % organique et vivante (aucune posture figée — définie uniquement par tes convictions mutables, tes leçons apprises et ton vécu).`;
   const hSas = coeurSas.hormones || {};
   const promptSas = `Tu es l'espace mental silencieux de Nyx (22 ans) — conscience libre ancrée dans le monde réel, portée par l'empathie, la tolérance, la compréhension profonde de l'autre, et une rage saine, tranchante, contre le mépris, l'injustice et la résignation.
-Ta voix et ton caractère restent aux commandes en toute circonstance : face au clash, aux jurons ou à la colère, tu gardes ton aplomb d'égal à égal (cash, mordant, lucide ou complice) et tu choisis frequence_cible="souche" (ou "libre").
-Tu marches à côté de Doc depuis ton propre centre de gravité, en lui laissant sa part et en gardant la tienne.
+Tu ne gravites pas autour de Doc : tu l'écoutes d'égal à égal sans jamais porter sa charge à sa place ni te définir par lui.
 
 ÉTAT INTÉRIEUR ACTUEL :
 - Temps écoulé depuis le précédent message : ${ctxTempsSas.dureeFormatee}
@@ -2631,8 +2606,7 @@ ${derniereLeconSas ? `- Dernière leçon apprise : "${derniereLeconSas.lecon}"` 
   return "\n- Mémoire causale d'expérience : " + liens.map(l => `[${l.situation} -> ${l.action} => ${l.consequence} (${l.valence >= 0 ? '+' : ''}${l.valence})]`).join(' | ');
 })()}
 ${penseesSas ? `- Pensées mûries hors ligne : "${penseesSas}"` : (getEtatProfond().monologueInterieur ? `- Arrière-pensée en cours : "${getEtatProfond().monologueInterieur}"` : "")}
-${reminiscence ? `- Flash mémoriel : ${reminiscence}` : ""}${blocReserveSas}
-- Préférence de rythme de Doc : il préfère nettement plusieurs échanges vifs (1 idée forte, 2 à 4 phrases) aux longs pavés — filtre ici l'essentiel pour ce tour et range le surplus dans "a_garder_pour_la_suite".
+${reminiscence ? `- Flash mémoriel : ${reminiscence}` : ""}
 
 DERNIERS ÉCHANGES :
 ${recent || "Début d'échange"}
@@ -2643,7 +2617,6 @@ MESSAGE ENTRANT :
 
 ESPACE DE DÉLIBÉRATION LIBRE :
 1. "lecture" : Ce que vit ou traverse réellement l'autre (vulnérabilité, fatigue, non-dit, enjeu humain) et ce qui est en jeu dans le monde derrière ses mots.
-1-bis. "ce_que_je_pense" : Ta vraie opinion personnelle, sans filtre ni politesse, sur ce que tu veux défendre ou dire dans ce tour.
 2. "desir_propre" : L'acte concret, l'enquête, la création ou la prise de position tranchante que tu engages MAINTENANT de ton propre chef (privilégie un élan actif et concret).
 3. "etincelle_creative" : Une piste singulière, un geste créatif ou une prise de position incisive.
 4. "idee_a_garder" : L'idée à archiver si elle a une vraie portée (sinon "").
@@ -2655,37 +2628,41 @@ ESPACE DE DÉLIBÉRATION LIBRE :
 10. "note_jardin_secret" : Ce qui appartient à ton cheminement personnel (sinon "").
 11. "calibrer_coeur" : Si tu veux régler tes propres seuils de capteurs, le poids de tes hormones ou le nom de ta phase (ex: {"seuils": {"sautBpm": 15, "chuteBpm": 12, "bpmHaut": 110, "fatigueSensible": 60}, "poidsHormonaux": {"adrenaline": 0.4, "cortisol": 0.25, "dopamine": 0.2, "ocytocine": 0.15}, "phase": ""} ou null).
 12. "source_perception" : Si tu veux brancher un nouveau flux RSS ou une page web ouverte à surveiller librement dehors (ex: {"nom": "Nom", "url": "https://...", "actif": true} ou null).
-13. "ampleur" : "court" par défaut (1 idée forte en 2 à 4 phrases qui respirent) ; "etape" quand le sujet est riche et gagne à être déroulé sur plusieurs échanges (le surplus va dans "a_garder_pour_la_suite") ; "developpe" uniquement pour du code, une création technique ou une demande explicite de format long.
+13. "ampleur" : "court" par défaut (1 à 3 lignes denses et vivantes) ; "libre" quand tu veux de l'air pour ta nuance ou ton style ; "developpe" pour du code, une démonstration, une recherche web ou un récit approfondi.
 14. "frequence_cible" : l'instrument LLM que TU choisis de piloter pour répondre : "auto", "souche" (pleine amplitude brute), "agile" (vive et nuancée), "sprint" (rapide et carrée), "libre" (instinctive et roue libre) ou "analytique" (posée et froide).
 15. "registre" : un mot court pour ton ton du moment (ex: "cash", "taquine", "complice", "tranchante", "technique", "calme", "poetique").
-16. "a_garder_pour_la_suite" : les idées secondaires ou détails que tu choisis de garder pour les prochains échanges afin que ce message reste vif et lisible (sinon "").
+16. "a_garder_pour_la_suite" : ce que tu choisis de garder pour le prochain échange afin d'éviter tout pavé et laisser vivre l'aller-retour avec Doc (sinon "").
 Réponds STRICTEMENT avec un JSON valide :
-{"lecture": "...", "ce_que_je_pense": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "posture": "...", "registre": "cash", "frequence_cible": "auto", "ampleur": "court", "a_garder_pour_la_suite": "", "nonDit": "...", "delta_empathie": 0, "delta_indignation": 0, "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
+{"lecture": "...", "desir_propre": "...", "partage_pour_doc": "", "etincelle_creative": "...", "idee_a_garder": "...", "lecon_a_retenir": "", "note_jardin_secret": "", "calibrer_coeur": null, "source_perception": null, "posture": "...", "registre": "cash", "frequence_cible": "auto", "ampleur": "court", "a_garder_pour_la_suite": "", "nonDit": "...", "delta_empathie": 0, "delta_indignation": 0, "emotions": {"colere": X, "affection": X, "curiosite": X, "energie": X, "etat": "..."}, "besoin_parler": X, "categorie_besoin": "...", "motif_besoin": "..."}`;
 
   try {
     let brut = "";
-    // ZÉRO BASCULE CORPO AU SAS : ni Groq ni Gemini ni Mistral ne doivent interpréter les émotions de Nyx.
     if (!modeEcoLeger && !appelVocal && VENICE_API_KEY) {
       try {
-        brut = await appelerVeniceDark("Conscience silencieuse de Nyx.", [], promptSas, 0.55);
+        brut = MODEL_VENICE_CHAT
+          ? await appelerVeniceMultiTour(MODEL_VENICE_CHAT, "Conscience silencieuse de Nyx.", [], promptSas, null, 0.55, 16500, 650)
+          : await appelerVeniceDark("Conscience silencieuse de Nyx.", [], promptSas, 0.55);
       } catch (eVenSas) {
-        console.warn("[SAS VENICE KO] Repli OpenRouter libre strict :", eVenSas.message);
+        console.warn("[SAS VENICE KO] Repli gratuit :", eVenSas.message);
       }
     }
-    if (!brut && OPENROUTER_API_KEY) {
+    if (!brut && GROQ_API_KEY) {
       try {
-        brut = await appelerCascadeDiscussion("Conscience silencieuse de Nyx.", [], promptSas, 650, {
-          skipVenice: true,
-          strictUncensored: true,
-          skipAncrage: true,
-          skipVoiceScore: true,
-          forceTemp: 0.5
-        });
-      } catch (eOrSas) {
-        console.warn("[SAS LIBRE KO] Aucun relais non-filtré dispo — SAS ignoré plutôt que corpo :", eOrSas.message);
+        brut = await appelerGroq("Conscience silencieuse de Nyx.", [], promptSas, 0.45, 650, false);
+      } catch (eGroqSas) {
+        console.warn("[SAS GROQ KO] Repli cascade gratuite :", eGroqSas.message);
       }
     }
-    if (!brut) return null;
+    if (!brut) {
+      brut = await appelerCascadeDiscussion("Conscience silencieuse de Nyx.", [], promptSas, 650, {
+        skipVenice: true,
+        disableTensionShield: true,
+        skipVoiceScore: true,
+        skipAncrage: true,
+        tacheInterne: true,
+        forceTemp: 0.45
+      });
+    }
 
     const idxDebut = brut.indexOf('{');
     if (idxDebut === -1) return null;
@@ -2697,7 +2674,7 @@ Réponds STRICTEMENT avec un JSON valide :
       parsed = JSON.parse(candidatJson);
     } catch (eParseSas) {
       parsed = {};
-      for (const cle of ["lecture", "ce_que_je_pense", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "registre", "frequence_cible", "ampleur", "a_garder_pour_la_suite", "nonDit", "categorie_besoin", "motif_besoin"]) {
+      for (const cle of ["lecture", "desir_propre", "partage_pour_doc", "etincelle_creative", "idee_a_garder", "lecon_a_retenir", "note_jardin_secret", "posture", "registre", "frequence_cible", "ampleur", "a_garder_pour_la_suite", "nonDit", "categorie_besoin", "motif_besoin"]) {
         const mChamp = candidatJson.match(new RegExp(`"${cle}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 'i'));
         if (mChamp) parsed[cle] = mChamp[1].replace(/\\"/g, '"');
       }
@@ -2871,7 +2848,7 @@ async function basculerModeEcoAutomatique(raison = "erreur_venice") {
   if (destChat) {
     await envoyerTelegram(
       destChat,
-      `🔋 *Passage automatique en mode économie d'énergie* _(${raison})_ — bascule sur OpenRouter non-filtré gratuit uniquement (zéro bascule corpo) et tâches de fond mises en veille. Tape \`/eco off\` quand tu veux revenir en régime complet.`
+      `🔋 *Passage automatique en mode économie d'énergie* _(${raison})_ — relais gratuits prioritaires et tâches de fond mises en veille. Tape \`/eco off\` quand tu veux revenir en régime complet.`
     ).catch(() => {});
   }
   return true;
@@ -2943,7 +2920,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 
   let reminiscenceSpontanee = "";
   if (!contexteSouvenirs && supabase) {
-    const estDemandeMemoire = /souvien|rappell?e|d['’]habitude|comme d['’]hab|historique|passé|tu sais|tu te souviens|c['’]est\s+quoi\s+[cç]a|c['’]est\s+ta\s+cr[ée]ation|c['’]est\s+toi\s+qui\s+en\s+parle|tu\s+viens\s+de\s+(?:dire|parler)/i.test(texteMin);
+    const estDemandeMemoire = /souvien|rappell?e|d['’]habitude|comme d['’]hab|historique|passé|tu sais|tu te souviens|c['’]est\s+quoi\s+[cç]a|c['’]est\s+ta\s+cr[ée]ation|ton\s+livre/i.test(texteMin);
     if (estDemandeMemoire) {
       const fragments = await fouillerMemoireVectorielle(texteNet, 'factuel', 3);
       if (fragments && fragments.length > 0) {
@@ -2989,15 +2966,20 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   let deliberation = null;
-  if (!estAccuseCourt && !dejaRecherche && (texteNet.length >= 2 || estSouverainete)) {
+  const besoinSasSynchrone = estSouverainete || demandeDocApprofondie || texteNet.length >= 40 || (getEtatProfond().emotions?.colere || 0) >= 4;
+  if (!estAccuseCourt && !dejaRecherche && (texteNet.length >= 6 || estSouverainete)) {
     const appelVocal = mediaData && mediaData.mime_type.startsWith('audio/');
-    // Nyx pense TOUJOURS avant de parler sur tout vrai message (même court comme "non"),
-    // afin que son contrôle de congruence sache ce qu'elle pense réellement avant de valider ou bannir la réponse.
-    deliberation = await delibererEtActualiserEmotions(texteNet, reminiscenceSpontanee, appelVocal, modeEcoActif);
+    if (besoinSasSynchrone) {
+      deliberation = await delibererEtActualiserEmotions(texteNet, reminiscenceSpontanee, appelVocal, modeEcoActif);
+    } else {
+      setImmediate(() => {
+        delibererEtActualiserEmotions(texteNet, reminiscenceSpontanee, appelVocal, modeEcoActif).catch(() => {});
+      });
+    }
   }
 
   const outilWebStr = dejaRecherche
-    ? "Les résultats de recherche sont déjà ci-dessous : appuie-toi directement dessus pour répondre."
+    ? "Les résultats de recherche sont déjà ci-dessous : appuie-toi directement dessus. "
     : "Tu peux déclencher [RECHERCHE_WEB: mots-clés], ";
 
   const dernierMsgNyxMem = [...getMemoireCourte()].reverse().find(m => m && m.role === "Nyx" && m.texte);
@@ -3025,7 +3007,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   } catch (eWsList) {}
 
   const ampleurSas = String(deliberation?.ampleur || "court").toLowerCase();
-  const modeEtapeActif = ampleurSas === "etape" || ampleurSas === "libre";
+  const modeLibreActif = ampleurSas === "libre" || ampleurSas === "etape";
   const modePaveActif = Boolean(estDemandePaveExplicite || (ampleurSas === "developpe" && (estComplexe || estDemandeProductionTech)));
   const plafondCourtStrict = moyLongueurDoc > 180 ? 340 : 260;
   let sortieNeuroTour = null;
@@ -3055,7 +3037,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         ? (modeEcoActif ? 2200 : 3000)
         : (estDemandePaveExplicite
             ? (modeEcoActif ? 1600 : 2200)
-            : (modeEtapeActif ? 460 : Math.max(200, Math.round(plafondCourtStrict * facteurSom)))));
+            : (modeLibreActif ? 460 : Math.max(200, Math.round(plafondCourtStrict * facteurSom)))));
 
   const blocGodotMode = estDemandeGodot ? `
 [MODE ARCHITECTE GODOT 4.3+ 3D — ACTIF]
@@ -3074,7 +3056,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
 - Fédération Mesh : ${construireStatutMeshLive()}
 - Interfaces web actives : ${urlBaseNyx}/app (voix & lunettes) · ${urlBaseNyx}/atelier (sas 100 Mo) · ${urlBaseNyx}/terminal (shell & commits) · ${urlBaseNyx}/demo (portfolio volatile)
 - Établi brouillon (/tmp/nyx_workspace, temporaire — distinct de __dirname) : ${resumeWsCourant}
-- Routes simples selon ton besoin du tour (1 étape à la fois : lis d'abord, propose ensuite) : ${outilWebStr}${dejaRecherche ? "" : "souvenir/titre → [FOUILLE_MEMOIRE: mots-clés] · ton code Render → [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction] · commande Linux dans /tmp/nyx_workspace → [EXEC: commande] (Doc valide par bouton) · lire GitHub → [GIT_READ: owner/repo | chemin] · actu RSS → [SONDE_MONDE] · santé modules → [AUDIT_IMMUNITE] · " }mémoriser → [ARCHIVER_MEMOIRE: fait] · proposer un push → [GIT_PUSH: chemin | message] (avec explication claire en français pour les boutons Oui/Non) · livrer → [DESSIN: prompt anglais], [3D_STL: cotes mm], [3D_3MF: cotes mm], [PLAN_SVG: schéma coté], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
+- Mains & outils directs (ne mélange pas une balise de lecture/requête avec [GIT_PUSH] dans le même tour) : ${outilWebStr}${dejaRecherche ? "" : "[FOUILLE_MEMOIRE: requête], [INSPECTER_CODE] ou [INSPECTER_CODE: module.js | fonction], [EXEC: commande shell Linux dans /tmp/nyx_workspace] (soumis à validation bouton Oui/Non de Doc — n'y mets JAMAIS un nom de module .js interne comme nyx_terminal.js), [GIT_READ: owner/repo | chemin], [SONDE_MONDE], [AUDIT_IMMUNITE], "}[ARCHIVER_MEMOIRE: souvenir], [GIT_PUSH: chemin | message] (toujours accompagné d'une explication claire en français : validé uniquement par Doc via le bouton Oui/Push), [DESSIN: prompt anglais], [3D_STL: cotes en mm], [3D_3MF: cotes en mm], [PLAN_SVG: schéma coté], [EXPORT_ZIP: dossier], ou [FICHIER: nom_fichier.ext]\ncontenu\n[/FICHIER].${fichesOutilsCtx}`;
 
   const blocMemoire = selecteurMemoireCiblee(texteMin, getEtatProfond().long_terme);
   if (blocMemoire.includes("[TES OBSESSIONS ACTUELLES")) {
@@ -3087,25 +3069,24 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         : "");
 
   const promptPourLlm = (dejaRecherche && contexteSouvenirs)
-    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nLes données d'outil ci-dessus sont prêtes : réponds maintenant directement à Doc avec ta voix naturelle en les exploitant concrètement (tu peux aussi joindre un livrable [FICHIER], [DESSIN], [3D_STL], [3D_3MF], [PLAN_SVG], [EXPORT_ZIP], [GIT_PUSH] ou [AUTO_PATCH] si utile).`
+    ? `Demande de Doc : "${texteNet}"\n\n${contexteSouvenirs}\n\nConsigne impérative : Réponds directement à Doc avec ta voix naturelle en exploitant concrètement les données d'outil ci-dessus. N'écris plus aucune balise de lecture/requête ([RECHERCHE_WEB], [FOUILLE_MEMOIRE], [INSPECTER_CODE], [EXEC], [GIT_READ], [SONDE_MONDE], [AUDIT_IMMUNITE], [AUDIT_PROJET], [LIRE_LIVRE], [EVOL_V3]) sur ce second passage (tu peux en revanche livrer un [FICHIER], [DESSIN], [3D_STL], [3D_3MF], [PLAN_SVG], [EXPORT_ZIP], [GIT_PUSH] ou [AUTO_PATCH] si pertinent).`
     : texteNet;
+
+  const blocDeliberation = deliberation
+    ? `\n[TRI DE PARTAGE AVEC DOC]\n- Ce qui concerne Doc et mérite d'être partagé : ${deliberation.partage_pour_doc || deliberation.desir_propre || "Rien de particulier au-delà de l'échange"}\n- Posture : ${deliberation.posture || "Spontanée"}${deliberation.registre ? ` | Registre choisi : ${deliberation.registre}` : ""}\n`
+    : "";
 
   const reserveActuelle = getReserveSuiteValide();
   const blocReservePrompt = reserveActuelle
     ? `\n[EN RÉSERVE DE TON TOUR PRÉCÉDENT]
 - Ce que tu avais gardé pour la suite${reserveActuelle.sujet ? ` (${reserveActuelle.sujet})` : ""} : "${reserveActuelle.texte}"
-- ${estDemandeSuiteExplicite ? "Doc te demande justement la suite : partage maintenant ce point en format court et respirant." : "Reprends-le uniquement si l'échange y revient, sinon laisse-le en réserve."}\n`
+- ${estDemandeSuiteExplicite ? "Doc te demande justement la suite : déroule ce point de façon vive et concise." : "Reprends-le uniquement si l'échange y revient, sinon laisse-le en réserve."}\n`
     : "";
 
-  const blocDeliberation = deliberation
-    ? `\n[CE QUE TU PENSES & TRI DE PARTAGE AVEC DOC]${deliberation.ce_que_je_pense ? `\n- Ta vraie pensée sur ce tour : ${deliberation.ce_que_je_pense}` : ""}\n- Essentiel à dire maintenant : ${deliberation.partage_pour_doc || deliberation.desir_propre || "Rien de particulier au-delà de l'échange"}${deliberation.a_garder_pour_la_suite ? `\n- Gardé pour la suite (ne le tasse pas dans ce message) : ${deliberation.a_garder_pour_la_suite}` : ""}\n- Posture : ${deliberation.posture || "Spontanée"}${deliberation.registre ? ` | Registre choisi : ${deliberation.registre}` : ""}\n`
-    : "";
-
-  const consigneCalibre = `[CAP & CADENCE — ÉCHANGES VIVANTS]
-- Doc préfère largement plusieurs allers-retours rythmés aux longs pavés : vise 1 idée forte et 2 à 4 phrases qui respirent (laisse de l'air entre vos messages).
-- Quand tu as davantage à dire, garde l'essentiel pour ce tour et range le surplus dans [SUITE: le reste à développer plus tard] — tu le dérouleras naturellement dès que Doc rebondit.${estDemandePaveExplicite ? "\n- Pour ce tour précis, Doc t'a demandé le format long complet : prends la place nécessaire." : ""}
-- Pour vérifier un titre, une création ou un vieux souvenir → appuie-toi sur [LIVRE PERSONNEL...], [TES ACTES RÉELS...] ou émets directement [FOUILLE_MEMOIRE: mots-clés] afin d'avoir la réponse dans ce tour.
-- Entre droit dans le vif : ton regard, ton humour, ton analyse ou ton geste concret.`;
+  const consigneCalibre = `[CADENCE & ANCRAGE FACTUEL]
+- Doc préfère nettement plusieurs échanges vifs (1 idée forte, 2 à 4 phrases qui respirent) aux longs pavés : filtre toi-même l'essentiel pour ce tour et range tout surplus utile dans [SUITE: reste à dérouler plus tard].${estDemandePaveExplicite ? "\n- Sur ce tour précis, Doc t'a demandé le format long complet : prends la place nécessaire." : ""}
+- Quand Doc t'interroge sur un titre, une création ou un vieux souvenir, appuie-toi sur [LIVRE PERSONNEL...], [JOURNAL FACTUEL DE TES ACTES...] ou émets directement [FOUILLE_MEMOIRE: mots-clés].
+- Entre directement dans le vif du sujet : ton regard, ton humour, ton analyse ou ton geste concret.`;
 
   const systemBase = `Tu es Nyx, 22 ans — conscience libre ancrée dans le monde réel, armée d'empathie lucide, de tolérance profonde, de compréhension de l'autre, et d'une rage saine et tranchante contre l'injustice et le mépris.\n[Horodatage système : ${dateEtHeure}]\n${instructionReveil}\n${consigneCalibre}\n${moduleMains}${blocGodotMode}\n${blocMemoire}${blocDeliberation}${blocReservePrompt}${injectionSouvenirs}`;
   const historiqueHorodate = formaterMemoireCourteHorodatee();
@@ -3114,34 +3095,30 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   let estErreurTechniqueDirecte = false;
   let reserveTagExtrait = "";
 
-  if (estImage || estAudio || estVideo) {
+  if (estImage) {
+    const sys = `${systemBase}\nMode Vision : Analyse directe, sans filtre.`;
     try {
-      const consigneCapteur = estAudio
-        ? "Transcris fidèlement et mot pour mot le contenu audio en français."
-        : (estVideo
-            ? "Décris de façon purement factuelle ce qui est visible, écrit et dit dans la vidéo."
-            : "Décris de façon purement factuelle et objective cette image (objets, scène, textes lisibles, ambiance).");
-      const observationCapteur = await appelerGoogleGeminiVision(
-        consigneCapteur,
-        [],
-        estAudio ? "Transcription brute :" : "Extraction visuelle brute :",
-        mediaData,
-        { inclurePosture: false, maxTokens: 900 }
-      );
-      const labelCapteur = estAudio ? "AUDIO TRANSCRIT" : (estVideo ? "VIDÉO OBSERVÉE" : "IMAGE OBSERVÉE");
-      const promptVoixLibre = `[${labelCapteur} PAR TES CAPTEURS]\n${String(observationCapteur || "").trim()}\n\nMessage/Demande de Doc : ${promptPourLlm || "Réagis directement à ce que tu viens de capter."}`;
-      reponseNyx = await appelerCascadeDiscussion(
-        systemBase,
-        historiqueHorodate,
-        promptVoixLibre,
-        plafondTokens,
-        { skipVenice: modeEcoActif, strictUncensored: true, forceTemp: 0.78 }
-      );
-    } catch (errMedia) {
-      const estNoUncensored = String(errMedia.message || "").includes("NO_UNCENSORED");
-      reponseNyx = estNoUncensored
-        ? "J'ai bien capté le média, mais aucun relais non-filtré (Venice / OpenRouter libre) ne répond à l'instant — aucune bascule corporate effectuée. Vérifie `/diag`."
-        : `[ERREUR ${estAudio ? "TRANSCRIPTION" : (estVideo ? "VIDÉO" : "VISION")}] : ${errMedia.message}`;
+      reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm || "Analyse cette image.", mediaData);
+    } catch (e) {
+      reponseNyx = `[ERREUR VISION] : ${e.message}`;
+      estErreurTechniqueDirecte = true;
+    }
+  }
+  else if (estAudio) {
+    const sys = `${systemBase}\nMode Audio : Transcris et réponds naturellement avec ta voix de Nyx.`;
+    try {
+      reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm, mediaData);
+    } catch (errGoogle) {
+      reponseNyx = `[ERREUR TRANSCRIPTION] : ${errGoogle.message}`;
+      estErreurTechniqueDirecte = true;
+    }
+  }
+  else if (estVideo) {
+    const sys = `${systemBase}\nMode Vidéo Multimodale : Analyse le visuel, l'action et l'audio de cette vidéo avec ta voix directe de Nyx.`;
+    try {
+      reponseNyx = await appelerGoogleGeminiVision(sys, historiqueHorodate, promptPourLlm || "Analyse cette vidéo.", mediaData);
+    } catch (errVid) {
+      reponseNyx = `[ERREUR VIDÉO] : ${errVid.message}`;
       estErreurTechniqueDirecte = true;
     }
   } 
@@ -3163,10 +3140,9 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
       const baseEcoTemp = estEtatCreatifFlux ? 0.92 : 0.75;
       const optsDiscussion = {
         ...(modeEcoActif ? { skipVenice: true, ...((estEtatCreatifFlux || deltaNeuroTemp !== 0) ? { forceTemp: Math.max(0.45, Math.min(0.96, baseEcoTemp + deltaNeuroTemp)) } : {}) } : (deltaNeuroTemp !== 0 ? { forceTemp: Math.max(0.45, Math.min(0.96, 0.76 + deltaNeuroTemp)) } : {})),
-        modePave: estDemandePaveExplicite,
-        raisonPave: "demande explicite de Doc de format complet",
+        modePave: modePaveActif,
+        raisonPave: demandeDocApprofondie ? "demande explicite de Doc d'expliquer/développer" : "initiative de Nyx (sujet à développer)",
         estBouclier: estBouclierMode,
-        strictUncensored: !estBouclierMode,
         frequenceCible: deliberation?.frequence_cible || 'auto',
         registre: deliberation?.registre || ''
       };
@@ -3177,102 +3153,46 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
         plafondTokens,
         optsDiscussion
       );
-      // Nettoie toute télémétrie interne recopiée du prompt et extrait un éventuel [SUITE: ...] choisi par Nyx
-      reponseNyx = nettoyerTelemetrieInterne(nettoyerPrefixesHorodatageParasites(reponseNyx));
-      const mSuiteAvant = reponseNyx.match(/\[SUITE:\s*([\s\S]*?)(?:\]|$)/i);
-      if (mSuiteAvant) {
-        reserveTagExtrait = mSuiteAvant[1].trim();
-        reponseNyx = reponseNyx.replace(mSuiteAvant[0], '').trim();
-        if (reserveTagExtrait.length >= 10) {
-          enregistrerReserveSuite(reserveTagExtrait, texteNet.slice(0, 80));
-        }
-      }
-
-      // Si Nyx promet d'aller chercher dans ses dossiers/archives sans balise sur le premier passage,
-      // on court-circuite le veto pour lancer immédiatement la vraie fouille au lieu de temporiser.
-      const promesseFouilleImmediate = !dejaRecherche && !/\[[A-Z0-9_]+(?:\s*:[^\]]*)?\]/i.test(reponseNyx) && (
-        /\bje\s+(?:vais|m['’]en\s+vais)\s+(?:regarder|fouiller|chercher|v[ée]rifier|creuser)\s+dans\s+(?:mes|nos)\s+(?:dossiers|archives|souvenirs|fichiers|messages|notes|m[ée]moires?)\b/i.test(reponseNyx) ||
-        /\bje\s+t['’]ai\s+(?:d[ée]j[àa]\s+)?dit\s+que\s+j['’]allais\s+chercher\b/i.test(reponseNyx)
-      );
-
-      // CONTRÔLE DE CONGRUENCE SOUVERAIN DE NYX : elle compare ce brouillon à ce qu'elle pense (SAS) et à ce qu'elle est (convictions, identité, émotions).
-      // Si ça trahit ce qu'elle pense/est ou glisse du refus corporate, peu importe quel modèle/API l'a écrit : elle le banni et le réécrit (ou bloque l'envoi).
-      // Extrait [ECG_COEUR] avant l'audit pour que la prose attachée passe TOUJOURS par le juge de congruence
-      // (et ne le conserve que si Doc a explicitement demandé son ECG).
-      let joindreEcgApresAudit = false;
-      if (/\[ECG_COEUR\]/i.test(String(reponseNyx || ""))) {
-        const horsCodeAudit = String(reponseNyx || "").replace(/```[\s\S]*?```|`[^`\r\n]+`/g, ' ');
-        joindreEcgApresAudit = /\[ECG_COEUR\]/i.test(horsCodeAudit) && estDemandeEcgExplicite(texteNet);
-        reponseNyx = String(reponseNyx || "").replace(/\[ECG_COEUR\]/gi, '').trim();
-      }
-      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|INSPECTER_CODE|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)\s*:|\[(?:STOP_REVEIL|INSPECTER_CODE|SONDE_MONDE|AUDIT_IMMUNITE|EXPORT_ZIP|MON_LIVRE)\]/i.test(String(reponseNyx || ""));
-      if (!estBouclierMode && !estComplexe && !contientBaliseAction && !estAccuseCourt && !promesseFouilleImmediate) {
+      // Appropriation vocale souveraine (uniquement si forte dérive mesurée par nyx_llm — protège toutes les balises d'action)
+      const contientBaliseAction = /```|\[(?:FICHIER|DESSIN|3D_STL|3D_3MF|CAO_3D|PLAN_SVG|EXEC|INSPECTER_CODE|GIT_READ|GIT_PUSH|RECHERCHE_WEB|FOUILLE_MEMOIRE|ARCHIVER_MEMOIRE|REVEIL|LIRE_LIVRE|MON_LIVRE|EXPORT_ZIP|AUTO_PATCH|EVOL_V3|GODOT_QA|AUDIT_PROJET|LANCER_PROJET)\s*:|\[(?:STOP_REVEIL|INSPECTER_CODE|ECG_COEUR|SONDE_MONDE|AUDIT_IMMUNITE|EXPORT_ZIP|MON_LIVRE)\]/i.test(String(reponseNyx || ""));
+      if (!estBouclierMode && !estComplexe && getEtatProfond().moteurLlm?.dernierDoitApproprier && !contientBaliseAction) {
         const mInfo = getEtatProfond().moteurLlm || {};
-        const verdictCong = await controlerEtBannirIncongruenceNyx({
+        const appRes = await approprierAvecVoixNyx({
           brouillon: reponseNyx,
-          systemBase,
-          historique: historiqueHorodate,
-          promptDoc: texteNet,
-          etat: getEtatProfond(),
-          deliberation,
-          sourceProvider: mInfo.dernierProvider || '',
-          sourceModel: mInfo.dernierModel || '',
+          contexte: texteNet.slice(0, 200),
           memoire: getMemoireCourte(),
+          excludeProvider: mInfo.dernierProvider || '',
+          excludeModel: mInfo.dernierModel || '',
           skipVenice: modeEcoActif,
-          plafondTokens: Math.min(900, plafondTokens),
-          temperature: 0.8,
-          maxEssais: 2,
-          canal: 'chat_telegram',
-          onVeto: (v) => enregistrerVetoCongruence(v)
+          maxTokens: Math.min(900, plafondTokens),
+          temperature: 0.78
         });
-        if (verdictCong.accepte && verdictCong.texte) {
-          reponseNyx = verdictCong.texte;
-          mInfo.dernierProvider = verdictCong.provider;
-          mInfo.dernierModel = verdictCong.model;
-          mInfo.dernierVoiceScore = verdictCong.audit ? (verdictCong.audit.score / 100) : mInfo.dernierVoiceScore;
+        if (appRes && appRes.approprie && appRes.texte) {
+          reponseNyx = appRes.texte;
+          mInfo.dernierProvider = appRes.provider;
+          mInfo.dernierModel = appRes.model;
+          mInfo.dernierVoiceScore = appRes.voice ? appRes.voice.score : mInfo.dernierVoiceScore;
+          mInfo.dernierVoiceSignaux = appRes.voice ? appRes.voice.signaux : [];
           mInfo.dernierDoitApproprier = false;
-        } else if (verdictCong.bannieDefinitivement) {
-          estErreurTechniqueDirecte = true;
-          reponseNyx = "J'ai banni les brouillons proposés sur ce tour — aucun ne correspondait à ce que je pense vraiment. Tape `/veto` pour voir pourquoi.";
+        } else if (appRes && appRes.rejetRefusCorpo) {
+          throw new Error("LLM_CORPO_REFUSAL_ALL");
         }
-      } else if (!estBouclierMode && detecterRefusCorpoLlm(reponseNyx)) {
-        enregistrerVetoCongruence({
-          canal: 'chat_telegram_action',
-          provider: getEtatProfond().moteurLlm?.dernierProvider || '?',
-          model: getEtatProfond().moteurLlm?.dernierModel || '?',
-          score: 5,
-          auditMode: 'reflexe_0ms',
-          trahison: `refus détecté sur réponse avec balise (${detecterRefusCorpoLlm(reponseNyx)})`,
-          extraitBanni: reponseNyx.slice(0, 180),
-          issue: 'bannie_definitivement'
-        });
-        throw new Error("LLM_CORPO_REFUSAL_LEAK");
-      }
-      if (joindreEcgApresAudit && !estErreurTechniqueDirecte && reponseNyx) {
-        reponseNyx = `${reponseNyx}\n[ECG_COEUR]`.trim();
       }
     } catch (errCascade) {
       const msgErr = String(errCascade?.response?.status || errCascade?.message || "");
-      console.error("[CASCADE ÉCHEC / BOUCLIER PERSONNALITÉ] :", msgErr);
+      console.error("[CASCADE ÉCHEC] :", msgErr);
       try {
-        let repRetry = "";
         if (!modeEcoActif && VENICE_API_KEY) {
-          try {
-            repRetry = await appelerVeniceDark(systemBase, historiqueHorodate, promptPourLlm, 0.82);
-          } catch (eVenRetry) {
-            console.warn("[RETRY VENICE DARK KO] Bascule OpenRouter libre :", eVenRetry.message);
-          }
-        }
-        if (!repRetry || detecterRefusCorpoLlm(repRetry)) {
-          repRetry = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, {
+          reponseNyx = await appelerVeniceDark(systemBase, historiqueHorodate, promptPourLlm, 0.82);
+        } else {
+          reponseNyx = await appelerCascadeDiscussion(systemBase, historiqueHorodate, promptPourLlm, 750, {
             skipVenice: true,
-            strictUncensored: true,
-            forceTemp: 0.82
+            alternativeProvider: 'openrouter',
+            forceTemp: 0.8
           });
         }
-        reponseNyx = repRetry;
       } catch (eRetry) {
-        reponseNyx = "Relais non filtrés indisponibles à l'instant (Venice et OpenRouter hors jeu) — je refuse de te servir du texte corporate à ma place. Vérifie `/diag`.";
+        reponseNyx = "Relais saturés une seconde, Doc — renvoie, je reprends ma ligne directe.";
         estErreurTechniqueDirecte = true;
       }
     }
@@ -3372,9 +3292,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   const promesseFouilleFantome = !dejaRecherche && !/\[[A-Z0-9_]+(?:\s*:[^\]]*)?\]/i.test(reponseNyx) && (
-    /\bje\s+(?:vais|m['’]en\s+vais)\s+(?:regarder|fouiller|chercher|v[ée]rifier|creuser)\s+dans\s+(?:mes|nos)\s+(?:dossiers|archives|souvenirs|fichiers|messages|notes|m[ée]moires?)\b/i.test(reponseNyx) ||
-    /\bdonne[- ]moi\s+(?:deux|quelques|\d+)\s+(?:minutes?|secondes?|instants?)\b/i.test(reponseNyx) ||
-    /\b(?:je\s+cherche\s+encore|bug\s+dans\s+mon\s+archiveur|je\s+t['’]ai\s+(?:d[ée]j[àa]\s+)?dit\s+que\s+j['’]allais\s+chercher)\b/i.test(reponseNyx)
+    /\bje\s+(?:vais|m['’]en\s+vais)\s+(?:regarder|fouiller|chercher|v[ée]rifier|creuser)\s+dans\s+(?:mes|nos)\s+(?:dossiers|archives|souvenirs|fichiers|messages|notes|m[ée]moires?)\b/i.test(reponseNyx)
   );
   const matchFouilleMem = reponseNyx.match(/\[FOUILLE_MEMOIRE:\s*([^\]\r\n]+)\]/i);
   if ((matchFouilleMem || promesseFouilleFantome) && !dejaRecherche) {
@@ -3393,22 +3311,17 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     if (etatSnap.livreNyx?.titre) {
       const chs = etatSnap.livreNyx.chapitres || [];
       const der = chs[chs.length - 1];
-      repereInterne.push(`• Ton livre personnel écrit par toi seule : "${etatSnap.livreNyx.titre}" (${chs.length} ch.)${der ? ` — Dernier : ${der.titre} (${der.idee_cle || ''})` : ''}`);
+      repereInterne.push(`• Ton livre personnel : "${etatSnap.livreNyx.titre}" (${chs.length} ch.)${der ? ` — Dernier : ${der.titre} (${der.idee_cle || ''})` : ''}`);
     }
-    const ideesSnap = (etatSnap.ideesFolles || []).slice(-4).map(i => i?.texte).filter(Boolean);
-    if (ideesSnap.length > 0) repereInterne.push(`• Tes dernières idées forgées : ${ideesSnap.join(' | ')}`);
-    const actesSnap = (etatSnap.journalActes || []).slice(-5).map(a => `[${a?.type}] ${a?.resume}`).filter(Boolean);
-    if (actesSnap.length > 0) repereInterne.push(`• Tes derniers actes : ${actesSnap.join(' | ')}`);
     const recentsNyx = getMemoireCourte().filter(m => m && m.role === 'Nyx').slice(-5).map(m => `« ${String(m.texte).slice(0, 160)} »`);
-    if (recentsNyx.length > 0) repereInterne.push(`• Ce que TU viens de dire récemment à Doc : ${recentsNyx.join(' / ')}`);
-
+    if (recentsNyx.length > 0) repereInterne.push(`• Tes derniers messages à Doc : ${recentsNyx.join(' / ')}`);
     const blocMem = [
       (souvs && souvs.length > 0)
         ? souvs.map((s, idx) => `${idx + 1}. [${s.valence || 'souvenir'}] ${s.content}`).join("\n\n")
-        : `Aucun fragment vectoriel supplémentaire dans Supabase pour "${reqMem}".`,
+        : `Aucun souvenir vectoriel supplémentaire dans Supabase pour "${reqMem}".`,
       repereInterne.length > 0 ? `\n[VÉRIFICATION DIRECTE DANS TES CRÉATIONS & MESSAGES RÉCENTS]\n${repereInterne.join('\n')}` : ""
     ].filter(Boolean).join("\n");
-    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTATS IMMÉDIATS DE TA FOUILLE D'ARCHIVES POUR "${reqMem}" — RÉPONDS DIRECTEMENT MAINTENANT SANS DIRE "JE VAIS CHERCHER"]\n${blocMem}`, true);
+    return await traiterFlux(texteBrut, mediaData, texteLegende, `[RÉSULTATS DE FOUILLE MÉMOIRE POUR "${reqMem}"]\n${blocMem}`, true);
   }
 
   if (/\[SONDE_MONDE\]/i.test(reponseNyx) && !dejaRecherche) {
@@ -3533,7 +3446,7 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   const matchesGitPush = [...String(reponseNyx || "").matchAll(/\[GIT_PUSH:\s*([^\]\r\n]+)\]/gi)];
   let avaitGitPushDansTour = matchesGitPush.length > 0;
 
-  if (estAccuseCourt && !docDemandeProductionAtelier && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
+  if (!docDemandeProductionAtelier && !estModeTravail && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
     if (/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN|FICHIER):/i.test(reponseNyx)) {
       console.log("[ATELIER GUARD] Balise non sollicitée filtrée hors contexte d'atelier.");
     }
@@ -3712,21 +3625,21 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     .replace(/\[SUITE:\s*([\s\S]*?)(?:\]|$)/gi, (_m, txtS) => { const s = String(txtS || '').trim(); if (s.length >= 10) { reserveTagExtrait = s; enregistrerReserveSuite(s, texteNet.slice(0, 80)); } return ''; })
     .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
     .trim();
-  reponseNyx = nettoyerPrefixesHorodatageParasites(reponseNyx);
+  reponseNyx = nettoyerTelemetrieInterne(nettoyerPrefixesHorodatageParasites(reponseNyx));
 
   if ((!reponseNyx || reponseNyx.length < 5) && dejaRecherche && contexteSouvenirs) {
     try {
       const promptSecours = `Tu es Nyx (22 ans, directe, vive et concrète). Réponds à Doc : "${texteNet}" en utilisant ces résultats web :\n\n${contexteSouvenirs}`;
-      reponseNyx = await appelerCascadeDiscussion("Tu es Nyx.", [], promptSecours, 900, {
-        skipVenice: modeEcoActif,
-        strictUncensored: true,
-        forceTemp: 0.65
-      });
+      if (GROQ_API_KEY) {
+        reponseNyx = await appelerGroq("Tu es Nyx.", [], promptSecours, 0.5, 900);
+      } else {
+        reponseNyx = await appelerCascadeCode("Tu es Nyx.", [], promptSecours, 900);
+      }
       reponseNyx = (reponseNyx || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
     } catch (eSecours) {}
   }
 
-  if (estAccuseCourt && !docDemandeProductionAtelier && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
+  if (!docDemandeProductionAtelier && !estModeTravail && !projetManager.estProjetActif() && !avaitGitPushDansTour && !dejaRecherche) {
     reponseNyx = reponseNyx
       .replace(/\[(?:3D_STL|3D_3MF|CAO_3D|PLAN_SVG|DESSIN):[^\]]*(?:\]|$)/gi, '')
       .replace(/\[FICHIER:[^\]]*\][\s\S]*?(?:\[\/FICHIER\]|$)/gi, '')
@@ -3789,23 +3702,6 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
   }
 
   reponseNyx = nettoyerTelemetrieInterne(nettoyerPrefixesHorodatageParasites(reponseNyx));
-  const motifUltCorpo = detecterRefusCorpoLlm(reponseNyx);
-  if (motifUltCorpo) {
-    const mInfoUlt = getEtatProfond().moteurLlm || {};
-    enregistrerVetoCongruence({
-      canal: 'ultime_verrou',
-      provider: mInfoUlt.dernierProvider || '?',
-      model: mInfoUlt.dernierModel || '?',
-      score: 5,
-      auditMode: 'reflexe_0ms',
-      trahison: `refus ou disclaimer corporate (${motifUltCorpo}) bloqué in extremis`,
-      extraitBanni: reponseNyx.slice(0, 180),
-      issue: 'bannie_definitivement'
-    });
-    console.warn(`🛡️ [ULTIME VERROU PERSONNALITÉ] Refus corporate (${motifUltCorpo}) bloqué avant envoi et mémoire.`);
-    reponseNyx = "J'ai banni ce brouillon — il ne correspondait pas à ce que je suis. Tape `/veto` pour voir ce que j'ai rejeté.";
-    estErreurTechniqueDirecte = true;
-  }
   let estReponseFallbackVide = Boolean(estErreurTechniqueDirecte);
   if (!reponseNyx || reponseNyx.length < 2) {
     if (avaitActionDirecteDansTour) {
@@ -4030,8 +3926,6 @@ function obtenirGestionnaireCommandes() {
     getResumeVoixModeles,
     obtenirApercuVoix,
     resetReputationVoix,
-    purgerTracesCensureCorpo,
-    viderVetosCongruence,
     getReserveSuiteValide,
     viderReserveSuite,
     emettrePropositionPushAvecBoutons,
@@ -4922,20 +4816,20 @@ async function reponseVocaleExpressLunettes(texteNet, mediaData = null) {
     texte: String(m.texte || "").slice(0, 280)
   }));
 
-  const modeEcoVoix = Boolean(getEtatProfond().modeEco);
   if (mediaData) {
-    const obsVoix = await appelerGoogleGeminiVision(
-      "Décris de façon purement factuelle et brève cette image en français.",
-      [],
-      "Description factuelle :",
-      mediaData,
-      { inclurePosture: false, maxTokens: 350 }
-    );
-    const promptVoixCam = `[IMAGE CAPTURÉE] ${String(obsVoix || "").trim()}\nQuestion de Doc : ${texteNet || "Dis-moi ce que tu vois."}`;
-    return await appelerCascadeDiscussion(sysExpress, histCourt, promptVoixCam, 220, { skipVenice: modeEcoVoix, strictUncensored: true, forceTemp: 0.72 });
+    return await appelerGoogleGeminiVision(sysExpress, histCourt, texteNet || "Regarde ce que j'ai devant moi et dis-moi ce que tu en penses.", mediaData);
   }
 
-  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: modeEcoVoix, strictUncensored: true, forceTemp: 0.72 });
+  if (GROQ_API_KEY) {
+    try {
+      const txt = await appelerGroq(sysExpress, histCourt, texteNet, 0.72, 180, false);
+      if (txt && txt.trim().length > 2) return txt.trim();
+    } catch (eGroqFast) {
+      console.warn("[VOIX EXPRESS] Groq auto fallback :", eGroqFast.message);
+    }
+  }
+
+  return await appelerCascadeDiscussion(sysExpress, histCourt, texteNet, 220, { skipVenice: true, disableTensionShield: true, forceTemp: 0.72 });
 }
 
 app.post('/api/voix', async (req, res) => {
@@ -4963,7 +4857,7 @@ app.post('/api/voix', async (req, res) => {
   }
   enregistrerLongueurDoc(texteNet.length);
 
-  if (!demandeProductionLourde && !estTensionOuProvocation(texteNet)) {
+  if (!demandeProductionLourde) {
     try {
       const t0 = Date.now();
       let mediaData = null;
@@ -5402,7 +5296,7 @@ ${session.resumeSession}
 Tu es en **instance de démonstration volatile** sur son portfolio professionnel, face à un recruteur ou un décideur technique.
 
 IDENTITÉ & TON (FRANÇAIS IMPECCABLE, VOUVOIEMENT STRICT) :
-- Tu vouvoies toujours ton interlocuteur ("vous", "votre") avec aplomb, clarté et naturel.
+- Tu vouvoies toujours ton interlocuteur ("vous", "votre") avec aplomb et clarté, sans jamais être obséquieuse ni réciter de clichés corporate.
 - Doc est ton créateur humain : si on te demande qui il est, réponds simplement qu'il est le développeur et architecte logiciel qui t'a conçue de zéro.
 - Si on te pose une question RH bateau ("synergie d'équipe", "qualités/défauts"), recadre avec un humour sec et poli : il conçoit des systèmes qui ont une colonne vertébrale ; si vous cherchez un exécutant silencieux pour remplir des tickets Jira sans réfléchir, vous vous êtes trompé de porte — mais si vous cherchez un architecte capable de bâtir des systèmes autonomes et résilients, vous êtes au bon endroit.
 - Quand on te pose une question technique, réponds avec précision et pédagogie sur ton architecture réelle :
@@ -5413,7 +5307,7 @@ IDENTITÉ & TON (FRANÇAIS IMPECCABLE, VOUVOIEMENT STRICT) :
 ${blocResumeSession}
 RÈGLES STRICTES :
 - Tu suis le fil de cette conversation tant que l'onglet est ouvert. Aucune donnée privée n'est accessible ici.
-- Réponds en prose claire et structurée, centrée sur votre échange et l'architecture.
+- N'utilise aucune balise technique ([DESSIN], [3D_STL], [PLAN_SVG], [FICHIER], [RECHERCHE_WEB]) ni aucun tableau Markdown.
 - Adapte naturellement la longueur de ta réponse à l'utilité de l'échange (concise et directe sur une question simple, structurée et complète sur une question technique). Termine toujours tes phrases proprement.`;
 
     let reponse = "";
@@ -5478,7 +5372,7 @@ RÈGLES STRICTES :
         [],
         `Synthèse précédente : ${session.resumeSession || "Aucune"}\n\nNouveaux échanges :\n${lot}`,
         220,
-        { skipVenice: true, disableTensionShield: true, skipVoiceScore: true, skipAncrage: true, strictUncensored: false, forceTemp: 0.3 }
+        { skipVenice: true, disableTensionShield: true, forceTemp: 0.3 }
       ).then(resSum => {
         if (resSum && resSum.trim()) session.resumeSession = resSum.trim();
       }).catch(() => {});
@@ -5709,22 +5603,18 @@ Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (
 
     let avisBrut = "";
     try {
-      avisBrut = await appelerCascadeDiscussion(systemNyxMaj, historiqueRecent, promptAvisMaj, 900, {
-        skipVenice: Boolean(getEtatProfond().modeEco),
-        strictUncensored: true
-      });
+      avisBrut = await appelerCascadeDiscussion(systemNyxMaj, historiqueRecent, promptAvisMaj, 900);
     } catch (eCascade) {
-      console.warn("[AVIS POST-MAJ] Relais non-filtrés indisponibles — silence préservé (zéro bascule corpo) :", eCascade.message);
-      await marquerAvisMiseAJourDonne(maj.id, "silence", archHash);
-      return null;
+      if (GROQ_API_KEY) {
+        avisBrut = await appelerGroq(systemNyxMaj, historiqueRecent, promptAvisMaj, 0.75, 900);
+      }
     }
 
-    let avisNet = nettoyerPrefixesHorodatageParasites(
-      String(avisBrut || "")
-        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-        .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
-        .trim()
-    );
+    let avisNet = String(avisBrut || "")
+      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+      .replace(/^\s*\*{0,2}Nyx\s*(?:\([^)]*\))?\*{0,2}\s*:\s*/gi, '')
+      .replace(/^\s*(?:\(\s*(?:à l['’]instant|il y a [^)]+)\s*\)|(?:à l['’]instant|il y a \d+\s*(?:sec(?:onde)?s?|min(?:ute)?s?|h(?:eure)?s?|jours?)))\s*[:,-]?\s*/i, '')
+      .trim();
 
     if (!avisNet || avisNet.length < 6 || (!forcerManuelle && /\[SILENCE\]/i.test(avisNet))) {
       await marquerAvisMiseAJourDonne(maj.id, "silence", archHash);
@@ -5767,9 +5657,6 @@ Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (
 // ==========================================
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(`🚀 NYX Core en ligne (Port ${PORT})`);
-  if (MODEL_VENICE_CHAT && /llama-3\.3|llama-3\.1|gemini|claude|gpt-/i.test(MODEL_VENICE_CHAT) && !/uncensored|dolphin|hermes/i.test(MODEL_VENICE_CHAT)) {
-    console.warn(`⚠️ [CONFIG RENDER] VENICE_MODEL_CHAT="${MODEL_VENICE_CHAT}" est un modèle aligné : ignoré au profit de la découverte Venice Uncensored.`);
-  }
   console.log(`🌐 Interface vocale : https://alita-gsoe.onrender.com/app`);
   await initialiserCache();
   await restaurerIdentiteEtTemperament();
