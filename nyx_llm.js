@@ -1635,8 +1635,10 @@ async function appelerGroq(systemInstruction, historiqueMessages, promptActuel, 
 
 async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, promptActuel, mediaData = null, opts = {}) {
   const modeEco = Boolean(getEtatProfond()?.modeEco);
-  const cle = modeEco ? GEMINI_API_KEY_FREE : (GEMINI_KEYS[0] || GEMINI_API_KEY_FREE);
-  if (!cle) {
+  const clesVision = modeEco
+    ? (GEMINI_API_KEY_FREE ? [GEMINI_API_KEY_FREE] : [])
+    : [...new Set((GEMINI_KEYS.length > 0 ? GEMINI_KEYS : [GEMINI_API_KEY_FREE]).filter(Boolean))];
+  if (clesVision.length === 0) {
     throw new Error(modeEco
       ? "Clé GEMINI_API_KEY_FREE absente (mode /eco actif : clé payante bloquée)."
       : "Aucune clé Gemini disponible pour la vision.");
@@ -1650,8 +1652,21 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   }
 
   const partsActuelles = [{ text: promptActuel }];
-  if (mediaData) {
+  if (Array.isArray(mediaData)) {
+    for (const item of mediaData) {
+      if (item && item.mime_type && item.data) {
+        partsActuelles.push({ inline_data: { mime_type: item.mime_type, data: item.data } });
+      }
+    }
+  } else if (mediaData && mediaData.mime_type && mediaData.data) {
     partsActuelles.push({ inline_data: { mime_type: mediaData.mime_type, data: mediaData.data } });
+    if (Array.isArray(mediaData.groupeImages)) {
+      for (const extra of mediaData.groupeImages) {
+        if (extra && extra.mime_type && extra.data) {
+          partsActuelles.push({ inline_data: { mime_type: extra.mime_type, data: extra.data } });
+        }
+      }
+    }
   }
   contents.push({ role: "user", parts: partsActuelles });
 
@@ -1660,18 +1675,22 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
   const inclurePosture = opts.inclurePosture !== false;
   const sysText = inclurePosture ? `${systemInstruction}\n${consignePosturale}` : String(systemInstruction || "");
 
-  let actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
-  if (actifsVision.length === 0) {
-    actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500, true);
-  }
-  if (actifsVision.length === 0) throw new Error("Aucun modèle Gemini Vision actif découvert.");
-
   let derniereErr = null;
-  for (const modeleVision of actifsVision.slice(0, 3)) {
-    enregistrerBasculeMoteur(formaterNomModeleGemini(modeleVision), "perception multimodale", "vision");
-    const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
-    const t0 = Date.now();
-    try {
+  let auMoinsUnModeleDecouvert = false;
+
+  for (const cle of clesVision) {
+    let actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500);
+    if (actifsVision.length === 0) {
+      actifsVision = await getModelesGeminiActifs(cle, false, 'vision', 1500, true);
+    }
+    if (actifsVision.length === 0) continue;
+    auMoinsUnModeleDecouvert = true;
+
+    const modelesTransitoires503 = [];
+    const tenterAppelVision = async (modeleVision) => {
+      enregistrerBasculeMoteur(formaterNomModeleGemini(modeleVision), "perception multimodale", "vision");
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modeleVision) + ":generateContent";
+      const t0 = Date.now();
       const res = await axios.post(url, {
         system_instruction: { parts: [{ text: sysText }] },
         contents: contents,
@@ -1685,22 +1704,59 @@ async function appelerGoogleGeminiVision(systemInstruction, historiqueMessages, 
         _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: true, latenceMs: Date.now() - t0 });
         return txt;
       }
-    } catch (err) {
-      derniereErr = err;
-      const st = err.response?.status;
-      _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
-      const msgVis = err.response?.data?.error?.message || err.message || "";
-      if (estErreurModeleRetire(st, msgVis)) {
-        retirerModeleDefinitivement('gemini', modeleVision, msgVis || `HTTP ${st}`);
-        marquerCooldownGemini(modeleVision, st || 404, msgVis);
-        continue;
+      return "";
+    };
+
+    for (const modeleVision of actifsVision.slice(0, 5)) {
+      const t0 = Date.now();
+      try {
+        const txt = await tenterAppelVision(modeleVision);
+        if (txt) return txt;
+      } catch (err) {
+        derniereErr = err;
+        const st = err.response?.status;
+        _noterResultatLlm({ provider: 'gemini', model: modeleVision, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: st || 0, erreur: err.message });
+        const msgVis = err.response?.data?.error?.message || err.message || "";
+        if (estErreurModeleRetire(st, msgVis)) {
+          retirerModeleDefinitivement('gemini', modeleVision, msgVis || `HTTP ${st}`);
+          marquerCooldownGemini(modeleVision, st || 404, msgVis);
+          continue;
+        }
+        if (st === 401 || st === 403) {
+          break;
+        }
+        if (st === 503 || st === 500 || err.code === 'ECONNABORTED') {
+          modelesTransitoires503.push(modeleVision);
+          marquerCooldownGemini(modeleVision, st || 503, msgVis);
+          continue;
+        }
+        if (st === 429 || st === 400) {
+          marquerCooldownGemini(modeleVision, st, msgVis);
+          continue;
+        }
+        throw err;
       }
-      if (st === 429 || st === 503 || st === 400) {
-        marquerCooldownGemini(modeleVision, st, msgVis);
-        continue;
-      }
-      throw err;
     }
+
+    // Retry court (1,2 s) sur les modèles touchés par un 503/timeout avant de changer de clé ou d'échouer
+    if (modelesTransitoires503.length > 0) {
+      await new Promise((r) => setTimeout(r, 1200));
+      for (const modeleRetry of modelesTransitoires503.slice(0, 2)) {
+        const t0 = Date.now();
+        try {
+          const txt = await tenterAppelVision(modeleRetry);
+          if (txt) return txt;
+        } catch (errRetry) {
+          derniereErr = errRetry;
+          const stR = errRetry.response?.status;
+          _noterResultatLlm({ provider: 'gemini', model: modeleRetry, tache: 'vision', succes: false, latenceMs: Date.now() - t0, statusHttp: stR || 0, erreur: errRetry.message });
+        }
+      }
+    }
+  }
+
+  if (!auMoinsUnModeleDecouvert && !derniereErr) {
+    throw new Error("Aucun modèle Gemini Vision actif découvert.");
   }
   throw derniereErr || new Error("Échec de lecture multimodale Gemini.");
 }

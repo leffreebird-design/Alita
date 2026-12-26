@@ -398,6 +398,7 @@ app.use((req, res, next) => {
 
 let consolidationEnCours = false;
 let condensationTravailEnCours = false;
+const _albumsTelegramEnAttente = new Map();
 
 // 2. VALIDATION LÉGÈRE DES ÉTAPES DE PROJET
 // ==========================================
@@ -4103,6 +4104,75 @@ app.post('/telegram', (req, res) => {
   }
   if (texteMessageClavier.trim()) {
     enregistrerLongueurDoc(texteMessageClavier.trim().length);
+  }
+
+  if (msg.media_group_id && msg.photo && msg.photo.length > 0) {
+    const cleAlbum = `${chatId}:${String(msg.media_group_id)}`;
+    let entry = _albumsTelegramEnAttente.get(cleAlbum);
+    if (!entry) {
+      entry = { items: [], timer: null };
+      _albumsTelegramEnAttente.set(cleAlbum, entry);
+    }
+    if (entry.items.length < 10) {
+      entry.items.push({
+        fileId: msg.photo[msg.photo.length - 1].file_id,
+        caption: String(msg.caption || "").trim()
+      });
+    }
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      const lot = _albumsTelegramEnAttente.get(cleAlbum);
+      _albumsTelegramEnAttente.delete(cleAlbum);
+      if (!lot || lot.items.length === 0) return;
+
+      empilerTraitement(async () => {
+        await afficherFrappeTelegram(chatId);
+        const images = [];
+        const captions = [];
+        let derniereErrDl = null;
+        for (const it of lot.items) {
+          if (it.caption) captions.push(it.caption);
+          try {
+            const b64 = await lireMediaSecurise(it.fileId);
+            if (b64) images.push({ mime_type: "image/jpeg", data: b64 });
+          } catch (errDl) {
+            derniereErrDl = errDl;
+            console.warn("[ALBUM TELEGRAM DL KO]", errDl.message);
+          }
+        }
+        if (images.length === 0) {
+          return await envoyerTelegram(chatId, `[ERREUR VISION] : ${derniereErrDl?.message || "Impossible de lire les images de l'album."}`);
+        }
+        const captionFusion = captions.join("\n").trim();
+        const texteAlbum = captionFusion || (
+          images.length > 1
+            ? `Analyse ces ${images.length} images ensemble et donne ton avis direct.`
+            : "Analyse cette image et donne ton avis direct."
+        );
+        let mediaDataAlbum = { mime_type: images[0].mime_type, data: images[0].data };
+        if (images.length > 1) {
+          mediaDataAlbum.groupeImages = images.slice(1);
+        }
+        try {
+          const texteNyx = await traiterFlux(texteAlbum, mediaDataAlbum, captionFusion);
+          mediaDataAlbum = null;
+          images.length = 0;
+          const sortie = await executerSortiesAtelier(texteNyx, chatId, getEtatProfond().filConducteur, texteAlbum);
+          if (sortie.texteNet) {
+            await envoyerTelegram(chatId, sortie.texteNet);
+          }
+        } catch (errAlb) {
+          mediaDataAlbum = null;
+          images.length = 0;
+          await envoyerTelegram(chatId, `Erreur interne : ${errAlb.message}`);
+        }
+      }).catch((errQueue) => {
+        console.error("[TELEGRAM ALBUM QUEUE ERR]", errQueue?.stack || errQueue?.message || errQueue);
+        const detailErr = String(errQueue?.message || "erreur inconnue").slice(0, 220);
+        return envoyerTelegram(chatId, `⚠️ Échec traitement album : ${detailErr}`).catch(() => {});
+      });
+    }, 1200);
+    return;
   }
 
   empilerTraitement(async () => {
