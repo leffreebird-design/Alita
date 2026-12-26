@@ -45,6 +45,7 @@ function createCommandesHandler(deps) {
     pulserCoeur,
     genererSvgEcgCoeur,
     acquitterBlocagesCoeur = null,
+    restaurerEtNormaliserLivreNyx = null,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,
@@ -758,6 +759,9 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       await synchroniserCarnetDepuisWorker();
       const etat = getEtatProfond();
       const livreNyx = etat.livreNyx;
+      if (livreNyx && typeof restaurerEtNormaliserLivreNyx === 'function' && Array.isArray(livreNyx.chapitres) && livreNyx.chapitres.length > 0) {
+        await restaurerEtNormaliserLivreNyx(livreNyx, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
+      }
       const pauses = Array.isArray(etat.bibliothequePause) ? etat.bibliothequePause.slice(-5) : [];
       const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
       const blocLivre = (livreNyx && (livreNyx.titre || chaps.length > 0))

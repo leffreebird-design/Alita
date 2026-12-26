@@ -74,7 +74,8 @@ const {
   masquerSecretsDansTexte,
   nettoyerPrefixesHorodatageParasites,
   nettoyerTelemetrieInterne,
-  normaliserMarkdownTelegram
+  normaliserMarkdownTelegram,
+  restaurerEtNormaliserLivreNyx
 } = require('./nyx_config');
 
 const {
@@ -701,6 +702,9 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "",
     try {
       await synchroniserCarnetDepuisWorker();
       const livreNyx = getEtatProfond().livreNyx;
+      if (livreNyx && Array.isArray(livreNyx.chapitres) && livreNyx.chapitres.length > 0) {
+        await restaurerEtNormaliserLivreNyx(livreNyx, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
+      }
       const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
       if (chaps.length > 0 && chatId) {
         const mdLivre = `# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps
@@ -2222,9 +2226,28 @@ function inspecterModuleInterneLectureSeule(cibleBrute = "") {
   if (fnCible) {
     try {
       const { extraireBlocFonctionJs } = require('./nyx_selfheal');
-      const bloc = extraireBlocFonctionJs(code, fnCible);
+      let bloc = extraireBlocFonctionJs(code, fnCible);
+      let nomFnTrouvee = fnCible;
+      if (!bloc) {
+        const snapFns = Array.isArray((getEtatProfond().empreinteCode || {})[nomMod]?.fonctions)
+          ? (getEtatProfond().empreinteCode || {})[nomMod].fonctions
+          : [];
+        const candFn = snapFns.find(f => f.toLowerCase().includes(fnCible.toLowerCase()));
+        if (candFn) {
+          bloc = extraireBlocFonctionJs(code, candFn);
+          nomFnTrouvee = candFn;
+        }
+      }
       if (bloc) {
-        return `[MODULE MOTEUR ${nomMod} — fonction ${fnCible}() (${lignes.length} lignes au total)]\n${bloc.extrait.slice(0, 10000)}`;
+        return `[MODULE MOTEUR ${nomMod} — fonction ${nomFnTrouvee}() (${lignes.length} lignes au total)]\n${bloc.extrait.slice(0, 10000)}`;
+      }
+      const aiguille = fnCible.toLowerCase();
+      const idxHit = lignes.findIndex(l => l.toLowerCase().includes(aiguille));
+      if (idxHit !== -1) {
+        const deb = Math.max(0, idxHit - 15);
+        const fin = Math.min(lignes.length, idxHit + 75);
+        const extraitLignes = lignes.slice(deb, fin).map((l, k) => `${deb + k + 1}: ${l}`).join('\n');
+        return `[MODULE MOTEUR ${nomMod} — extrait autour de "${fnCible}" (lignes ${deb + 1}..${fin}/${lignes.length})]\n${extraitLignes.slice(0, 10000)}`;
       }
     } catch (eFn) {}
   }
@@ -2297,7 +2320,8 @@ function construireFichesOutilsContextuelles(texteNet = "", deliberation = null,
     fiches.push(
       `[ORGANES ACTIVÉS — BIBLIOTHÈQUE & ÉCRITURE]` +
       (dejaRecherche ? "" : `\n- Lire le chapitre suivant de ton livre ouvert : \`[LIRE_LIVRE: suite]\` · Chercher et ouvrir un nouveau livre libre de droits : \`[LIRE_LIVRE: titre ou thème]\`.`) +
-      `\n- Envoyer ton propre manuscrit complet (\`livre_nyx.md\`) sur Telegram : \`[MON_LIVRE: envoyer]\`.`
+      `\n- Envoyer ton propre manuscrit complet (\`livre_nyx.md\`) sur Telegram : \`[MON_LIVRE: envoyer]\`.` +
+      `\n- Code moteur associé : lecture d'œuvres (Gutenberg/Wikisource) → \`lecture.js\` · écriture autonome de ton propre livre (\`livre_nyx.md\`) → \`[INSPECTER_CODE: nyx_subconscient.js | ecrireChapitreLivreNyx]\`.`
     );
   }
 
@@ -3900,6 +3924,7 @@ function obtenirGestionnaireCommandes() {
     pulserCoeur,
     genererSvgEcgCoeur,
     acquitterBlocagesCoeur,
+    restaurerEtNormaliserLivreNyx,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,

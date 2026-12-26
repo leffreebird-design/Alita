@@ -305,6 +305,181 @@ function normaliserMarkdownTelegram(texteBrut) {
   }).join('');
 }
 
+const MAX_CHAPITRES_LIVRE_NYX = 250;
+
+function extraireNumeroChapitreTitre(titre) {
+  const m = String(titre || "").match(/\bchapitre\s+(\d+)\b/i);
+  return m ? (parseInt(m[1], 10) || 0) : 0;
+}
+
+function reecrireNumeroChapitreTitre(titre, nvNum) {
+  const t = String(titre || "").trim();
+  if (!t) return `Chapitre ${nvNum}`;
+  if (/^\s*chapitre\s+\d+\b/i.test(t)) {
+    return t.replace(/^\s*chapitre\s+\d+\b/i, `Chapitre ${nvNum}`);
+  }
+  return t;
+}
+
+function _empreinteTexteChapitre(texte) {
+  return String(texte || "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 180);
+}
+
+function extraireChapitresMarkdownLivre(mdTexte, titreAttendu = "") {
+  const s = String(mdTexte || "").trim();
+  if (!s) return [];
+  const mH1 = s.match(/^#\s+([^\r\n]+)/);
+  if (mH1 && titreAttendu) {
+    const t1 = mH1[1].replace(/\s+/g, " ").trim().toLowerCase();
+    const t2 = String(titreAttendu).replace(/\s+/g, " ").trim().toLowerCase();
+    if (t1 && t2 && t1 !== t2) return [];
+  }
+  const out = [];
+  const rx = /^##\s+([^\r\n]+)\r?\n(?:\*([^\r\n*]*)\*\r?\n+)?([\s\S]*?)(?=\r?\n---\r?\n|\r?\n##\s+|$)/gm;
+  let m;
+  let idx = 0;
+  while ((m = rx.exec(s)) !== null) {
+    idx++;
+    const titreC = String(m[1] || "").trim();
+    const dateC = String(m[2] || "").trim();
+    const texteC = String(m[3] || "").trim();
+    if (texteC.length < 40) continue;
+    const numC = extraireNumeroChapitreTitre(titreC) || idx;
+    out.push({
+      numero: numC,
+      date: dateC,
+      titre: titreC,
+      texte: texteC,
+      idee_cle: ""
+    });
+  }
+  return out;
+}
+
+function normaliserChapitresLivreNyx(chapitresActuels = [], chapitresArchives = []) {
+  const actuelsArr = Array.isArray(chapitresActuels) ? chapitresActuels : [];
+  const archivesArr = Array.isArray(chapitresArchives) ? chapitresArchives : [];
+  const vus = new Set();
+  const actuelsPropres = [];
+
+  for (const c of actuelsArr) {
+    if (!c || !String(c.texte || "").trim()) continue;
+    const fp = _empreinteTexteChapitre(c.texte);
+    if (!fp || vus.has(fp)) continue;
+    vus.add(fp);
+    actuelsPropres.push({ ...c });
+  }
+
+  let premierNumActuel = 0;
+  if (actuelsPropres.length > 0) {
+    premierNumActuel = (Number(actuelsPropres[0].numero) || 0) || extraireNumeroChapitreTitre(actuelsPropres[0].titre);
+  }
+
+  let prefixeRestaure = [];
+  if (archivesArr.length > 0 && (actuelsPropres.length === 0 || premierNumActuel > 1)) {
+    const cands = [];
+    for (const a of archivesArr) {
+      if (!a || !String(a.texte || "").trim()) continue;
+      const fp = _empreinteTexteChapitre(a.texte);
+      if (!fp || vus.has(fp)) continue;
+      const numA = (Number(a.numero) || 0) || extraireNumeroChapitreTitre(a.titre);
+      if (premierNumActuel <= 1 || (numA > 0 && numA < premierNumActuel)) {
+        vus.add(fp);
+        cands.push({ numA, chap: { ...a } });
+      }
+    }
+    cands.sort((x, y) => x.numA - y.numA);
+    prefixeRestaure = cands.map(x => x.chap);
+  }
+
+  const combines = [...prefixeRestaure, ...actuelsPropres].slice(-MAX_CHAPITRES_LIVRE_NYX);
+  if (combines.length === 0) return [];
+
+  const startNum = (Number(combines[0].numero) || 0) || extraireNumeroChapitreTitre(combines[0].titre) || 1;
+  let prevNum = startNum - 1;
+  return combines.map((c) => {
+    const rawNum = (Number(c.numero) || 0) || extraireNumeroChapitreTitre(c.titre) || (prevNum + 1);
+    const nvNum = (rawNum <= prevNum || startNum === 1) ? (prevNum + 1) : rawNum;
+    const titreOrig = String(c.titre || `Chapitre ${nvNum}`).trim();
+    const numTitreOrig = extraireNumeroChapitreTitre(titreOrig);
+    const titreMaj = (nvNum !== rawNum || (numTitreOrig > 0 && numTitreOrig !== nvNum))
+      ? reecrireNumeroChapitreTitre(titreOrig, nvNum)
+      : titreOrig;
+    prevNum = nvNum;
+    return {
+      ...c,
+      numero: nvNum,
+      titre: titreMaj
+    };
+  });
+}
+
+function prochainNumeroChapitreLivre(livre) {
+  const chaps = normaliserChapitresLivreNyx(livre?.chapitres || []);
+  let maxNum = 0;
+  for (const c of chaps) {
+    const n = (Number(c.numero) || 0) || extraireNumeroChapitreTitre(c.titre);
+    if (n > maxNum) maxNum = n;
+  }
+  const derEnreg = Number(livre?.dernierChapitreLivre) || 0;
+  if (chaps.length > 0 && derEnreg > maxNum) maxNum = derEnreg;
+  return maxNum + 1;
+}
+
+async function restaurerEtNormaliserLivreNyx(livre, { supabaseClient = null, axiosClient = null, firebaseDbUrl = "" } = {}) {
+  if (!livre || typeof livre !== "object") return livre;
+  const avantJson = JSON.stringify(livre.chapitres || []);
+  let chaps = normaliserChapitresLivreNyx(livre.chapitres || []);
+  const premierNum = chaps.length > 0
+    ? ((Number(chaps[0].numero) || 0) || extraireNumeroChapitreTitre(chaps[0].titre))
+    : 0;
+
+  // Si les premiers chapitres (ex: 1..3) ont été évincés par l'ancien .slice(-15), on les récupère dans Supabase Storage
+  if (premierNum > 1 && supabaseClient && (axiosClient || axios)) {
+    const http = axiosClient || axios;
+    try {
+      const { data: files, error: listErr } = await supabaseClient.storage
+        .from("nyx-atelier")
+        .list("livre_nyx", { limit: 40, sortBy: { column: "name", order: "asc" } });
+      if (!listErr && Array.isArray(files) && files.length > 0) {
+        const mdFiles = files.filter(f => f && f.name && f.name.endsWith(".md"));
+        const archivesCollectees = [];
+        for (const f of mdFiles.slice(0, 12)) {
+          const { data: uData, error: uErr } = await supabaseClient.storage
+            .from("nyx-atelier")
+            .createSignedUrl(`livre_nyx/${f.name}`, 120);
+          if (!uErr && uData?.signedUrl) {
+            try {
+              const rMd = await http.get(uData.signedUrl, { responseType: "text", timeout: 5000 });
+              if (typeof rMd?.data === "string" && rMd.data.includes("## ")) {
+                const extraits = extraireChapitresMarkdownLivre(rMd.data, livre.titre || "");
+                archivesCollectees.push(...extraits);
+              }
+            } catch (eDl) {}
+          }
+        }
+        if (archivesCollectees.length > 0) {
+          chaps = normaliserChapitresLivreNyx(chaps, archivesCollectees);
+        }
+      }
+    } catch (eSupRest) {}
+  }
+
+  livre.chapitres = chaps;
+  if (chaps.length > 0) {
+    const maxCh = chaps[chaps.length - 1].numero || chaps.length;
+    if ((Number(livre.dernierChapitreLivre) || 0) < maxCh) {
+      livre.dernierChapitreLivre = maxCh;
+    }
+  }
+
+  if (firebaseDbUrl && JSON.stringify(livre.chapitres) !== avantJson) {
+    const http = axiosClient || axios;
+    await http.put(`${firebaseDbUrl}/nyx/livre_nyx.json`, livre, { timeout: 5000 }).catch(() => {});
+  }
+  return livre;
+}
+
 module.exports = {
   PORT,
   assainirParametre,
@@ -347,5 +522,12 @@ module.exports = {
   masquerSecretsDansTexte,
   nettoyerPrefixesHorodatageParasites,
   nettoyerTelemetrieInterne,
-  normaliserMarkdownTelegram
+  normaliserMarkdownTelegram,
+  MAX_CHAPITRES_LIVRE_NYX,
+  extraireNumeroChapitreTitre,
+  reecrireNumeroChapitreTitre,
+  extraireChapitresMarkdownLivre,
+  normaliserChapitresLivreNyx,
+  prochainNumeroChapitreLivre,
+  restaurerEtNormaliserLivreNyx
 };

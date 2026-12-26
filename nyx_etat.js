@@ -14,7 +14,8 @@ const {
   obtenirCleJourParis,
   calculerSha256,
   nettoyerPrefixesHorodatageParasites,
-  nettoyerTelemetrieInterne
+  nettoyerTelemetrieInterne,
+  normaliserChapitresLivreNyx
 } = require('./nyx_config');
 const { normaliserObjetReve } = require('./reve');
 
@@ -786,6 +787,7 @@ async function initialiserCache() {
       cacheEtatProfond.filContinuite = { ...cacheEtatProfond.filContinuite, ...resContinuite.data };
     }
     if (resLivreNyx?.data && typeof resLivreNyx.data === 'object') {
+      if (Array.isArray(resLivreNyx.data.chapitres)) resLivreNyx.data.chapitres = normaliserChapitresLivreNyx(resLivreNyx.data.chapitres);
       cacheEtatProfond.livreNyx = resLivreNyx.data;
     }
     if (resActes?.data) {
@@ -1232,7 +1234,12 @@ async function synchroniserCarnetDepuisWorker() {
       cacheEtatProfond.historiqueReves = (Array.isArray(resHistReves.data) ? resHistReves.data : Object.values(resHistReves.data)).filter(Boolean).slice(-6);
     }
     if (resLivreSync?.data !== undefined) {
-      cacheEtatProfond.livreNyx = (resLivreSync.data && typeof resLivreSync.data === 'object') ? resLivreSync.data : null;
+      if (resLivreSync.data && typeof resLivreSync.data === 'object') {
+        if (Array.isArray(resLivreSync.data.chapitres)) resLivreSync.data.chapitres = normaliserChapitresLivreNyx(resLivreSync.data.chapitres);
+        cacheEtatProfond.livreNyx = resLivreSync.data;
+      } else {
+        cacheEtatProfond.livreNyx = null;
+      }
     }
     if (resActesSync?.data) {
       const arrActes = Array.isArray(resActesSync.data) ? resActesSync.data : Object.values(resActesSync.data);

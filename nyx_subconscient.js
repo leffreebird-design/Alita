@@ -58,7 +58,10 @@ const {
   scraperPageWeb,
   nettoyerPrefixesHorodatageParasites,
   nettoyerTelemetrieInterne,
-  normaliserMarkdownTelegram
+  normaliserMarkdownTelegram,
+  normaliserChapitresLivreNyx,
+  prochainNumeroChapitreLivre,
+  restaurerEtNormaliserLivreNyx
 } = require('./nyx_config');
 
 const {
@@ -341,6 +344,9 @@ async function synchroniserEtatDepuisFirebase() {
       etatLocal.bibliothequeLue = arrBib.filter(Boolean).slice(-20);
     }
     if (nyx.livre_nyx && typeof nyx.livre_nyx === 'object') {
+      if (Array.isArray(nyx.livre_nyx.chapitres)) {
+        nyx.livre_nyx.chapitres = normaliserChapitresLivreNyx(nyx.livre_nyx.chapitres);
+      }
       etatLocal.livreNyx = nyx.livre_nyx;
     }
     if (nyx.journal_actes) {
@@ -2992,6 +2998,7 @@ async function livrerLivrablesEnAttenteTelegram() {
   const livre = etatLocal.livreNyx;
   if (livre && livre.enAttenteLivraisonTelegram && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
     try {
+      await restaurerEtNormaliserLivreNyx(livre, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
       const mdComplet = `# ${livre.titre || "Livre de Nyx"}\n_${livre.genre || "roman"}_\n\n` + livre.chapitres
         .map(c => `## ${c.titre}\n*${c.date}*\n\n${c.texte}`)
         .join("\n\n---\n\n");
@@ -3365,9 +3372,14 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
       chapitres: [],
       updatedAt: 0
     };
+    if (Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
+      await restaurerEtNormaliserLivreNyx(livre, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
+    }
 
-    const numChapitre = (Array.isArray(livre.chapitres) ? livre.chapitres.length : 0) + 1;
-    const dernierChap = numChapitre > 1 ? livre.chapitres[livre.chapitres.length - 1] : null;
+    const numChapitre = prochainNumeroChapitreLivre(livre);
+    const dernierChap = (Array.isArray(livre.chapitres) && livre.chapitres.length > 0)
+      ? livre.chapitres[livre.chapitres.length - 1]
+      : null;
     const obsTxt = (etatLocal.obsessions || []).map(o => o.texte).join(" | ");
     const percTxt = (etatLocal.dernieresPerceptions || []).slice(-2).map(p => p.texte).join(" | ");
     const rObj = normaliserObjetReve(etatLocal.dernierReve);
@@ -3408,15 +3420,21 @@ Réponds STRICTEMENT en JSON valide :
 
     const titreLivre = String(parsed.titre_livre || livre.titre || "Les Carnets de l'Interstice").trim().slice(0, 90);
     const genreLivre = String(parsed.genre || livre.genre || "roman").trim().slice(0, 40);
+    let titreChapPropre = String(parsed.titre_chapitre || `Chapitre ${numChapitre}`).trim().slice(0, 100);
+    if (!/\bchapitre\s+\d+\b/i.test(titreChapPropre)) {
+      titreChapPropre = `Chapitre ${numChapitre} : ${titreChapPropre}`;
+    } else {
+      titreChapPropre = titreChapPropre.replace(/^\s*chapitre\s+\d+\b/i, `Chapitre ${numChapitre}`);
+    }
     const chapObj = {
       numero: numChapitre,
       date: obtenirHorodatageParis(),
-      titre: String(parsed.titre_chapitre || `Chapitre ${numChapitre}`).trim().slice(0, 100),
+      titre: titreChapPropre,
       texte: String(parsed.texte).trim().slice(0, 2400),
       idee_cle: String(parsed.idee_cle || "").trim().slice(0, 180)
     };
 
-    const nouveauxChapitres = [...(Array.isArray(livre.chapitres) ? livre.chapitres : []), chapObj].slice(-15);
+    const nouveauxChapitres = normaliserChapitresLivreNyx([...(Array.isArray(livre.chapitres) ? livre.chapitres : []), chapObj]);
     etatLocal.livreNyx = {
       titre: titreLivre,
       genre: genreLivre,
