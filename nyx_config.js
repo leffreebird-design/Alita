@@ -305,7 +305,7 @@ function normaliserMarkdownTelegram(texteBrut) {
   }).join('');
 }
 
-const MAX_CHAPITRES_LIVRE_NYX = 250;
+const MAX_CHAPITRES_LIVRE_NYX = 0; // 0 = aucune limite codée en dur (Nyx décide elle-même la longueur juste de chaque œuvre)
 
 function extraireNumeroChapitreTitre(titre) {
   const m = String(titre || "").match(/\bchapitre\s+(\d+)\b/i);
@@ -392,7 +392,7 @@ function normaliserChapitresLivreNyx(chapitresActuels = [], chapitresArchives = 
     prefixeRestaure = cands.map(x => x.chap);
   }
 
-  const combines = [...prefixeRestaure, ...actuelsPropres].slice(-MAX_CHAPITRES_LIVRE_NYX);
+  const combines = [...prefixeRestaure, ...actuelsPropres];
   if (combines.length === 0) return [];
 
   const startNum = (Number(combines[0].numero) || 0) || extraireNumeroChapitreTitre(combines[0].titre) || 1;
@@ -480,6 +480,294 @@ async function restaurerEtNormaliserLivreNyx(livre, { supabaseClient = null, axi
   return livre;
 }
 
+function compterMotsTexte(texte) {
+  const s = String(texte || "").trim();
+  if (!s) return 0;
+  return s.split(/\s+/).filter(Boolean).length;
+}
+
+function compterMotsLivreNyx(livre) {
+  const chaps = Array.isArray(livre?.chapitres) ? livre.chapitres : [];
+  return chaps.reduce((acc, c) => acc + compterMotsTexte(c?.texte || ""), 0);
+}
+
+function normaliserEtatArcLivre(rawEtat) {
+  const s = String(rawEtat || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  if (/^(?:accompli|termine|fini|boucle|resolu|fait|cloture|complete|done)/.test(s)) return "accompli";
+  if (/^(?:en_cours|actif|active|entame|progression|approche)/.test(s)) return "en_cours";
+  return "a_faire";
+}
+
+function normaliserArcsLivreNyx(rawArcs, fallbackArcs = []) {
+  const src = Array.isArray(rawArcs) ? rawArcs : (Array.isArray(fallbackArcs) ? fallbackArcs : []);
+  const out = [];
+  const vus = new Set();
+  for (const item of src) {
+    let nom = "";
+    let etat = "a_faire";
+    let critereFin = "";
+    let notes = "";
+    if (typeof item === "string") {
+      nom = item.replace(/\s+/g, " ").trim().slice(0, 140);
+    } else if (item && typeof item === "object") {
+      nom = String(item.nom || item.titre || item.arc || item.mouvement || "").replace(/\s+/g, " ").trim().slice(0, 140);
+      etat = normaliserEtatArcLivre(item.etat || item.statut);
+      critereFin = String(item.critere_fin || item.condition || item.objectif || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      notes = String(item.notes || item.note || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    }
+    if (!nom) continue;
+    const key = nom.toLowerCase();
+    if (vus.has(key)) continue;
+    vus.add(key);
+    out.push({
+      id: out.length + 1,
+      nom,
+      etat,
+      critere_fin: critereFin,
+      notes
+    });
+  }
+  return out;
+}
+
+function normaliserPlanEditorialLivre(rawPlan, fallbackPlan = null, numRevue = 0, options = {}) {
+  const fb = (fallbackPlan && typeof fallbackPlan === "object") ? fallbackPlan : {};
+  const r = (rawPlan && typeof rawPlan === "object") ? rawPlan : {};
+
+  const strOu = (val, alt, maxLen = 280) => {
+    const s = String(val ?? "").replace(/\s+/g, " ").trim();
+    return (s || String(alt || "").trim()).slice(0, maxLen);
+  };
+
+  const baseChapPourCalcul = Number.isFinite(Number(options?.nbChapitresEcrits))
+    ? Math.max(0, Math.round(Number(options.nbChapitresEcrits)))
+    : Math.max(0, Math.round(Number(numRevue) || 0));
+
+  let restantsEst = null;
+  const rawRest = r.chapitres_restants_estimes ?? r.fin_prevue?.chapitres_restants_estimes;
+  if (rawRest !== undefined && rawRest !== null && String(rawRest).trim() !== "") {
+    const nRest = Math.round(Number(rawRest));
+    if (Number.isFinite(nRest) && nRest >= 0) restantsEst = nRest;
+  }
+
+  let estChaps = null;
+  const rawEst = r.longueur_estimee_chapitres ?? r.chapitres_estimes ?? r.fin_prevue?.chapitre_fin_estime;
+  if (rawEst !== undefined && rawEst !== null && String(rawEst).trim() !== "") {
+    const n = Math.round(Number(rawEst));
+    if (Number.isFinite(n) && n > 0) estChaps = n;
+  }
+  if (estChaps === null && restantsEst !== null && (baseChapPourCalcul + restantsEst) > 0) {
+    estChaps = baseChapPourCalcul + restantsEst;
+  }
+  if (estChaps === null && Number.isFinite(Number(fb.longueur_estimee_chapitres)) && Number(fb.longueur_estimee_chapitres) > 0) {
+    estChaps = Math.round(Number(fb.longueur_estimee_chapitres));
+  }
+  if (restantsEst === null && estChaps !== null) {
+    restantsEst = Math.max(0, estChaps - baseChapPourCalcul);
+  }
+
+  // Ancrage durable de l'intention initiale : une fois posée, elle ne dérive plus silencieusement au fil des tours
+  const intentionOrigine = fb.intention_origine
+    ? String(fb.intention_origine).replace(/\s+/g, " ").trim().slice(0, 420)
+    : strOu(r.intention_origine || r.intention_narrative, fb.intention_narrative, 420);
+
+  const intentionNarrative = strOu(r.intention_narrative, fb.intention_narrative || intentionOrigine, 420);
+  const arcs = Array.isArray(r.arcs) && r.arcs.length > 0
+    ? normaliserArcsLivreNyx(r.arcs, fb.arcs)
+    : normaliserArcsLivreNyx(fb.arcs);
+
+  let filsOuverts = [];
+  if (Array.isArray(r.fils_ouverts)) {
+    filsOuverts = [...new Set(
+      r.fils_ouverts
+        .map(f => String(f || "").replace(/\s+/g, " ").trim().slice(0, 180))
+        .filter(Boolean)
+    )];
+  } else if (Array.isArray(fb.fils_ouverts)) {
+    filsOuverts = [...new Set(
+      fb.fils_ouverts
+        .map(f => String(f || "").replace(/\s+/g, " ").trim().slice(0, 180))
+        .filter(Boolean)
+    )];
+  }
+
+  const fbFin = (fb.fin_prevue && typeof fb.fin_prevue === "object") ? fb.fin_prevue : {};
+  const rFin = (r.fin_prevue && typeof r.fin_prevue === "object") ? r.fin_prevue : {};
+  const conditionDeFin = strOu(r.condition_de_fin || rFin.condition_de_fin, fbFin.condition_de_fin || fb.condition_de_fin, 340);
+  const resolutionPrevue = strOu(r.resolution_prevue || rFin.resolution_prevue, fbFin.resolution_prevue, 380);
+  const imageFinaleVisee = strOu(r.image_finale_visee || rFin.image_finale_visee, fbFin.image_finale_visee, 260);
+  const finPrevue = {
+    chapitre_fin_estime: estChaps,
+    chapitres_restants_estimes: restantsEst,
+    resolution_prevue: resolutionPrevue,
+    image_finale_visee: imageFinaleVisee,
+    condition_de_fin: conditionDeFin
+  };
+
+  // Historique des révisions éditoriales dès que la prévision de fin change de façon notable
+  const histPrev = Array.isArray(fb.historique_revisions) ? fb.historique_revisions.filter(Boolean).slice(-7) : [];
+  const prevEst = (Number.isFinite(Number(fb.longueur_estimee_chapitres)) && Number(fb.longueur_estimee_chapitres) > 0)
+    ? Math.round(Number(fb.longueur_estimee_chapitres))
+    : null;
+  const motifRev = strOu(r.raison_revision_fin || r.justification_longueur || r.raison, "", 220);
+  const historiqueRevisions = [...histPrev];
+  if (prevEst !== null && estChaps !== null && prevEst !== estChaps && !options?.ignorerHistoriqueRevision) {
+    historiqueRevisions.push({
+      chapitre: Number(numRevue) || baseChapPourCalcul,
+      avant: prevEst,
+      apres: estChaps,
+      motif: motifRev || "réévaluation éditoriale"
+    });
+  }
+
+  return {
+    intention_origine: intentionOrigine,
+    intention_narrative: intentionNarrative,
+    format_vise: strOu(r.format_vise, fb.format_vise, 100),
+    longueur_estimee_chapitres: estChaps,
+    justification_longueur: strOu(r.justification_longueur, fb.justification_longueur, 420),
+    arcs,
+    fils_ouverts: filsOuverts,
+    fin_prevue: finPrevue,
+    condition_de_fin: conditionDeFin,
+    historique_revisions: historiqueRevisions.slice(-8),
+    derniere_note: strOu(r.derniere_note || r.raison || r.diagnostic_editorial, fb.derniere_note, 340),
+    derniere_revue_chapitre: Number(numRevue) || Number(fb.derniere_revue_chapitre) || 0
+  };
+}
+
+function synthetiserTrajectoireLivreNyx(livre) {
+  const chaps = Array.isArray(livre?.chapitres) ? livre.chapitres : [];
+  const nbChapitresEcrits = chaps.length;
+  const dernierNumero = chaps.reduce((mx, c, idx) => {
+    const n = (Number(c?.numero) || 0) || extraireNumeroChapitreTitre(c?.titre) || (idx + 1);
+    return n > mx ? n : mx;
+  }, 0);
+  const nbMots = compterMotsLivreNyx(livre);
+  const plan = (livre?.plan_editorial && typeof livre.plan_editorial === "object") ? livre.plan_editorial : {};
+  const arcs = normaliserArcsLivreNyx(plan.arcs);
+  const arcsTotal = arcs.length;
+  const arcsAccomplis = arcs.filter(a => a.etat === "accompli").length;
+  const arcsEnCours = arcs.filter(a => a.etat === "en_cours").length;
+  const arcsAFaire = arcs.filter(a => a.etat === "a_faire").length;
+  const arcsRestants = arcsEnCours + arcsAFaire;
+  const filsOuverts = Array.isArray(plan.fils_ouverts) ? plan.fils_ouverts.filter(Boolean) : [];
+  const filsOuvertsCount = filsOuverts.length;
+
+  const rawFinEst = plan.fin_prevue?.chapitre_fin_estime ?? plan.longueur_estimee_chapitres;
+  const chapitreFinPrevu = (Number.isFinite(Number(rawFinEst)) && Number(rawFinEst) > 0)
+    ? Math.round(Number(rawFinEst))
+    : null;
+  const repereCourant = Math.max(nbChapitresEcrits, dernierNumero);
+  const ecartAvecPrevision = chapitreFinPrevu !== null ? (repereCourant - chapitreFinPrevu) : null;
+  const chapitresRestantsPrevus = chapitreFinPrevu !== null ? Math.max(0, chapitreFinPrevu - repereCourant) : null;
+
+  const tousArcsBoucles = arcsTotal > 0 && arcsAccomplis === arcsTotal && filsOuvertsCount === 0;
+  const pretePourApprocheFinale = Boolean(
+    tousArcsBoucles
+    || (arcsTotal > 0 && arcsRestants <= 1 && arcsAFaire === 0)
+    || (chapitreFinPrevu !== null && repereCourant >= Math.max(1, chapitreFinPrevu - 1))
+  );
+  let avancementEstimePct = null;
+  if (livre?.statut === "termine") {
+    avancementEstimePct = 100;
+  } else if (arcsTotal > 0) {
+    avancementEstimePct = Math.min(99, Math.round(((arcsAccomplis + arcsEnCours * 0.45) / arcsTotal) * 100));
+  } else if (chapitreFinPrevu !== null && chapitreFinPrevu > 0) {
+    avancementEstimePct = Math.min(99, Math.round((repereCourant / chapitreFinPrevu) * 100));
+  }
+
+  return {
+    nbChapitresEcrits,
+    dernierNumero,
+    nbMots,
+    arcsTotal,
+    arcsAccomplis,
+    arcsEnCours,
+    arcsAFaire,
+    arcsRestants,
+    filsOuvertsCount,
+    chapitreFinPrevu,
+    chapitresRestantsPrevus,
+    ecartAvecPrevision,
+    tousArcsBoucles,
+    pretePourApprocheFinale,
+    avancementEstimePct
+  };
+}
+
+function construireSommaireLivreNyx(livre, maxChars = 4200) {
+  const chaps = Array.isArray(livre?.chapitres) ? livre.chapitres : [];
+  if (chaps.length === 0) return "(aucun chapitre écrit)";
+  const lignes = chaps.map((c, idx) => {
+    const num = (Number(c?.numero) || 0) || extraireNumeroChapitreTitre(c?.titre) || (idx + 1);
+    const mots = compterMotsTexte(c?.texte || "");
+    const role = c?.role_narratif ? ` [${c.role_narratif}]` : "";
+    const arcTag = c?.arc_traite ? ` {arc: ${String(c.arc_traite).replace(/\s+/g, " ").trim().slice(0, 60)}}` : "";
+    const idee = c?.idee_cle ? ` — ${String(c.idee_cle).replace(/\s+/g, " ").trim().slice(0, 150)}` : "";
+    return `${num}. ${String(c?.titre || `Chapitre ${num}`).trim()} (${mots} mots)${role}${arcTag}${idee}`;
+  });
+  const complet = lignes.join("\n");
+  if (complet.length <= maxChars) return complet;
+
+  // Garde les premiers chapitres (l'ouverture) et le plus de chapitres récents possible sans dépasser le budget texte
+  const tete = lignes.slice(0, 3);
+  const queue = [];
+  let budget = Math.max(400, maxChars - tete.join("\n").length - 80);
+  for (let i = lignes.length - 1; i >= 3; i--) {
+    const l = lignes[i];
+    if (l.length + 1 > budget && queue.length >= 3) break;
+    queue.unshift(l);
+    budget -= (l.length + 1);
+  }
+  const omis = lignes.length - tete.length - queue.length;
+  if (omis <= 0) return complet;
+  return [...tete, `... (${omis} chapitre(s) intermédiaire(s)) ...`, ...queue].join("\n");
+}
+
+function construireMarkdownLivreNyx(livre) {
+  if (!livre || typeof livre !== "object") return "";
+  const titre = String(livre.titre || "Livre de Nyx").trim();
+  const genre = String(livre.genre || "roman").trim();
+  const chaps = Array.isArray(livre.chapitres) ? livre.chapitres : [];
+  const mots = compterMotsLivreNyx(livre);
+  const estTermine = livre.statut === "termine";
+  const plan = (livre.plan_editorial && typeof livre.plan_editorial === "object") ? livre.plan_editorial : null;
+  const traj = synthetiserTrajectoireLivreNyx(livre);
+
+  const entete = [
+    `# ${titre}`,
+    `_${genre} — ${chaps.length} chapitre(s), ${mots} mot(s)${estTermine ? " — Livre achevé" : ""}_`
+  ];
+  const intentAffichee = plan?.intention_origine || plan?.intention_narrative || "";
+  if (intentAffichee) entete.push(`*Intention d'origine :* ${intentAffichee}`);
+  if (plan?.format_vise || traj.chapitreFinPrevu) {
+    const partsFmt = [
+      plan?.format_vise || "",
+      traj.chapitreFinPrevu ? (estTermine ? `${chaps.length} ch.` : `fin prévue ~ch. ${traj.chapitreFinPrevu}`) : ""
+    ].filter(Boolean).join(" · ");
+    if (partsFmt) entete.push(`*Cap éditorial :* ${partsFmt}${plan?.justification_longueur ? ` (${plan.justification_longueur})` : ""}`);
+  }
+  if (traj.arcsTotal > 0) {
+    const arcsTxt = normaliserArcsLivreNyx(plan.arcs)
+      .map(a => `${a.etat === "accompli" ? "[x]" : (a.etat === "en_cours" ? "[~]" : "[ ]")} ${a.nom}`)
+      .join(" · ");
+    entete.push(`*Arcs (${traj.arcsAccomplis}/${traj.arcsTotal} accomplis) :* ${arcsTxt}`);
+  }
+  if (!estTermine && plan?.fin_prevue?.resolution_prevue) {
+    entete.push(`*Fin prévue :* ${plan.fin_prevue.resolution_prevue}`);
+  } else if (!estTermine && plan?.condition_de_fin) {
+    entete.push(`*Horizon de fin :* ${plan.condition_de_fin}`);
+  }
+  if (estTermine && livre.bilan_final) entete.push(`*Bilan d'autrice :* ${livre.bilan_final}`);
+
+  const corps = chaps
+    .map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`)
+    .join("\n\n---\n\n");
+
+  return corps ? `${entete.join("\n\n")}\n\n---\n\n${corps}` : entete.join("\n\n");
+}
+
 module.exports = {
   PORT,
   assainirParametre,
@@ -529,5 +817,12 @@ module.exports = {
   extraireChapitresMarkdownLivre,
   normaliserChapitresLivreNyx,
   prochainNumeroChapitreLivre,
-  restaurerEtNormaliserLivreNyx
+  restaurerEtNormaliserLivreNyx,
+  compterMotsTexte,
+  compterMotsLivreNyx,
+  normaliserArcsLivreNyx,
+  normaliserPlanEditorialLivre,
+  synthetiserTrajectoireLivreNyx,
+  construireSommaireLivreNyx,
+  construireMarkdownLivreNyx
 };

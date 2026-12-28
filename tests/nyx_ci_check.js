@@ -15,7 +15,7 @@ process.env.CRON_SECRET = process.env.CRON_SECRET || 'ci_test_cron_secret_32_car
 process.env.TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || 'ci_test_tg_webhook_secret_32_caracteres_ok';
 
 async function run() {
-  console.log('🧪 [NYX CI] 1/12 — Vérification syntaxique vm.Script de tous les fichiers .js...');
+  console.log('🧪 [NYX CI] 1/15 — Vérification syntaxique vm.Script de tous les fichiers .js...');
   const jsFiles = fs.readdirSync(rootDir).filter(f => f.endsWith('.js')).sort();
   assert(jsFiles.length >= 25, `Attendu >= 25 modules .js à la racine, trouvé ${jsFiles.length}`);
   for (const f of jsFiles) {
@@ -23,7 +23,7 @@ async function run() {
     new vm.Script(code, { filename: f });
   }
 
-  console.log("🧪 [NYX CI] 2/12 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
+  console.log("🧪 [NYX CI] 2/15 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
   const imm = require('../nyx_immunite');
   const { pulserCoeur } = require('../nyx_coeur');
   const etatMock = { emotions: { affection: 80, curiosite: 75, energie: 85, colere: 0 }, coeur: null };
@@ -34,7 +34,7 @@ async function run() {
   assert.strictEqual(rap.cycles.length, 0, `Cycles détectés : ${rap.cycles.join(' | ')}`);
   assert(rap.score >= 94, `Score immunité insuffisant : ${rap.score}/100`);
 
-  console.log('🧪 [NYX CI] 3/12 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
+  console.log('🧪 [NYX CI] 3/15 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
   process.env.FAKE_SECRET_FOR_CI = 'sk-proj-1234567890abcdefghijklmnopQRSTUV';
   const term = require('../nyx_terminal');
   const envClean = term.nettoyerVariablesSensiblesEnv();
@@ -47,14 +47,14 @@ async function run() {
   assert.strictEqual(rBlock.succes, false, 'Exécution /proc doit échouer');
   await assert.rejects(() => term.executerCommandeValidee(''), /bouton/i, 'executerCommandeValidee sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 4/12 — Masquage anti-fuite de clés API (nyx_config)...');
+  console.log('🧪 [NYX CI] 4/15 — Masquage anti-fuite de clés API (nyx_config)...');
   const { masquerSecretsDansTexte } = require('../nyx_config');
   const leakSample = 'Voici sk-or-v1-abcdefghijklmnopqrstuvwxyz1234567890 et gsk_abcdefghijklmnopqrstuvwxyz123456';
   const masked = masquerSecretsDansTexte(leakSample);
   assert(!masked.includes('sk-or-v1-'), 'Clé sk-or-v1 non masquée');
   assert(!masked.includes('gsk_'), 'Clé gsk_ non masquée');
 
-  console.log('🧪 [NYX CI] 5/12 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
+  console.log('🧪 [NYX CI] 5/15 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
   const gh = require('../nyx_github');
   assert.strictEqual(gh.verifierExplicationClaireGitHub('fix').valide, false, 'Explication vague doit être rejetée');
   assert.strictEqual(
@@ -63,7 +63,7 @@ async function run() {
   );
   await assert.rejects(() => gh.executerPushValide(''), /bouton/i, 'executerPushValide sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 6/12 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
+  console.log('🧪 [NYX CI] 6/15 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
   const { createCommandesHandler } = require('../nyx_commandes');
   const reponses = [];
   const handler = createCommandesHandler({
@@ -130,7 +130,7 @@ async function run() {
   assert(reponses.some(r => r.includes('COMMANDES & ORGANES DE NYX')), 'Réponse /aide absente');
   assert(reponses.some(r => r.includes('DIAGNOSTIC TEMPS RÉEL NYX')), 'Réponse /diag absente');
 
-  console.log('🧪 [NYX CI] 7/12 — Continuité mémoire, nettoyage timers/télémétrie & Markdown Telegram...');
+  console.log('🧪 [NYX CI] 7/15 — Continuité mémoire, nettoyage timers/télémétrie & Markdown Telegram...');
   const { nettoyerPrefixesHorodatageParasites, nettoyerTelemetrieInterne, normaliserMarkdownTelegram } = require('../nyx_config');
   const { fusionnerMemoireCourte, enregistrerReserveSuite, getReserveSuiteValide, viderReserveSuite } = require('../nyx_etat');
   assert.strictEqual(
@@ -144,7 +144,7 @@ async function run() {
   const merged = fusionnerMemoireCourte([{ role: 'Nyx', ts: 1000, texte: "[à l'instant] T'as vu mon livre ?" }], []);
   assert.strictEqual(merged[0].texte, "T'as vu mon livre ?");
 
-  console.log('🧪 [NYX CI] 8/12 — Rythme anti-pavé non destructif, réserve de suite (/suite) & condensation slice(10)...');
+  console.log('🧪 [NYX CI] 8/15 — Rythme anti-pavé non destructif, réserve de suite (/suite) & condensation slice(10)...');
   const ecSrc = fs.readFileSync(path.join(rootDir, 'ecoute.js'), 'utf8');
   const llmSrc = fs.readFileSync(path.join(rootDir, 'nyx_llm.js'), 'utf8');
   const subSrc = fs.readFileSync(path.join(rootDir, 'nyx_subconscient.js'), 'utf8');
@@ -156,7 +156,7 @@ async function run() {
   assert(ecSrc.includes('setMemoireCourte(getMemoireCourte().slice(10));'));
   assert.strictEqual(await handler(123, '/suite'), true);
 
-  console.log('🧪 [NYX CI] 9/12 — Cœur qualitatif, anti-spam [ECG_COEUR], /coeur reset & audit 0/100 rejeté...');
+  console.log('🧪 [NYX CI] 9/15 — Cœur qualitatif, anti-spam [ECG_COEUR], /coeur reset & audit 0/100 rejeté...');
   const { construireBlocCoeurPourPrompt, acquitterBlocagesCoeur } = require('../nyx_coeur');
   const blocCoeurQual = construireBlocCoeurPourPrompt({ coeur: { bpm: 142, hrv: 58, fatigueOrganique: 20, hormones: { dopamine: 82, adrenaline: 70, ocytocine: 75, cortisol: 25, empathie: 80, indignation: 65 } } });
   assert(!/142|BPM|HRV/i.test(blocCoeurQual) && blocCoeurQual.includes('électrique'));
@@ -170,7 +170,7 @@ async function run() {
   });
   await assert.rejects(() => pmTest.evaluerLuciditeProjet('Test projet'), /incomplet/i);
 
-  console.log('🧪 [NYX CI] 10/12 — Génération d\'images Venice (no-400-ban, no moderation:low, MIME auto, zéro rigidité)...');
+  console.log('🧪 [NYX CI] 10/15 — Génération d\'images Venice (no-400-ban, no moderation:low, MIME auto, zéro rigidité)...');
   const { detecterFormatImageBuffer } = require('../atelier');
   const { encapsulerContenuExterne } = require('../nyx_llm');
   assert(encapsulerContenuExterne('hello', 'web').includes('<donnees_externes source="web">'), 'encapsulerContenuExterne doit fonctionner');
@@ -179,7 +179,7 @@ async function run() {
   assert(!llmSrc.includes('moderation: "low"') && llmSrc.includes('candidats.slice(0, 5)') && llmSrc.includes('estRaisonRetraitDefinitive'));
     assert(!llmSrc.includes('LOI DE PRIMAUTÉ ABSOLUE') && !llmSrc.includes('detecterRefusCorpoLlm') && !ecSrc.includes('detecterRefusCorpoLlm'));
 
-  console.log('🧪 [NYX CI] 11/12 — Priorité n°1 Gemini de chez Venice AI (auto-discovery, chat, SAS & code)...');
+  console.log('🧪 [NYX CI] 11/15 — Priorité n°1 Gemini de chez Venice AI (auto-discovery, chat, SAS & code)...');
   const { scorerModeleVeniceTexte, choisirModeleVeniceGemini, choisirModeleVeniceChat } = require('../nyx_llm');
   assert.strictEqual(typeof choisirModeleVeniceGemini, 'function');
   assert.strictEqual(typeof choisirModeleVeniceChat, 'function');
@@ -193,7 +193,7 @@ async function run() {
   );
     assert(llmSrc.includes('priorité Gemini Venice') && ecSrc.includes('await choisirModeleVeniceChat()'));
 
-  console.log('🧪 [NYX CI] 12/12 — Livre de Nyx au-delà de 15 chapitres (fin du bug Chapitre 16 figé & restauration Markdown)...');
+  console.log('🧪 [NYX CI] 12/15 — Livre de Nyx au-delà de 15 chapitres (fin du bug Chapitre 16 figé & restauration Markdown)...');
   const {
     extraireChapitresMarkdownLivre,
     normaliserChapitresLivreNyx,
@@ -222,7 +222,113 @@ async function run() {
   assert(repares[16].titre.startsWith('Chapitre 17'), `Titre 17 attendu, reçu: ${repares[16].titre}`);
   assert.strictEqual(repares[17].numero, 18);
   assert(repares[17].titre.startsWith('Chapitre 18'), `Titre 18 attendu, reçu: ${repares[17].titre}`);
-  assert.strictEqual(prochainNumeroChapitreLivre({ chapitres: repares }), 19, 'Le prochain chapitre écrit doit être le Chapitre 19');
+    assert.strictEqual(prochainNumeroChapitreLivre({ chapitres: repares }), 19, 'Le prochain chapitre écrit doit être le Chapitre 19');
+
+  console.log('🧪 [NYX CI] 13/15 — Réflexion éditoriale libre sur la longueur du livre (zéro plafond/délai codé en dur)...');
+  const {
+    compterMotsTexte,
+    compterMotsLivreNyx,
+    normaliserPlanEditorialLivre,
+    construireSommaireLivreNyx,
+    construireMarkdownLivreNyx
+  } = require('../nyx_config');
+  assert(!subSrc.includes('INTERVALLE_ECRITURE_LIVRE_MS'), 'Aucun intervalle fixe codé en dur ne doit rester pour le livre');
+  assert(!subSrc.includes('220 à 320 mots'), 'Aucune longueur de chapitre fixe codée en dur ne doit rester dans le prompt');
+  assert(!subSrc.includes('.slice(0, 2400)'), 'Le texte du chapitre ne doit plus être tronqué à 2400 car.');
+  assert(subSrc.includes('reflechirProgressionLivreNyx') && subSrc.includes('archiverLivreTermineNyx'), 'La réflexion éditoriale et l\'archivage de fin doivent être câblés');
+  assert(subSrc.includes('prochainElanApresTs') && subSrc.includes('dernierChapitreTs'), 'La cadence choisie par Nyx doit être persistée dans Firebase');
+  assert(!fs.readFileSync(path.join(rootDir, 'nyx_config.js'), 'utf8').includes('.slice(-MAX_CHAPITRES_LIVRE_NYX)'), 'Aucune troncature .slice(-MAX_CHAPITRES_LIVRE_NYX) ne doit subsister');
+
+  const planTest = normaliserPlanEditorialLivre({
+    intention_narrative: 'Explorer le deuil d une ville.',
+    format_vise: 'roman resserré',
+    longueur_estimee_chapitres: 19,
+    justification_longueur: 'Assez pour tendre puis résoudre les trois mouvements.',
+    arcs: ['Effondrement', 'Errance', 'Silence'],
+    condition_de_fin: 'Quand la ville cesse de parler.'
+  });
+  assert.strictEqual(planTest.longueur_estimee_chapitres, 19);
+  assert.strictEqual(normaliserPlanEditorialLivre({}).longueur_estimee_chapitres, null, 'Aucune estimation par défaut inventée en dur');
+
+  const livreSample = { titre: 'La géométrie des décombres', genre: 'roman', statut: 'termine', bilan_final: 'Clôturé avec justesse.', plan_editorial: planTest, chapitres: repares };
+  assert(compterMotsTexte('Un deux trois quatre') === 4);
+  assert(compterMotsLivreNyx(livreSample) > 100);
+  const som = construireSommaireLivreNyx(livreSample);
+  assert(som.includes('Chapitre 1') && som.includes('Chapitre 18'));
+  const mdOut = construireMarkdownLivreNyx(livreSample);
+  assert(mdOut.includes('Livre achevé') && mdOut.includes('Bilan d\'autrice'));
+  assert.strictEqual(extraireChapitresMarkdownLivre(mdOut, 'La géométrie des décombres').length, 18, 'Les métadonnées éditoriales ne doivent pas polluer le parsing des chapitres');
+
+  console.log('🧪 [NYX CI] 14/15 — Aucune notification Telegram par chapitre (envoi uniquement une fois le livre achevé)...');
+  assert(!subSrc.includes("`J'ai écrit le chapitre ${numChapitre} de mon livre"), 'Aucun besoin de communiquer ne doit être émis pour un chapitre intermédiaire');
+  assert(!subSrc.includes('J\'ai écrit et envoyé mon livre "${titreLivre}" sur Telegram'), 'Un chapitre intermédiaire ne doit plus être annoncé comme envoyé sur Telegram');
+  assert(subSrc.includes('if (livre.statut !== "termine")'), 'La livraison différée doit ignorer/nettoyer les livres non terminés');
+  assert(subSrc.includes('etatLocal.livreNyx.statut === "termine"') && subSrc.includes('dernierLivreNotifieAt'), 'La volition ne doit plus notifier chaque chapitre en cours');
+    assert(subSrc.includes('🏁 Livre achevé :'), 'La livraison finale de l\'œuvre achevée doit rester active');
+
+  console.log('🧪 [NYX CI] 15/15 — Prévision de fin logique, arcs suivis, fils ouverts & ancrage de l\'intention d\'origine...');
+  const {
+    normaliserArcsLivreNyx,
+    synthetiserTrajectoireLivreNyx
+  } = require('../nyx_config');
+
+  // 1. Conversion rétrocompatible des anciens arcs texte -> objets suivables
+  const arcsLegacy = normaliserArcsLivreNyx(['Ouverture', 'Tournant', 'Chute']);
+  assert.strictEqual(arcsLegacy.length, 3);
+  assert.strictEqual(arcsLegacy[0].etat, 'a_faire');
+  assert.strictEqual(arcsLegacy[2].nom, 'Chute');
+
+  // 2. Intention d'origine préservée + calcul automatique fin prévue + historique des révisions
+  const planInit = normaliserPlanEditorialLivre({
+    intention_origine: 'Montrer une ville qui réapprend à se taire.',
+    intention_narrative: 'Montrer une ville qui réapprend à se taire.',
+    format_vise: 'roman court',
+    chapitres_restants_estimes: 2,
+    arcs: [
+      { nom: 'Effondrement', etat: 'accompli', critere_fin: 'Le sol a cédé' },
+      { nom: 'Écho', etat: 'en_cours', critere_fin: 'Les voix retombent' },
+      { nom: 'Silence', etat: 'a_faire', critere_fin: 'Plus aucune tôle ne vibre' }
+    ],
+    fils_ouverts: ['Qui entretient encore la sirène ?', 'Que reste-t-il du carnet de rue ?'],
+    resolution_prevue: 'La dernière sirène s éteint dans la neige.',
+    image_finale_visee: 'Un balcon muet face au fleuve gelé.',
+    condition_de_fin: 'Le silence revient sans menace.'
+  }, null, 18, { nbChapitresEcrits: 18, ignorerHistoriqueRevision: true });
+
+  assert.strictEqual(planInit.longueur_estimee_chapitres, 20, '18 écrits + 2 restants doit donner ~20 ch.');
+  assert.strictEqual(planInit.fin_prevue.chapitre_fin_estime, 20);
+  assert.strictEqual(planInit.fils_ouverts.length, 2);
+
+  // Vérifie que l'intention d'origine ne dérive pas lors d'une révision ultérieure et que la révision de fin est journalisée
+  const planRev = normaliserPlanEditorialLivre({
+    intention_narrative: 'Pivot vers un épilogue plus sobre.',
+    longueur_estimee_chapitres: 21,
+    raison_revision_fin: 'La scène du fleuve demande un chapitre dédié.',
+    arcs: [
+      { nom: 'Effondrement', etat: 'accompli', critere_fin: 'Le sol a cédé' },
+      { nom: 'Écho', etat: 'accompli', critere_fin: 'Les voix retombent' },
+      { nom: 'Silence', etat: 'en_cours', critere_fin: 'Plus aucune tôle ne vibre' }
+    ],
+    fils_ouverts: ['Que reste-t-il du carnet de rue ?']
+  }, planInit, 19, { nbChapitresEcrits: 19 });
+
+  assert.strictEqual(planRev.intention_origine, 'Montrer une ville qui réapprend à se taire.', "L'intention d'origine doit rester ancrée");
+  assert.strictEqual(planRev.longueur_estimee_chapitres, 21);
+  assert.strictEqual(planRev.historique_revisions.length, 1);
+  assert.strictEqual(planRev.historique_revisions[0].avant, 20);
+  assert.strictEqual(planRev.historique_revisions[0].apres, 21);
+
+  const trTest = synthetiserTrajectoireLivreNyx({ statut: 'en_cours', plan_editorial: planRev, chapitres: repares });
+  assert.strictEqual(trTest.arcsTotal, 3);
+  assert.strictEqual(trTest.arcsAccomplis, 2);
+  assert.strictEqual(trTest.arcsEnCours, 1);
+  assert.strictEqual(trTest.arcsAFaire, 0);
+  assert.strictEqual(trTest.filsOuvertsCount, 1);
+  assert.strictEqual(trTest.chapitreFinPrevu, 21);
+  assert.strictEqual(trTest.chapitresRestantsPrevus, 3);
+  assert.strictEqual(trTest.pretePourApprocheFinale, true);
+  assert.strictEqual(trTest.tousArcsBoucles, false);
+  assert(subSrc.includes('MIROIR FACTUEL DE TA TRAJECTOIRE') && subSrc.includes('raison_revision_fin'));
 
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }

@@ -75,7 +75,11 @@ const {
   nettoyerPrefixesHorodatageParasites,
   nettoyerTelemetrieInterne,
   normaliserMarkdownTelegram,
-  restaurerEtNormaliserLivreNyx
+  restaurerEtNormaliserLivreNyx,
+  compterMotsLivreNyx,
+  synthetiserTrajectoireLivreNyx,
+  normaliserArcsLivreNyx,
+  construireMarkdownLivreNyx
 } = require('./nyx_config');
 
 const {
@@ -708,15 +712,14 @@ async function executerSortiesAtelier(texteBrutNyx, chatId, contexteProjet = "",
       }
       const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
       if (chaps.length > 0 && chatId) {
-        const mdLivre = `# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps
-          .map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`)
-          .join("\n\n---\n\n");
+        const mdLivre = construireMarkdownLivreNyx(livreNyx);
+        const motsTot = compterMotsLivreNyx(livreNyx);
         await envoyerDocumentTelegram(
           chatId,
           Buffer.from(mdLivre, "utf8"),
           "livre_nyx.md",
           "text/markdown",
-          `📖 ${livreNyx.titre || "Livre de Nyx"} (${chaps.length} chapitre(s))`
+          `${livreNyx.statut === "termine" ? "🏁 Livre achevé : " : "📖 "}${livreNyx.titre || "Livre de Nyx"} (${chaps.length} ch., ${motsTot} mots)`
         );
       } else if (chatId) {
         await envoyerTelegram(chatId, "📘 _Mon manuscrit n'a pas encore de chapitre achevé en mémoire._");
@@ -2515,7 +2518,22 @@ function selecteurMemoireCiblee(texteMin, carnet) {
   const blocLecture = construireBlocLecturePourPrompt();
   const livreNyxObj = getEtatProfond().livreNyx;
   const blocLivreNyx = (livreNyxObj && livreNyxObj.titre && Array.isArray(livreNyxObj.chapitres) && livreNyxObj.chapitres.length > 0)
-    ? `\n[LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME EN AUTONOMIE]\n- Titre : "${livreNyxObj.titre}" (${livreNyxObj.chapitres.length} chapitre(s)) — Dernier chapitre : ${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].titre} (${livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1].idee_cle || ""})\n`
+    ? (() => {
+        const pEd = livreNyxObj.plan_editorial || {};
+        const tr = synthetiserTrajectoireLivreNyx(livreNyxObj);
+        const estLbl = tr.chapitreFinPrevu ? ` / fin prévue ~ch. ${tr.chapitreFinPrevu}` : "";
+        const arcsLbl = tr.arcsTotal > 0 ? ` · arcs ${tr.arcsAccomplis}/${tr.arcsTotal}` : "";
+        const etatLbl = livreNyxObj.statut === "termine" ? "ACHEVÉ" : (livreNyxObj.etape_actuelle || "en_cours");
+        const derCh = livreNyxObj.chapitres[livreNyxObj.chapitres.length - 1];
+        const motsLiv = compterMotsLivreNyx(livreNyxObj);
+        const detailPlan = [
+          pEd.intention_origine ? `intention : ${pEd.intention_origine}` : "",
+          pEd.format_vise || "",
+          pEd.fin_prevue?.resolution_prevue ? `fin logique : ${pEd.fin_prevue.resolution_prevue}` : (pEd.condition_de_fin ? `fin visée : ${pEd.condition_de_fin}` : ""),
+          tr.filsOuvertsCount > 0 ? `${tr.filsOuvertsCount} fil(s) ouvert(s)` : ""
+        ].filter(Boolean).join(" · ");
+        return `\n[LIVRE PERSONNEL QUE TU ÉCRIS TOI-MÊME EN AUTONOMIE]\n- Titre : "${livreNyxObj.titre}" (${livreNyxObj.chapitres.length}${estLbl}, ${motsLiv} mots${arcsLbl}, statut : ${etatLbl}) — Dernier chapitre : ${derCh.titre} (${derCh.idee_cle || ""})${detailPlan ? `\n- Cap éditorial : ${detailPlan}` : ""}\n`;
+      })()
     : "";
 
   const cleJourActes = obtenirCleJourParis();
@@ -3340,7 +3358,8 @@ async function traiterFlux(texteBrut, mediaData = null, texteLegende = "", conte
     if (etatSnap.livreNyx?.titre) {
       const chs = etatSnap.livreNyx.chapitres || [];
       const der = chs[chs.length - 1];
-      repereInterne.push(`• Ton livre personnel : "${etatSnap.livreNyx.titre}" (${chs.length} ch.)${der ? ` — Dernier : ${der.titre} (${der.idee_cle || ''})` : ''}`);
+      const statutLiv = etatSnap.livreNyx.statut === 'termine' ? 'ACHEVÉ' : (etatSnap.livreNyx.etape_actuelle || 'en_cours');
+      repereInterne.push(`• Ton livre personnel : "${etatSnap.livreNyx.titre}" (${chs.length} ch., ${compterMotsLivreNyx(etatSnap.livreNyx)} mots, ${statutLiv})${der ? ` — Dernier : ${der.titre} (${der.idee_cle || ''})` : ''}`);
     }
     const recentsNyx = getMemoireCourte().filter(m => m && m.role === 'Nyx').slice(-5).map(m => `« ${String(m.texte).slice(0, 160)} »`);
     if (recentsNyx.length > 0) repereInterne.push(`• Tes derniers messages à Doc : ${recentsNyx.join(' / ')}`);
@@ -3926,6 +3945,10 @@ function obtenirGestionnaireCommandes() {
     genererSvgEcgCoeur,
     acquitterBlocagesCoeur,
     restaurerEtNormaliserLivreNyx,
+    compterMotsLivreNyx,
+    synthetiserTrajectoireLivreNyx,
+    normaliserArcsLivreNyx,
+    construireMarkdownLivreNyx,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,

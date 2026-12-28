@@ -190,6 +190,7 @@ let cacheEtatProfond = {
   bibliothequeLue: [],
   bibliothequePause: [],
   livreNyx: null,
+  livresTermines: [],
   journalActes: [],
   projetsAutonomes: [],
   dernieresPerceptions: [],
@@ -658,7 +659,7 @@ async function marquerAvisMiseAJourDonne(majId, avisTexte = "", architectureHash
 async function initialiserCache() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resLivreNyx, resActes, resProjets, resPerceptions, resBiblioPause, resDispoDoc, resQuotaGem, resReserveSuite] = await Promise.all([
+    const [resMem, resEmo, resRel, resLT, resRev, resJournal, resFil, resMono, resVol, resReve, resBesoin, resIdees, resObs, resConv, resTemp, resArt, resChatId, resHistReves, resExistence, resRegles, resLecture, resBiblio, resActDoc, resEmpreinte, resMaj, resIntention, resVitaux, resErreurs, resContinuite, resLivreNyx, resLivresTerm, resActes, resProjets, resPerceptions, resBiblioPause, resDispoDoc, resQuotaGem, resReserveSuite] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 4000 }).catch(() => ({ data: [] })),
       axios.get(`${FIREBASE_DB_URL}/emotions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/etat_relationnel.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -689,6 +690,7 @@ async function initialiserCache() {
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire_erreurs.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/fil_continuite.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, { timeout: 3000 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/livres_termines.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/journal_actes.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 3000 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 3000 }).catch(() => ({ data: null })),
@@ -789,6 +791,10 @@ async function initialiserCache() {
     if (resLivreNyx?.data && typeof resLivreNyx.data === 'object') {
       if (Array.isArray(resLivreNyx.data.chapitres)) resLivreNyx.data.chapitres = normaliserChapitresLivreNyx(resLivreNyx.data.chapitres);
       cacheEtatProfond.livreNyx = resLivreNyx.data;
+    }
+    if (resLivresTerm?.data) {
+      const arrLt = Array.isArray(resLivresTerm.data) ? resLivresTerm.data : Object.values(resLivresTerm.data);
+      cacheEtatProfond.livresTermines = arrLt.filter(Boolean);
     }
     if (resActes?.data) {
       const arrActes = Array.isArray(resActes.data) ? resActes.data : Object.values(resActes.data);
@@ -1144,7 +1150,7 @@ async function piocherPenseePrete() {
 async function synchroniserCarnetDepuisWorker() {
   if (!FIREBASE_DB_URL) return;
   try {
-    const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync, resReserveSync] = await Promise.all([
+    const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resLivresTermSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync, resReserveSync] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/long_terme.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernier_reve.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1163,6 +1169,7 @@ async function synchroniserCarnetDepuisWorker() {
       axios.get(`${FIREBASE_DB_URL}/nyx/besoins_vitaux.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/besoin_communiquer.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, { timeout: 2500 }).catch(() => ({ data: null })),
+      axios.get(`${FIREBASE_DB_URL}/nyx/livres_termines.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/journal_actes.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/projets_autonomes.json`, { timeout: 2500 }).catch(() => ({ data: null })),
       axios.get(`${FIREBASE_DB_URL}/nyx/dernieres_perceptions.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1240,6 +1247,10 @@ async function synchroniserCarnetDepuisWorker() {
       } else {
         cacheEtatProfond.livreNyx = null;
       }
+    }
+    if (resLivresTermSync?.data !== undefined) {
+      const arrLtSync = resLivresTermSync.data ? (Array.isArray(resLivresTermSync.data) ? resLivresTermSync.data : Object.values(resLivresTermSync.data)) : [];
+      cacheEtatProfond.livresTermines = arrLtSync.filter(Boolean);
     }
     if (resActesSync?.data) {
       const arrActes = Array.isArray(resActesSync.data) ? resActesSync.data : Object.values(resActesSync.data);

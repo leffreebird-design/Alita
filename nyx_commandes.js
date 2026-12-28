@@ -46,6 +46,10 @@ function createCommandesHandler(deps) {
     genererSvgEcgCoeur,
     acquitterBlocagesCoeur = null,
     restaurerEtNormaliserLivreNyx = null,
+    compterMotsLivreNyx = null,
+    synthetiserTrajectoireLivreNyx = null,
+    normaliserArcsLivreNyx = null,
+    construireMarkdownLivreNyx = null,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,
@@ -764,23 +768,62 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       }
       const pauses = Array.isArray(etat.bibliothequePause) ? etat.bibliothequePause.slice(-5) : [];
       const chaps = Array.isArray(livreNyx?.chapitres) ? livreNyx.chapitres : [];
+      const motsTot = (typeof compterMotsLivreNyx === 'function' && livreNyx) ? compterMotsLivreNyx(livreNyx) : 0;
+      const trLiv = (typeof synthetiserTrajectoireLivreNyx === 'function' && livreNyx) ? synthetiserTrajectoireLivreNyx(livreNyx) : null;
+      const pEd = (livreNyx?.plan_editorial && typeof livreNyx.plan_editorial === 'object') ? livreNyx.plan_editorial : null;
+      const estFin = livreNyx?.statut === 'termine';
+      const lignesPlan = [];
+      if (pEd?.intention_origine) lignesPlan.push(`• *Intention d'origine :* _${pEd.intention_origine}_`);
+      if (pEd?.format_vise || trLiv?.chapitreFinPrevu || pEd?.longueur_estimee_chapitres) {
+        const chEstLbl = estFin
+          ? `${chaps.length} ch.`
+          : (trLiv?.chapitreFinPrevu ? `fin prévue ~ch. ${trLiv.chapitreFinPrevu}${trLiv.chapitresRestantsPrevus !== null ? ` (${trLiv.chapitresRestantsPrevus} restant(s))` : ""}` : (pEd?.longueur_estimee_chapitres ? `~${pEd.longueur_estimee_chapitres} ch. estimés` : ""));
+        lignesPlan.push(`• *Format / cap :* ${[pEd?.format_vise, chEstLbl, trLiv?.avancementEstimePct !== null && trLiv?.avancementEstimePct !== undefined ? `${trLiv.avancementEstimePct}%` : ""].filter(Boolean).join(" · ")}`);
+      }
+      if (pEd?.justification_longueur) lignesPlan.push(`• *Justification :* _${pEd.justification_longueur}_`);
+      if (typeof normaliserArcsLivreNyx === 'function' && Array.isArray(pEd?.arcs) && pEd.arcs.length > 0) {
+        const arcsAff = normaliserArcsLivreNyx(pEd.arcs).map(a => `${a.etat === "accompli" ? "✅" : (a.etat === "en_cours" ? "🔄" : "⏳")} ${a.nom}`).join(" · ");
+        lignesPlan.push(`• *Arcs (${trLiv ? `${trLiv.arcsAccomplis}/${trLiv.arcsTotal}` : pEd.arcs.length}) :* ${arcsAff}`);
+      }
+      if (!estFin && Array.isArray(pEd?.fils_ouverts) && pEd.fils_ouverts.length > 0) {
+        lignesPlan.push(`• *Fils ouverts :* _${pEd.fils_ouverts.slice(0, 4).join(" · ")}_`);
+      }
+      if (!estFin && pEd?.fin_prevue?.resolution_prevue) {
+        lignesPlan.push(`• *Fin logique prévue :* _${pEd.fin_prevue.resolution_prevue}_`);
+      } else if (pEd?.condition_de_fin && !estFin) {
+        lignesPlan.push(`• *Fin visée :* _${pEd.condition_de_fin}_`);
+      }
+      if (Array.isArray(pEd?.historique_revisions) && pEd.historique_revisions.length > 0) {
+        const dRev = pEd.historique_revisions[pEd.historique_revisions.length - 1];
+        lignesPlan.push(`• *Dernière révision :* ch.${dRev.chapitre} (${dRev.avant}→${dRev.apres} ch.) — _${dRev.motif}_`);
+      }
+      if (pEd?.derniere_note) lignesPlan.push(`• *Dernière réflexion :* _${pEd.derniere_note}_`);
+      if (estFin && livreNyx?.bilan_final) lignesPlan.push(`• *Bilan final :* _${livreNyx.bilan_final}_`);
+      const enPauseMat = !estFin && Number(livreNyx?.prochainElanApresTs) > Date.now();
+      const labelStatut = estFin ? "ACHEVÉ" : (enPauseMat ? "en maturation" : (livreNyx?.etape_actuelle || "en cours"));
+
       const blocLivre = (livreNyx && (livreNyx.titre || chaps.length > 0))
-        ? `✍️ *${livreNyx.titre || "Sans titre"}* _(${livreNyx.genre || "libre"})_ — ${chaps.length} chapitre(s)\nDernier chapitre : _${chaps.slice(-1)[0]?.titre || "aucun"}_${livreNyx.signedUrl ? `\n🔗 [Lien Supabase](${livreNyx.signedUrl})` : ""}`
+        ? `${estFin ? "🏁" : "✍️"} *${livreNyx.titre || "Sans titre"}* _(${livreNyx.genre || "libre"} · ${labelStatut})_ — ${chaps.length} chapitre(s)${motsTot ? ` · ${motsTot} mots` : ""}\nDernier chapitre : _${chaps.slice(-1)[0]?.titre || "aucun"}_${lignesPlan.length ? `\n${lignesPlan.join("\n")}` : ""}${livreNyx.signedUrl ? `\n🔗 [Lien Supabase](${livreNyx.signedUrl})` : ""}`
         : "_Aucun chapitre rédigé par Nyx pour le moment._";
+
+      const termArr = Array.isArray(etat.livresTermines) ? etat.livresTermines.slice(-5) : [];
+      const blocTermines = termArr.length > 0
+        ? `\n\n📚 *Œuvres achevées (${etat.livresTermines.length}) :*\n${termArr.map(b => `• *${b.titre}* _(${b.genre}, ${b.nbChapitres} ch., ${b.nbMots} mots)_`).join("\n")}`
+        : "";
       const blocPauses = pauses.length > 0
         ? `\n\n🔖 *Marque-pages en pause :*\n${pauses.map(p => `• *${p.titre}* (${p.progression}) — _${p.raison || "pause"}_`).join("\n")}`
         : "";
-      await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocPauses}`);
+      await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocTermines}${blocPauses}`);
       if (chaps.length > 0) {
-        const mdLivre = `# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps
-          .map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`)
-          .join("\n\n---\n\n");
+        const mdLivre = (typeof construireMarkdownLivreNyx === 'function')
+          ? construireMarkdownLivreNyx(livreNyx)
+          : (`# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps.map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`).join("\n\n---\n\n"));
         await envoyerDocumentTelegram(
           chatId,
           Buffer.from(mdLivre, "utf8"),
           "livre_nyx.md",
           "text/markdown",
-          `📖 Manuscrit complet : ${livreNyx.titre || "Livre de Nyx"} (${chaps.length} chapitre(s))`
+          `${estFin ? "🏁 Livre achevé : " : "📖 Manuscrit complet : "}${livreNyx.titre || "Livre de Nyx"} (${chaps.length} ch.${motsTot ? `, ${motsTot} mots` : ""})`
         );
       }
       return;
