@@ -14,6 +14,7 @@
     "mammoth": "^1.7.0",
     "msedge-tts": "latest",
     "pdf-parse": "^1.1.1",
+    "pdfkit": "^0.15.0",
     "ws": "^8.18.0",
     "zod": "^3.22.0"
   }

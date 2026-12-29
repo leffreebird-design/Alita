@@ -969,7 +969,7 @@ async function genererEmbedding(texte) {
           model: "models/gemini-embedding-001",
           content: { parts: [{ text: cleanTexte }] }
         },
-        { headers: { "x-goog-api-key": key }, timeout: 15000 }
+        { headers: { "x-goog-api-key": key }, timeout: 5000 }
       );
       return res.data?.embedding?.values;
     } catch (err) {
@@ -1111,8 +1111,15 @@ async function archiverDansJournalBrut(role, texte, canal = "telegram") {
   }
 }
 
-async function piocherPenseePrete() {
+let _dernierPiochagePenseeTs = 0;
+const PIOCHAGE_PENSEE_TTL_MS = 15 * 1000;
+
+async function piocherPenseePrete(forcer = false) {
   if (!supabase) return;
+  if (!forcer && _dernierPiochagePenseeTs > 0 && (Date.now() - _dernierPiochagePenseeTs) < PIOCHAGE_PENSEE_TTL_MS) {
+    return;
+  }
+  _dernierPiochagePenseeTs = Date.now();
   try {
     const { data: pretes, error } = await supabase
       .from('nyx_pensees_pretes')
@@ -1147,8 +1154,20 @@ async function piocherPenseePrete() {
   }
 }
 
-async function synchroniserCarnetDepuisWorker() {
+let _dernierSyncCarnetTs = 0;
+let _syncCarnetPromise = null;
+const SYNC_CARNET_TTL_MS = 20 * 1000;
+
+async function synchroniserCarnetDepuisWorker(forcer = false) {
   if (!FIREBASE_DB_URL) return;
+  const now = Date.now();
+  if (!forcer && _dernierSyncCarnetTs > 0 && (now - _dernierSyncCarnetTs) < SYNC_CARNET_TTL_MS) {
+    return;
+  }
+  if (_syncCarnetPromise) {
+    return await _syncCarnetPromise;
+  }
+  _syncCarnetPromise = (async () => {
   try {
     const [resMemSync, resLT, resReve, resIdees, resObs, resConv, resTemp, resArt, resHistReves, resExistence, resRegles, resLecture, resBiblio, resMajSync, resIntentionSync, resVitauxSync, resBesoinSync, resLivreSync, resLivresTermSync, resActesSync, resProjetsSync, resPercSync, resPauseSync, resDispoSync, resQuotaSync, resReserveSync] = await Promise.all([
       axios.get(`${FIREBASE_DB_URL}/nyx/memoire.json`, { timeout: 2500 }).catch(() => ({ data: null })),
@@ -1285,7 +1304,14 @@ async function synchroniserCarnetDepuisWorker() {
         };
       }
     }
+    _dernierSyncCarnetTs = Date.now();
   } catch (e) {}
+  })();
+  try {
+    await _syncCarnetPromise;
+  } finally {
+    _syncCarnetPromise = null;
+  }
 }
 
 function enregistrerLeconApprise(leconTexte, domaine = "methode", source = "experience") {

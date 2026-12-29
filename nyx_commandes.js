@@ -50,6 +50,9 @@ function createCommandesHandler(deps) {
     synthetiserTrajectoireLivreNyx = null,
     normaliserArcsLivreNyx = null,
     construireMarkdownLivreNyx = null,
+    compterIllustrationsLivre = null,
+    compilerPdfLivreNyx = null,
+    envoyerIpcSubconscient = null,
     calculerAgeExistence,
     diagnostiquerBienEtre,
     exprimerAvisSurMiseAJour,
@@ -759,8 +762,35 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       return await envoyerTelegram(chatId, "✅ *Carnet synchronisé et nettoyé.*");
     }
 
-    if (/^[\/!](?:livre|mon_livre)$/i.test(texteMessageClavier.trim())) {
-      await synchroniserCarnetDepuisWorker();
+    const matchCmdLivre = texteMessageClavier.trim().match(/^[\/!](?:livre|mon_livre)(?:\s+(pdf|md|verifier|audit|illustrer|reviser)(?:\s+(.*))?)?$/i);
+    if (matchCmdLivre) {
+      const sousCmdLivre = String(matchCmdLivre[1] || "").toLowerCase();
+      const argCmdLivre = String(matchCmdLivre[2] || "").trim();
+
+      if (sousCmdLivre === "verifier" || sousCmdLivre === "audit") {
+        const okIpc = typeof envoyerIpcSubconscient === 'function' && envoyerIpcSubconscient({ type: 'livre_verifier', chatId });
+        return await envoyerTelegram(chatId, okIpc ? "🔎 _Vérification complète de l'histoire et de son sens lancée en arrière-plan..._" : "⚠️ Worker subconscient hors ligne — impossible de lancer la vérification maintenant.");
+      }
+      if (sousCmdLivre === "illustrer") {
+        const cibleIll = argCmdLivre || "couverture";
+        const okIpc = typeof envoyerIpcSubconscient === 'function' && envoyerIpcSubconscient({ type: 'livre_illustrer', cible: cibleIll, chatId });
+        return await envoyerTelegram(chatId, okIpc ? `🎨 _Création de l'illustration (\`${cibleIll}\`) lancée via Venice..._` : "⚠️ Worker subconscient hors ligne — impossible d'illustrer maintenant.");
+      }
+      if (sousCmdLivre === "reviser") {
+        const mRev = argCmdLivre.match(/^(\d+)(?:\s+([\s\S]+))?$/);
+        if (!mRev) {
+          return await envoyerTelegram(chatId, "Usage : `/livre reviser <numéro_chapitre> [ce qu'il faut améliorer]`");
+        }
+        const okIpc = typeof envoyerIpcSubconscient === 'function' && envoyerIpcSubconscient({
+          type: 'livre_reviser',
+          chapitre: parseInt(mRev[1], 10),
+          consigne: (mRev[2] || "").trim(),
+          chatId
+        });
+        return await envoyerTelegram(chatId, okIpc ? `✍️ _Révision du chapitre ${mRev[1]} lancée..._` : "⚠️ Worker subconscient hors ligne — impossible de réviser maintenant.");
+      }
+
+      await synchroniserCarnetDepuisWorker(true);
       const etat = getEtatProfond();
       const livreNyx = etat.livreNyx;
       if (livreNyx && typeof restaurerEtNormaliserLivreNyx === 'function' && Array.isArray(livreNyx.chapitres) && livreNyx.chapitres.length > 0) {
@@ -813,18 +843,49 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
       const blocPauses = pauses.length > 0
         ? `\n\n🔖 *Marque-pages en pause :*\n${pauses.map(p => `• *${p.titre}* (${p.progression}) — _${p.raison || "pause"}_`).join("\n")}`
         : "";
-      await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocTermines}${blocPauses}`);
+      const illStats = (typeof compterIllustrationsLivre === 'function' && livreNyx)
+        ? compterIllustrationsLivre(livreNyx)
+        : { aCouverture: false, nbPlanches: 0, total: 0 };
+      const cohScore = Number.isFinite(Number(livreNyx?.verification_coherence?.score_coherence))
+        ? `${livreNyx.verification_coherence.score_coherence}/100${livreNyx.verification_coherence.pret_pour_pdf_final ? ' ✅' : ' ⚠️'}`
+        : 'non vérifiée';
+      const totalRevs = chaps.reduce((acc, c) => acc + (Number(c?.revisions) || 0), 0);
+      const blocEdition = chaps.length > 0
+        ? `\n• *Édition PDF :* couverture ${illStats.aCouverture ? '✅' : '⏳'} · ${illStats.nbPlanches} planche(s) · ${totalRevs} révision(s) · cohérence : ${cohScore}`
+        : "";
+      await envoyerTelegram(chatId, `📘 *CARNET D'ÉCRITURE DE NYX*\n\n${blocLivre}${blocEdition}${blocTermines}${blocPauses}\n\n_Sous-commandes : \`/livre pdf\` · \`/livre md\` · \`/livre verifier\` · \`/livre illustrer [couverture|<ch>]\` · \`/livre reviser <ch> [note]\`_`);
       if (chaps.length > 0) {
-        const mdLivre = (typeof construireMarkdownLivreNyx === 'function')
-          ? construireMarkdownLivreNyx(livreNyx)
-          : (`# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps.map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`).join("\n\n---\n\n"));
-        await envoyerDocumentTelegram(
-          chatId,
-          Buffer.from(mdLivre, "utf8"),
-          "livre_nyx.md",
-          "text/markdown",
-          `${estFin ? "🏁 Livre achevé : " : "📖 Manuscrit complet : "}${livreNyx.titre || "Livre de Nyx"} (${chaps.length} ch.${motsTot ? `, ${motsTot} mots` : ""})`
-        );
+        if (sousCmdLivre === "md") {
+          const mdLivre = (typeof construireMarkdownLivreNyx === 'function')
+            ? construireMarkdownLivreNyx(livreNyx)
+            : (`# ${livreNyx.titre || "Livre de Nyx"}\n_${livreNyx.genre || "roman"}_\n\n` + chaps.map(c => `## ${c.titre}\n*${c.date || ""}*\n\n${c.texte || ""}`).join("\n\n---\n\n"));
+          await envoyerDocumentTelegram(
+            chatId,
+            Buffer.from(mdLivre, "utf8"),
+            "livre_nyx.md",
+            "text/markdown",
+            `📄 Source Markdown : ${livreNyx.titre || "Livre de Nyx"} (${chaps.length} ch.${motsTot ? `, ${motsTot} mots` : ""})`
+          );
+        } else if (typeof compilerPdfLivreNyx === 'function') {
+          await afficherFrappeTelegram(chatId);
+          try {
+            const pdfRes = await compilerPdfLivreNyx(livreNyx, {
+              supabaseClient: supabase,
+              axiosClient: axios,
+              bucketName: "nyx-atelier",
+              workspaceDir: "/tmp/nyx_workspace"
+            });
+            await envoyerDocumentTelegram(
+              chatId,
+              pdfRes.pdfBuffer,
+              pdfRes.filename,
+              "application/pdf",
+              `${estFin ? "🏁 Livre achevé : " : "📖 Aperçu PDF : "}${livreNyx.titre || "Livre de Nyx"} (${pdfRes.pageCount} pages${motsTot ? `, ${motsTot} mots` : ""}, ${pdfRes.nbIllustrations + (pdfRes.hasCover ? 1 : 0)} visuel(s))`
+            );
+          } catch (ePdfCmd) {
+            await envoyerTelegram(chatId, `⚠️ *Compilation PDF impossible :* ${ePdfCmd.message}`);
+          }
+        }
       }
       return;
     }
@@ -1167,7 +1228,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "",
         "*Lecture, Monde & Création*",
         "• `/lire [thème]` · `/lire_suite` · `/lecture` : bibliothèque autonome",
-        "• `/livre` : recevoir le manuscrit complet `livre_nyx.md` écrit par Nyx",
+        "• `/livre [pdf|md|verifier|illustrer|reviser]` : vrai livre PDF illustré, audit & révision",
         "• `/sonde [nom | url]` : veille RSS/web ouverte (0 €)",
         "• `/idee` (`/forge`) · `/bouclier <texte>` : étincelle créative ou tri anti-bruit",
         "",
@@ -1182,7 +1243,7 @@ Formule ta trouvaille avec fougue en 3 phrases. Tu peux joindre [DESSIN: prompt 
         "",
         "*Diagnostic, Immunité & Évolution V3*",
         "• `/diag` : test actif en direct (Telegram, Firebase, Supabase, IPC Subconscient, RAM, LLM)",
-        "• `/immunite` · `/selfheal [fix]` : 21 contrats modules, erreurs récurrentes & auto-patch sandbox",
+        "• `/immunite` · `/selfheal [fix]` : 22 contrats modules, erreurs récurrentes & auto-patch sandbox",
         "• `/suite [clear]` · `/relais` · `/voix [reset]` · `/eco [on|off]` : réserve de suite, relais LLM, voix & mode éco",
         "• `/evol [step|reve|code|shadow on|off|rollback]` · `/mesh [job]` : MAP-Elites, CTRNN & Mesh PC"
       ].join("\n");

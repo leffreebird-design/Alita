@@ -74,14 +74,16 @@ function _noterResultatLlm(payload) {
       ts: Date.now()
     };
     try {
-      const etat = getEtatProfond();
-      if (etat) {
-        etat.moteurLlm = {
-          ...(etat.moteurLlm || {}),
-          dernierProvider: payload.provider,
-          dernierModel: payload.model,
-          dernierTs: _dernierAppelSucces.ts
-        };
+      if (payload.tache !== 'interne') {
+        const etat = getEtatProfond();
+        if (etat) {
+          etat.moteurLlm = {
+            ...(etat.moteurLlm || {}),
+            dernierProvider: payload.provider,
+            dernierModel: payload.model,
+            dernierTs: _dernierAppelSucces.ts
+          };
+        }
       }
     } catch (e) {}
   }
@@ -1094,7 +1096,7 @@ async function approprierAvecVoixNyx({
           modVenRevoix = (await getModelesVeniceActifs()).find(id => id !== excludeModel) || "";
         }
         if (!modVenRevoix) continue;
-        out = await appelerVeniceMultiTour(modVenRevoix, sysRevoix, [], promptRevoix, null, temperature, 16500, maxTokens);
+        out = await appelerVeniceMultiTour(modVenRevoix, sysRevoix, [], promptRevoix, null, temperature, 10000, maxTokens);
         usedModel = _dernierAppelSucces.provider === 'venice' ? _dernierAppelSucces.model : modVenRevoix;
       } else if (prov === 'gemini' && GEMINI_API_KEY_FREE && !estTendue) {
         const mods = (await getModelesGeminiActifs(GEMINI_API_KEY_FREE, false, 'chat', maxTokens + 300))
@@ -1793,7 +1795,7 @@ async function choisirModeleVeniceChat() {
   return await choisirModeleVeniceDark();
 }
 
-async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 18500, maxTokens = null) {
+async function appelerVeniceMultiTour(model, systemInstruction, historiqueMessages, promptActuel, mediaData = null, temperature = 0.3, timeoutMs = 12000, maxTokens = null) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
   if (!model || estModeleRetire('venice', model)) {
     model = await choisirModeleVeniceChat();
@@ -1870,7 +1872,7 @@ async function choisirModeleVeniceDark() {
 
 async function appelerVeniceDark(systemInstruction, historiqueMessages, promptActuel, temperature = 0.3) {
   const modDark = await choisirModeleVeniceDark();
-  return await appelerVeniceMultiTour(modDark, systemInstruction, historiqueMessages, promptActuel, null, temperature, 18000);
+  return await appelerVeniceMultiTour(modDark, systemInstruction, historiqueMessages, promptActuel, null, temperature, 11000);
 }
 
 function _extraireErreurApiVenice(errImg) {
@@ -1939,10 +1941,23 @@ async function getModelesVeniceImageActifs(forcerRefresh = false) {
   return [...new Set(base)];
 }
 
-async function genererImageVenice(prompt) {
+function _estImagePdfCompatibleB64(b64) {
+  try {
+    const buf = Buffer.from(String(b64 || "").slice(0, 24), 'base64');
+    if (buf.length < 4) return false;
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    return isPng || isJpeg;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function genererImageVenice(prompt, opts = {}) {
   if (!VENICE_API_KEY) throw new Error("Clé VENICE_API_KEY absente.");
   const cleanPrompt = String(prompt || "").replace(/^["']/, '').replace(/["']$/, '').replace(/\s+/g, ' ').trim();
   if (!cleanPrompt) throw new Error("Prompt image vide.");
+  const requirePdfCompatible = Boolean(opts && opts.requirePdfCompatible);
 
   let candidats = await getModelesVeniceImageActifs(false);
   if (candidats.length === 0) {
@@ -1985,6 +2000,11 @@ async function genererImageVenice(prompt) {
       }
       const b64 = _extraireBase64ImageReponse(res.data);
       if (b64) {
+        if (requirePdfCompatible && !_estImagePdfCompatibleB64(b64)) {
+          derniereErrMsg = `${modImg}: format image non PNG/JPEG (incompatible PDF)`;
+          console.warn(`⚠️ [VENICE IMAGE] ${derniereErrMsg} -> modèle suivant.`);
+          continue;
+        }
         console.log(`🎨 [VENICE IMAGE SUCCÈS] Image générée avec ${modImg} (${Math.round(b64.length * 0.75 / 1024)} Ko)`);
         return b64;
       }
@@ -2398,7 +2418,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
       for (const modGemVen of candidatsGemVenice) {
         dejaTentes.add(modGemVen);
         try {
-          const res = await appelerVeniceMultiTour(modGemVen, systemBase, historique, prompt, null, tempDiscussion, 20000, plafondTokens);
+          const res = await appelerVeniceMultiTour(modGemVen, systemBase, historique, prompt, null, tempDiscussion, 12000, plafondTokens);
           if (res && res.trim().length > 0) {
             return finaliserReponseDiscussion(res, "Venice-Gemini", raisonFallback || "priorité Gemini Venice", "souche", "venice");
           }
@@ -2415,7 +2435,7 @@ async function appelerCascadeDiscussion(systemBase, historique, prompt, plafondT
 
       for (const modSecVen of [...new Set(secoursVenice)]) {
         try {
-          const res = await appelerVeniceMultiTour(modSecVen, systemBase, historique, prompt, null, tempDiscussion, 18500, plafondTokens);
+          const res = await appelerVeniceMultiTour(modSecVen, systemBase, historique, prompt, null, tempDiscussion, 11000, plafondTokens);
           if (res && res.trim().length > 0) {
             return finaliserReponseDiscussion(res, "Venice", raisonFallback || "repli interne Venice", "souche", "venice");
           }

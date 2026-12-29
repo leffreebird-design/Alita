@@ -115,6 +115,10 @@ const CONTRATS_MODULES = {
   'nyx_counterfactual.js': {
     critique: false,
     exports: ['createCounterfactualEngine']
+  },
+  'nyx_livre_pdf.js': {
+    critique: false,
+    exports: ['estBufferImagePdfCompatible', 'obtenirDimensionsImage', 'nettoyerTextePourPdf', 'decouperParagraphesChapitre', 'nomFichierPdfLivre', 'compterIllustrationsLivre', 'sauvegarderIllustrationLivre', 'chargerBufferIllustration', 'compilerPdfLivreNyx']
   }
 };
 

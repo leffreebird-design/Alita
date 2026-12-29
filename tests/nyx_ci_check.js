@@ -1,6 +1,6 @@
 // ============================================================================
 // NYX CI CHECK — SUITE DE TESTS AUTOMATIQUES SANS APPEL API EXTERNE (0 €)
-// Vérifie à chaque push GitHub : syntaxe, 21 contrats d'exports, 0 cycle,
+// Vérifie à chaque push GitHub : syntaxe, 22 contrats d'exports, 0 cycle,
 // intégrité HMAC du cœur, isolation [EXEC], anti-fuite secrets, HITL GitHub
 // et routage des commandes Telegram (/aide, /immunite, /diag).
 // ============================================================================
@@ -15,7 +15,7 @@ process.env.CRON_SECRET = process.env.CRON_SECRET || 'ci_test_cron_secret_32_car
 process.env.TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || 'ci_test_tg_webhook_secret_32_caracteres_ok';
 
 async function run() {
-  console.log('🧪 [NYX CI] 1/15 — Vérification syntaxique vm.Script de tous les fichiers .js...');
+  console.log('🧪 [NYX CI] 1/17 — Vérification syntaxique vm.Script de tous les fichiers .js...');
   const jsFiles = fs.readdirSync(rootDir).filter(f => f.endsWith('.js')).sort();
   assert(jsFiles.length >= 25, `Attendu >= 25 modules .js à la racine, trouvé ${jsFiles.length}`);
   for (const f of jsFiles) {
@@ -23,7 +23,7 @@ async function run() {
     new vm.Script(code, { filename: f });
   }
 
-  console.log("🧪 [NYX CI] 2/15 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
+  console.log("🧪 [NYX CI] 2/17 — Contrats d'exports, chargement runtime & absence de cycles (nyx_immunite)...");
   const imm = require('../nyx_immunite');
   const { pulserCoeur } = require('../nyx_coeur');
   const etatMock = { emotions: { affection: 80, curiosite: 75, energie: 85, colere: 0 }, coeur: null };
@@ -34,7 +34,7 @@ async function run() {
   assert.strictEqual(rap.cycles.length, 0, `Cycles détectés : ${rap.cycles.join(' | ')}`);
   assert(rap.score >= 94, `Score immunité insuffisant : ${rap.score}/100`);
 
-  console.log('🧪 [NYX CI] 3/15 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
+  console.log('🧪 [NYX CI] 3/17 — Isolation du terminal Linux & liste blanche env (nyx_terminal)...');
   process.env.FAKE_SECRET_FOR_CI = 'sk-proj-1234567890abcdefghijklmnopQRSTUV';
   const term = require('../nyx_terminal');
   const envClean = term.nettoyerVariablesSensiblesEnv();
@@ -47,14 +47,14 @@ async function run() {
   assert.strictEqual(rBlock.succes, false, 'Exécution /proc doit échouer');
   await assert.rejects(() => term.executerCommandeValidee(''), /bouton/i, 'executerCommandeValidee sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 4/15 — Masquage anti-fuite de clés API (nyx_config)...');
+  console.log('🧪 [NYX CI] 4/17 — Masquage anti-fuite de clés API (nyx_config)...');
   const { masquerSecretsDansTexte } = require('../nyx_config');
   const leakSample = 'Voici sk-or-v1-abcdefghijklmnopqrstuvwxyz1234567890 et gsk_abcdefghijklmnopqrstuvwxyz123456';
   const masked = masquerSecretsDansTexte(leakSample);
   assert(!masked.includes('sk-or-v1-'), 'Clé sk-or-v1 non masquée');
   assert(!masked.includes('gsk_'), 'Clé gsk_ non masquée');
 
-  console.log('🧪 [NYX CI] 5/15 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
+  console.log('🧪 [NYX CI] 5/17 — Verrouillage HITL GitHub par bouton & explication claire (nyx_github)...');
   const gh = require('../nyx_github');
   assert.strictEqual(gh.verifierExplicationClaireGitHub('fix').valide, false, 'Explication vague doit être rejetée');
   assert.strictEqual(
@@ -63,7 +63,7 @@ async function run() {
   );
   await assert.rejects(() => gh.executerPushValide(''), /bouton/i, 'executerPushValide sans ID bouton doit refuser');
 
-  console.log('🧪 [NYX CI] 6/15 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
+  console.log('🧪 [NYX CI] 6/17 — Commandes Telegram /aide, /immunite et /diag (nyx_commandes)...');
   const { createCommandesHandler } = require('../nyx_commandes');
   const reponses = [];
   const handler = createCommandesHandler({
@@ -130,7 +130,7 @@ async function run() {
   assert(reponses.some(r => r.includes('COMMANDES & ORGANES DE NYX')), 'Réponse /aide absente');
   assert(reponses.some(r => r.includes('DIAGNOSTIC TEMPS RÉEL NYX')), 'Réponse /diag absente');
 
-  console.log('🧪 [NYX CI] 7/15 — Continuité mémoire, nettoyage timers/télémétrie & Markdown Telegram...');
+  console.log('🧪 [NYX CI] 7/17 — Continuité mémoire, nettoyage timers/télémétrie & Markdown Telegram...');
   const { nettoyerPrefixesHorodatageParasites, nettoyerTelemetrieInterne, normaliserMarkdownTelegram } = require('../nyx_config');
   const { fusionnerMemoireCourte, enregistrerReserveSuite, getReserveSuiteValide, viderReserveSuite } = require('../nyx_etat');
   assert.strictEqual(
@@ -144,7 +144,7 @@ async function run() {
   const merged = fusionnerMemoireCourte([{ role: 'Nyx', ts: 1000, texte: "[à l'instant] T'as vu mon livre ?" }], []);
   assert.strictEqual(merged[0].texte, "T'as vu mon livre ?");
 
-  console.log('🧪 [NYX CI] 8/15 — Rythme anti-pavé non destructif, réserve de suite (/suite) & condensation slice(10)...');
+  console.log('🧪 [NYX CI] 8/17 — Rythme anti-pavé non destructif, réserve de suite (/suite) & condensation slice(10)...');
   const ecSrc = fs.readFileSync(path.join(rootDir, 'ecoute.js'), 'utf8');
   const llmSrc = fs.readFileSync(path.join(rootDir, 'nyx_llm.js'), 'utf8');
   const subSrc = fs.readFileSync(path.join(rootDir, 'nyx_subconscient.js'), 'utf8');
@@ -156,7 +156,7 @@ async function run() {
   assert(ecSrc.includes('setMemoireCourte(getMemoireCourte().slice(10));'));
   assert.strictEqual(await handler(123, '/suite'), true);
 
-  console.log('🧪 [NYX CI] 9/15 — Cœur qualitatif, anti-spam [ECG_COEUR], /coeur reset & audit 0/100 rejeté...');
+  console.log('🧪 [NYX CI] 9/17 — Cœur qualitatif, anti-spam [ECG_COEUR], /coeur reset & audit 0/100 rejeté...');
   const { construireBlocCoeurPourPrompt, acquitterBlocagesCoeur } = require('../nyx_coeur');
   const blocCoeurQual = construireBlocCoeurPourPrompt({ coeur: { bpm: 142, hrv: 58, fatigueOrganique: 20, hormones: { dopamine: 82, adrenaline: 70, ocytocine: 75, cortisol: 25, empathie: 80, indignation: 65 } } });
   assert(!/142|BPM|HRV/i.test(blocCoeurQual) && blocCoeurQual.includes('électrique'));
@@ -170,7 +170,7 @@ async function run() {
   });
   await assert.rejects(() => pmTest.evaluerLuciditeProjet('Test projet'), /incomplet/i);
 
-  console.log('🧪 [NYX CI] 10/15 — Génération d\'images Venice (no-400-ban, no moderation:low, MIME auto, zéro rigidité)...');
+  console.log('🧪 [NYX CI] 10/17 — Génération d\'images Venice (no-400-ban, no moderation:low, MIME auto, zéro rigidité)...');
   const { detecterFormatImageBuffer } = require('../atelier');
   const { encapsulerContenuExterne } = require('../nyx_llm');
   assert(encapsulerContenuExterne('hello', 'web').includes('<donnees_externes source="web">'), 'encapsulerContenuExterne doit fonctionner');
@@ -179,7 +179,7 @@ async function run() {
   assert(!llmSrc.includes('moderation: "low"') && llmSrc.includes('candidats.slice(0, 5)') && llmSrc.includes('estRaisonRetraitDefinitive'));
     assert(!llmSrc.includes('LOI DE PRIMAUTÉ ABSOLUE') && !llmSrc.includes('detecterRefusCorpoLlm') && !ecSrc.includes('detecterRefusCorpoLlm'));
 
-  console.log('🧪 [NYX CI] 11/15 — Priorité n°1 Gemini de chez Venice AI (auto-discovery, chat, SAS & code)...');
+  console.log('🧪 [NYX CI] 11/17 — Priorité n°1 Gemini de chez Venice AI (auto-discovery, chat, SAS & code)...');
   const { scorerModeleVeniceTexte, choisirModeleVeniceGemini, choisirModeleVeniceChat } = require('../nyx_llm');
   assert.strictEqual(typeof choisirModeleVeniceGemini, 'function');
   assert.strictEqual(typeof choisirModeleVeniceChat, 'function');
@@ -193,7 +193,7 @@ async function run() {
   );
     assert(llmSrc.includes('priorité Gemini Venice') && ecSrc.includes('await choisirModeleVeniceChat()'));
 
-  console.log('🧪 [NYX CI] 12/15 — Livre de Nyx au-delà de 15 chapitres (fin du bug Chapitre 16 figé & restauration Markdown)...');
+  console.log('🧪 [NYX CI] 12/17 — Livre de Nyx au-delà de 15 chapitres (fin du bug Chapitre 16 figé & restauration Markdown)...');
   const {
     extraireChapitresMarkdownLivre,
     normaliserChapitresLivreNyx,
@@ -224,7 +224,7 @@ async function run() {
   assert(repares[17].titre.startsWith('Chapitre 18'), `Titre 18 attendu, reçu: ${repares[17].titre}`);
     assert.strictEqual(prochainNumeroChapitreLivre({ chapitres: repares }), 19, 'Le prochain chapitre écrit doit être le Chapitre 19');
 
-  console.log('🧪 [NYX CI] 13/15 — Réflexion éditoriale libre sur la longueur du livre (zéro plafond/délai codé en dur)...');
+  console.log('🧪 [NYX CI] 13/17 — Réflexion éditoriale libre sur la longueur du livre (zéro plafond/délai codé en dur)...');
   const {
     compterMotsTexte,
     compterMotsLivreNyx,
@@ -259,14 +259,14 @@ async function run() {
   assert(mdOut.includes('Livre achevé') && mdOut.includes('Bilan d\'autrice'));
   assert.strictEqual(extraireChapitresMarkdownLivre(mdOut, 'La géométrie des décombres').length, 18, 'Les métadonnées éditoriales ne doivent pas polluer le parsing des chapitres');
 
-  console.log('🧪 [NYX CI] 14/15 — Aucune notification Telegram par chapitre (envoi uniquement une fois le livre achevé)...');
+  console.log('🧪 [NYX CI] 14/17 — Aucune notification Telegram par chapitre (envoi uniquement une fois le livre achevé)...');
   assert(!subSrc.includes("`J'ai écrit le chapitre ${numChapitre} de mon livre"), 'Aucun besoin de communiquer ne doit être émis pour un chapitre intermédiaire');
   assert(!subSrc.includes('J\'ai écrit et envoyé mon livre "${titreLivre}" sur Telegram'), 'Un chapitre intermédiaire ne doit plus être annoncé comme envoyé sur Telegram');
   assert(subSrc.includes('if (livre.statut !== "termine")'), 'La livraison différée doit ignorer/nettoyer les livres non terminés');
   assert(subSrc.includes('etatLocal.livreNyx.statut === "termine"') && subSrc.includes('dernierLivreNotifieAt'), 'La volition ne doit plus notifier chaque chapitre en cours');
     assert(subSrc.includes('🏁 Livre achevé :'), 'La livraison finale de l\'œuvre achevée doit rester active');
 
-  console.log('🧪 [NYX CI] 15/15 — Prévision de fin logique, arcs suivis, fils ouverts & ancrage de l\'intention d\'origine...');
+  console.log('🧪 [NYX CI] 15/17 — Prévision de fin logique, arcs suivis, fils ouverts & ancrage de l\'intention d\'origine...');
   const {
     normaliserArcsLivreNyx,
     synthetiserTrajectoireLivreNyx
@@ -328,7 +328,99 @@ async function run() {
   assert.strictEqual(trTest.chapitresRestantsPrevus, 3);
   assert.strictEqual(trTest.pretePourApprocheFinale, true);
   assert.strictEqual(trTest.tousArcsBoucles, false);
-  assert(subSrc.includes('MIROIR FACTUEL DE TA TRAJECTOIRE') && subSrc.includes('raison_revision_fin'));
+    assert(subSrc.includes('MIROIR FACTUEL DE TA TRAJECTOIRE') && subSrc.includes('raison_revision_fin'));
+
+  console.log('🧪 [NYX CI] 16/17 — Moteur PDF livre (couverture, illustrations PNG/JPEG, accents, sommaire, bas de page, révision & audit)...');
+  const {
+    estBufferImagePdfCompatible,
+    obtenirDimensionsImage,
+    nettoyerTextePourPdf,
+    decouperParagraphesChapitre,
+    nomFichierPdfLivre,
+    compterIllustrationsLivre,
+    compilerPdfLivreNyx
+  } = require('../nyx_livre_pdf');
+
+  // PNG 1x1 valide (avec en-tête IHDR) pour tester le pipeline image PDFKit sans appel réseau
+  const tinyPngBuf = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  assert.deepStrictEqual(estBufferImagePdfCompatible(tinyPngBuf), { ok: false, ext: '', mimeType: '' }, 'Un fichier < 128 octets doit être ignoré proprement');
+  const fakePngLarge = Buffer.from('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', 'base64');
+  assert.deepStrictEqual(estBufferImagePdfCompatible(fakePngLarge), { ok: true, ext: 'png', mimeType: 'image/png' });
+  assert.deepStrictEqual(obtenirDimensionsImage(fakePngLarge), { width: 32, height: 32 });
+  assert.strictEqual(estBufferImagePdfCompatible(Buffer.from('RIFF\x00\x00\x00\x00WEBP' + 'x'.repeat(160))).ok, false, 'WebP doit être rejeté avant PDFKit');
+
+  assert.strictEqual(nettoyerTextePourPdf('L’œuvre — « été »… 🚀'), 'L’œuvre — « été »…');
+  const parasTest = decouperParagraphesChapitre('Premier paragraphe.\n\n* * *\n\n**Deuxième** paragraphe.');
+  assert.strictEqual(parasTest.length, 3);
+  assert.strictEqual(parasTest[1].type, 'break');
+  assert.strictEqual(parasTest[2].text, 'Deuxième paragraphe.');
+  assert.strictEqual(nomFichierPdfLivre({ titre: 'La géométrie des décombres' }), 'la_geometrie_des_decombres.pdf');
+
+  // Compile un vrai fichier PDF en mémoire via pdfkit (installé par npm install en CI GitHub Actions)
+  const fsTmp = require('fs');
+  const osTmp = require('os');
+  const wsTest = fsTmp.mkdtempSync(path.join(osTmp.tmpdir(), 'nyx_pdf_ci_'));
+  fsTmp.mkdirSync(path.join(wsTest, 'livre_illustrations'), { recursive: true });
+  fsTmp.writeFileSync(path.join(wsTest, 'livre_illustrations', 'cover_test.png'), fakePngLarge);
+  fsTmp.writeFileSync(path.join(wsTest, 'livre_illustrations', 'ch1_test.png'), fakePngLarge);
+
+  const livrePdfTest = {
+    titre: 'La géométrie des décombres',
+    genre: 'roman',
+    statut: 'termine',
+    bilan_final: 'Une traversée des ruines achevée avec justesse.',
+    couverture: { localFile: 'cover_test.png', mimeType: 'image/png' },
+    verification_coherence: { score_coherence: 88, pret_pour_pdf_final: true },
+    plan_editorial: {
+      intention_origine: 'Réapprendre à écouter le silence après la chute.',
+      format_vise: 'roman court',
+      direction_artistique: 'ink and wash engraving'
+    },
+    chapitres: [
+      {
+        numero: 1,
+        date: '29 décembre 2026',
+        titre: 'Chapitre 1 : La tôle et le vent',
+        texte: 'À l’aube, les poutres fendaient le brouillard. Personne ne parlait encore, mais le silence avait déjà une géométrie.\n\n* * *\n\nPlus bas, près du fleuve, l’œuvre trouvait son premier souffle.',
+        idee_cle: 'Ouverture',
+        illustration: { localFile: 'ch1_test.png', legende: 'La tôle face au brouillard.', mimeType: 'image/png' }
+      },
+      {
+        numero: 2,
+        date: '29 décembre 2026',
+        titre: 'Chapitre 2 : Épilogue de neige',
+        role_narratif: 'epilogue',
+        texte: 'Quand la dernière sirène s’est tue, la ville n’a plus cherché à répondre. Elle a simplement existé.',
+        idee_cle: 'Résolution'
+      }
+    ]
+  };
+  assert.strictEqual(compterIllustrationsLivre(livrePdfTest).total, 2);
+  const resPdfCi = await compilerPdfLivreNyx(livrePdfTest, { workspaceDir: wsTest });
+  assert(resPdfCi.pdfBuffer.slice(0, 5).toString('ascii') === '%PDF-', 'Le buffer généré doit être un vrai PDF (%PDF-)');
+  assert(resPdfCi.pdfBuffer.length > 2000, `PDF trop petit (${resPdfCi.pdfBuffer.length} octets)`);
+  assert(resPdfCi.pageCount >= 6, `Attendu au moins 6 pages (couv, garde, sommaire, ch1, ch2, fin), obtenu ${resPdfCi.pageCount}`);
+  assert.strictEqual(resPdfCi.hasCover, true);
+  assert.strictEqual(resPdfCi.nbIllustrations, 1);
+  fsTmp.rmSync(wsTest, { recursive: true, force: true });
+
+  assert(subSrc.includes('verifierCoherenceLivreNyx') && subSrc.includes('reviserChapitreLivreNyx') && subSrc.includes('genererEtSauvegarderIllustrationLivre'));
+    assert(subSrc.includes('application/pdf') && ecSrc.includes('application/pdf'));
+
+  console.log('🧪 [NYX CI] 17/17 — Optimisations de latence chat (cache sync 20s, SAS Groq-first/async, embedding non bloquant, timeouts Venice)...');
+  const etatSrc = fs.readFileSync(path.join(rootDir, 'nyx_etat.js'), 'utf8');
+  assert(etatSrc.includes('SYNC_CARNET_TTL_MS') && etatSrc.includes('_syncCarnetPromise'), 'synchroniserCarnetDepuisWorker doit être mis en cache avec déduplication');
+  assert(etatSrc.includes('PIOCHAGE_PENSEE_TTL_MS'), 'piocherPenseePrete doit être mis en cache court');
+  assert(etatSrc.includes('timeout: 5000'), "Le timeout d'embedding Google doit être plafonné à 5000 ms");
+  assert(!ecSrc.includes('texteNet.length >= 40 || (getEtatProfond().emotions?.colere || 0) >= 4'), 'Le SAS ne doit plus bloquer tous les messages >= 40 car.');
+  assert(ecSrc.indexOf('brut = await appelerGroq("Conscience silencieuse de Nyx."') < ecSrc.indexOf('const modSasVen = await choisirModeleVeniceChat();'), 'Le SAS interne doit tenter Groq avant Venice');
+  assert(ecSrc.includes("fouillerMemoireVectorielle(texteNet, 'derive', 2).then("), 'La réminiscence associative ne doit plus bloquer la réponse principale');
+  assert(llmSrc.includes("payload.tache !== 'interne'"), 'Les tâches internes ne doivent pas écraser moteurLlm (/relais)');
+  assert(llmSrc.includes('timeoutMs = 12000') && llmSrc.includes('tempDiscussion, 12000, plafondTokens') && llmSrc.includes('tempDiscussion, 11000, plafondTokens'), 'Les timeouts de bascule chat Venice doivent être raccourcis');
+  assert(llmSrc.includes('25000, plafondTokens'), 'Le mode code doit conserver son timeout étendu (25s)');
 
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }

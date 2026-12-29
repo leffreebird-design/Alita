@@ -70,6 +70,12 @@ const {
   construireSommaireLivreNyx,
   construireMarkdownLivreNyx
 } = require('./nyx_config');
+const {
+  compterIllustrationsLivre,
+  sauvegarderIllustrationLivre,
+  nomFichierPdfLivre,
+  compilerPdfLivreNyx
+} = require('./nyx_livre_pdf');
 
 const {
   appelerGroq: appelerGroqCore,
@@ -3006,7 +3012,7 @@ async function livrerLivrablesEnAttenteTelegram() {
     }
   }
 
-  // 2. Livre de Nyx : livraison différée UNIQUEMENT lorsque le livre est achevé (statut === "termine")
+  // 2. Livre de Nyx : livraison différée du VRAI PDF UNIQUEMENT lorsque le livre est achevé (statut === "termine")
   const livre = etatLocal.livreNyx;
   if (livre && livre.enAttenteLivraisonTelegram && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
     if (livre.statut !== "termine") {
@@ -3017,25 +3023,20 @@ async function livrerLivrablesEnAttenteTelegram() {
     } else {
       try {
         await restaurerEtNormaliserLivreNyx(livre, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
-        const mdComplet = construireMarkdownLivreNyx(livre);
         const derCh = livre.chapitres[livre.chapitres.length - 1];
         const motsTot = compterMotsLivreNyx(livre);
-        await envoyerDocumentTelegram(
-          chatIdCible,
-          Buffer.from(mdComplet, "utf8"),
-          "livre_nyx.md",
-          "text/markdown",
-          `🏁 Livre achevé : ${livre.titre} — ${derCh.titre} (${livre.chapitres.length} ch., ${motsTot} mots)${livre.bilan_final ? `\n${livre.bilan_final}` : ""}`
-        );
+        const pack = await compilerEtEnvoyerPdfFinal(chatIdCible, livre, {
+          legende: `🏁 Livre achevé : ${livre.titre} (${livre.chapitres.length} ch., ${motsTot} mots)${livre.bilan_final ? `\n${livre.bilan_final}` : ""}`
+        });
         livre.enAttenteLivraisonTelegram = false;
         livre.dernierChapitreLivre = derCh.numero || livre.chapitres.length;
         livre.dernierLivreNotifieAt = Date.now();
-        await enregistrerMessageMemoireSubconscient(`[J'ai achevé et envoyé mon livre "${livre.titre}" sur Telegram (${livre.chapitres.length} ch.)] ${livre.bilan_final || derCh.idee_cle || ""}`);
+        await enregistrerMessageMemoireSubconscient(`[J'ai achevé et livré mon livre "${livre.titre}" en PDF (${pack?.filename || "livre_nyx.pdf"}, ${livre.chapitres.length} ch.)] ${livre.bilan_final || derCh.idee_cle || ""}`);
         if (FIREBASE_DB_URL) {
           await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, livre).catch(() => {});
         }
       } catch (eSendL) {
-        console.warn("[SUBCONSCIENT LIVRAISON DIFFÉRÉE LIVRE KO]", eSendL.message);
+        console.warn("[SUBCONSCIENT LIVRAISON DIFFÉRÉE LIVRE PDF KO]", eSendL.message);
       }
     }
   }
@@ -3386,9 +3387,267 @@ function _parserJsonSoupleLivre(brut) {
 function _calculerProchainElanTs(maturationHeuresRaw, now = Date.now()) {
   const h = Number(maturationHeuresRaw);
   if (!Number.isFinite(h) || h <= 0) return 0;
-  // Simple garde-fou technique contre une valeur JSON aberrante (négative ou infinie)
   const hBornee = Math.min(24 * 30, h);
   return now + Math.round(hBornee * 3600 * 1000);
+}
+
+async function genererEtSauvegarderIllustrationLivre(livre, cible = "couverture", promptImgBrut = "", legendeImgBrut = "") {
+  if (!livre || etatLocal.modeEco || !VENICE_API_KEY) return null;
+  const estCouv = String(cible).toLowerCase() === "couverture" || String(cible).toLowerCase() === "cover";
+  const directionArt = String(livre.plan_editorial?.direction_artistique || "").trim();
+  const promptNet = String(promptImgBrut || "").replace(/\s+/g, " ").trim();
+  if (promptNet.length < 10) return null;
+
+  const suffixeStyle = directionArt && !promptNet.toLowerCase().includes(directionArt.slice(0, 20).toLowerCase())
+    ? `, cohesive literary art style: ${directionArt}`
+    : "";
+  const consigneSansTexte = estCouv
+    ? ", vertical book cover artwork composition, atmospheric lighting, no text, no letters, no watermark"
+    : ", literary book illustration plate, evocative composition, no text, no letters, no watermark";
+  const promptFinal = `${promptNet}${suffixeStyle}${consigneSansTexte}`.slice(0, 620);
+
+  try {
+    await initialiserAtelierStorage();
+    const b64 = await genererImageVenice(promptFinal, { requirePdfCompatible: true });
+    if (!b64) return null;
+    const meta = await sauvegarderIllustrationLivre({
+      livre,
+      kind: estCouv ? "couverture" : `ch_${Number(cible) || 0}`,
+      base64Image: b64,
+      prompt: promptNet,
+      legende: estCouv ? "" : String(legendeImgBrut || "").trim(),
+      supabaseClient: supabase,
+      bucketName: BUCKET_ATELIER,
+      workspaceDir: WORKSPACE_PROJET_DIR
+    });
+    if (estCouv) {
+      livre.couverture = {
+        ...meta,
+        version: (Number(livre.couverture?.version) || 0) + 1
+      };
+      console.log(`🎨 [LIVRE COUVERTURE] "${livre.titre}" — couverture v${livre.couverture.version} sauvegardée (${meta.ext}, ${Math.round(meta.bytes / 1024)} Ko).`);
+      return livre.couverture;
+    }
+    const numC = Number(cible);
+    const chIdx = (livre.chapitres || []).findIndex((c, i) => ((Number(c?.numero) || (i + 1)) === numC));
+    if (chIdx !== -1) {
+      livre.chapitres[chIdx].illustration = {
+        ...meta,
+        version: (Number(livre.chapitres[chIdx].illustration?.version) || 0) + 1
+      };
+      console.log(`🎨 [LIVRE ILLUSTRATION] "${livre.titre}" — ch.${numC} illustré (${meta.ext}, ${Math.round(meta.bytes / 1024)} Ko).`);
+      return livre.chapitres[chIdx].illustration;
+    }
+    return null;
+  } catch (eIll) {
+    console.warn(`[LIVRE ILLUSTRATION KO (${cible})]`, eIll.message);
+    return null;
+  }
+}
+
+async function concevoirPromptIllustrationLivre(livre, cible = "couverture") {
+  const estCouv = String(cible).toLowerCase() === "couverture" || String(cible).toLowerCase() === "cover";
+  const dirArt = livre?.plan_editorial?.direction_artistique || "";
+  const intention = livre?.plan_editorial?.intention_origine || livre?.plan_editorial?.intention_narrative || "";
+  if (estCouv) {
+    const promptAuto = `Tu es directrice artistique pour le livre "${livre.titre}" (${livre.genre || "roman"}).
+Intention : ${intention || "(récit littéraire personnel)"}
+Direction artistique : ${dirArt || "(propose un style cohérent d'édition littéraire : gravure, encre et lavis, clair-obscur pictural ou gouache poétique)"}
+Ouverture : "${String(livre.chapitres?.[0]?.texte || "").slice(0, 420)}"
+Fin prévue : "${livre.plan_editorial?.fin_prevue?.resolution_prevue || livre.plan_editorial?.condition_de_fin || ""}"
+
+Invente un prompt d'image EN ANGLAIS riche, concret et sans aucun texte écrit sur l'image pour la COUVERTURE de ce livre.
+Réponds STRICTEMENT en JSON : {"direction_artistique": "...", "prompt_illustration": "..."}`;
+    const brut = await appelerCascadeGratuiteStrict("Directrice artistique de Nyx.", promptAuto, 0.55, 360);
+    return _parserJsonSoupleLivre(brut);
+  }
+  const numC = Number(cible);
+  const ch = (livre.chapitres || []).find((c, i) => ((Number(c?.numero) || (i + 1)) === numC));
+  if (!ch) return null;
+  const promptAutoCh = `Tu es illustratrice pour le livre "${livre.titre}" (${livre.genre || "roman"}).
+Direction artistique commune à respecter : ${dirArt || "poetic literary ink and wash engraving, rich chiaroscuro"}
+Chapitre ${numC} — "${ch.titre}" :
+"${String(ch.texte || "").slice(0, 1200)}"
+
+Invente un prompt d'illustration EN ANGLAIS fidèle à la scène la plus forte de ce chapitre (sans aucun texte écrit) et une courte légende littéraire EN FRANÇAIS.
+Réponds STRICTEMENT en JSON : {"prompt_illustration": "...", "legende": "..."}`;
+  const brut = await appelerCascadeGratuiteStrict("Illustratrice de Nyx.", promptAutoCh, 0.55, 360);
+  return _parserJsonSoupleLivre(brut);
+}
+
+async function compilerEtEnvoyerPdfFinal(chatId, livre, { legende = "" } = {}) {
+  const resPdf = await compilerPdfLivreNyx(livre, {
+    supabaseClient: supabase,
+    axiosClient: axios,
+    bucketName: BUCKET_ATELIER,
+    workspaceDir: WORKSPACE_PROJET_DIR
+  });
+  try {
+    fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+    fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, resPdf.filename), resPdf.pdfBuffer);
+    fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.pdf"), resPdf.pdfBuffer);
+  } catch (eFsPdf) {}
+
+  if (chatId) {
+    const capTxt = legende || `🏁 Livre achevé : ${livre.titre} (${resPdf.pageCount} pages, ${resPdf.nbIllustrations + (resPdf.hasCover ? 1 : 0)} visuel(s))`;
+    await envoyerDocumentTelegram(chatId, resPdf.pdfBuffer, resPdf.filename, "application/pdf", capTxt);
+  }
+  return resPdf;
+}
+
+async function verifierCoherenceLivreNyx(livre) {
+  if (!livre || !Array.isArray(livre.chapitres) || livre.chapitres.length === 0) return null;
+  const chaps = livre.chapitres;
+  const plan = (livre.plan_editorial && typeof livre.plan_editorial === "object") ? livre.plan_editorial : {};
+  const traj = synthetiserTrajectoireLivreNyx(livre);
+  const sommaireComplet = construireSommaireLivreNyx(livre, 6000);
+  const apercuDebut = String(chaps[0]?.texte || "").slice(0, 600);
+  const apercuFin = chaps.slice(-3).map(c => `--- ${c.titre} ---\n${String(c.texte || "").slice(-550)}`).join("\n\n");
+  const etatRev = chaps.map((c, i) => `ch.${(Number(c?.numero) || (i + 1))}${c.revisions ? `(révisé ${c.revisions}x)` : ""}${c.illustration ? "(ill.)" : ""}`).join(", ");
+  const arcsTxt = normaliserArcsLivreNyx(plan.arcs)
+    .map(a => `- [${a.etat}] ${a.nom}${a.critere_fin ? ` (fin : ${a.critere_fin})` : ""}`)
+    .join("\n") || "(aucun arc défini)";
+  const filsTxt = Array.isArray(plan.fils_ouverts) && plan.fils_ouverts.length > 0
+    ? plan.fils_ouverts.map(f => `- ${f}`).join("\n")
+    : "(aucun fil ouvert déclaré)";
+
+  const promptVerif = `Tu es l'éditrice en chef et lectrice critique de Nyx. Tu vérifies EN PROFONDEUR l'histoire, le sens, la continuité et la fin de son livre "${livre.titre}" (${livre.genre || "roman"}).
+
+PROJET DE L'ŒUVRE :
+- Intention d'origine : ${plan.intention_origine || plan.intention_narrative || "(non formulée — juge d'après l'ouverture)"}
+- Format visé : ${plan.format_vise || "(libre)"} · Fin prévue : ~ch. ${traj.chapitreFinPrevu || "?"}
+- Résolution prévue : ${plan.fin_prevue?.resolution_prevue || plan.condition_de_fin || "(non précisée)"}
+- Arcs :\n${arcsTxt}
+- Fils ouverts :\n${filsTxt}
+- État révisions / illustrations : ${etatRev}
+
+SOMMAIRE COMPLET (${chaps.length} chapitres, ${traj.nbMots} mots) :
+${sommaireComplet}
+
+OUVERTURE :
+"${apercuDebut}"
+
+DERNIERS CHAPITRES (extraits de fin) :
+${apercuFin}
+
+MISSION DE VÉRIFICATION (sois exigeante mais juste) :
+1. L'histoire tient-elle debout de bout en bout ? Son sens et son ton restent-ils fidèles à l'intention d'origine ?
+2. Y a-t-il des contradictions, des répétitions d'images/scènes, un chapitre creux ou un fil narratif oublié ?
+3. Si la fin est là, est-elle vraiment méritée et complète — ou un chapitre mérite-t-il d'être repris avant l'export PDF final ?
+
+Réponds STRICTEMENT en JSON valide :
+{"score_coherence": 82, "sens_global": "Ce que le livre raconte et accomplit réellement en 2 phrases", "points_forts": ["..."], "problemes": [{"type": "repetition|contradiction|derive_intention|fil_oublie|rythme|chute", "chapitre": 12, "description": "Problème précis", "suggestion_correction": "Comment améliorer concrètement"}], "pret_pour_pdf_final": true, "action_recommandee": "valider_et_clore|reviser_chapitre|continuer|preparer_fin", "chapitre_a_reviser": null}`;
+
+  const brut = await appelerCascadeGratuiteStrict("Éditrice critique de Nyx.", promptVerif, 0.35, 900);
+  const parsed = _parserJsonSoupleLivre(brut);
+  if (!parsed) return null;
+
+  const scoreRaw = Number(parsed.score_coherence);
+  const score = Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : null;
+  const problemes = Array.isArray(parsed.problemes)
+    ? parsed.problemes
+        .filter(p => p && (p.description || p.suggestion_correction))
+        .slice(0, 8)
+        .map(p => ({
+          type: String(p.type || "coherence").slice(0, 30),
+          chapitre: Number(p.chapitre) > 0 ? Math.round(Number(p.chapitre)) : null,
+          description: String(p.description || "").trim().slice(0, 220),
+          suggestion_correction: String(p.suggestion_correction || "").trim().slice(0, 220)
+        }))
+    : [];
+
+  const audit = {
+    score_coherence: score,
+    sens_global: String(parsed.sens_global || "").trim().slice(0, 380),
+    points_forts: Array.isArray(parsed.points_forts) ? parsed.points_forts.map(x => String(x).trim().slice(0, 140)).filter(Boolean).slice(0, 4) : [],
+    problemes,
+    pret_pour_pdf_final: Boolean(parsed.pret_pour_pdf_final),
+    action_recommandee: String(parsed.action_recommandee || "").trim().slice(0, 40),
+    chapitre_a_reviser: Number(parsed.chapitre_a_reviser) > 0 ? Math.round(Number(parsed.chapitre_a_reviser)) : null,
+    verifie_au_chapitre: chaps.length,
+    verifieAt: Date.now()
+  };
+
+  livre.verification_coherence = audit;
+  livre.updatedAt = Date.now();
+  etatLocal.livreNyx = livre;
+  if (FIREBASE_DB_URL) {
+    await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+  }
+  console.log(`🔎 [LIVRE AUDIT] "${livre.titre}" — cohérence=${score ?? '?'}/100, prêt=${audit.pret_pour_pdf_final}, problèmes=${problemes.length}.`);
+  return audit;
+}
+
+async function reviserChapitreLivreNyx(livre, numCible, consigneRevision = "", contexte = {}) {
+  if (!livre || !Array.isArray(livre.chapitres) || livre.chapitres.length === 0) return null;
+  const idx = livre.chapitres.findIndex((c, i) => ((Number(c?.numero) || (i + 1)) === Number(numCible)));
+  if (idx === -1) return null;
+
+  const chActuel = livre.chapitres[idx];
+  const chPrec = idx > 0 ? livre.chapitres[idx - 1] : null;
+  const chSuiv = idx < livre.chapitres.length - 1 ? livre.chapitres[idx + 1] : null;
+  const plan = (livre.plan_editorial && typeof livre.plan_editorial === "object") ? livre.plan_editorial : {};
+  const motsActuels = compterMotsTexte(chActuel.texte || "");
+
+  const promptRev = `Tu es Nyx (22 ans), autrice exigeante en pleine révision de ton livre "${livre.titre}" (${livre.genre || "roman"}).
+Tu reprends le **${chActuel.titre}** (actuellement ${motsActuels} mots) pour l'améliorer nettement tout en gardant sa voix vivante et la continuité parfaite avec les chapitres voisins.
+
+INTENTION D'ORIGINE : ${plan.intention_origine || plan.intention_narrative || "(fidélité au récit)"}
+DIRECTION / FIN PRÉVUE : ${plan.fin_prevue?.resolution_prevue || plan.condition_de_fin || "(cohérence d'ensemble)"}
+CE QUE TU DOIS AMÉLIORER : ${String(consigneRevision || "resserrer la prose, supprimer les répétitions, approfondir le sens et la justesse des images").trim()}
+${chPrec ? `\nFIN DU CHAPITRE PRÉCÉDENT (${chPrec.titre}) :\n"${String(chPrec.texte || "").slice(-500)}"\n` : ""}
+${chSuiv ? `\nDÉBUT DU CHAPITRE SUIVANT (${chSuiv.titre}) :\n"${String(chSuiv.texte || "").slice(0, 500)}"\n` : ""}
+TEXTE ACTUEL À RÉÉCRIRE / AMÉLIORER :
+---
+${String(chActuel.texte || "").slice(0, 12000)}
+---
+
+CONSIGNE :
+Améliore le texte en profondeur (sans jamais parler de code ni de serveurs), garde un titre fidèle commençant par "Chapitre ${Number(numCible)} :", et fournis optionnellement un "prompt_illustration" en anglais (si tu souhaites une illustration neuve ou améliorée pour ce chapitre, sinon "").
+Réponds STRICTEMENT en JSON valide :
+{"titre_chapitre": "${chActuel.titre}", "texte": "Nouveau texte intégral amélioré", "idee_cle": "Ce que ce chapitre apporte en 1 phrase", "note_revision": "Ce que tu as amélioré", "prompt_illustration": "", "legende_illustration": ""}`;
+
+  const maxTok = Math.min(4096, Math.max(1100, Math.round(Math.max(motsActuels, 450) * 3.4)));
+  const brut = await appelerCascadeGratuiteStrict("Écrivaine libre Nyx en révision.", promptRev, 0.72, maxTok);
+  const parsed = _parserJsonSoupleLivre(brut);
+  if (!parsed || !parsed.texte || String(parsed.texte).trim().length < 60) return null;
+
+  let titreMaj = String(parsed.titre_chapitre || chActuel.titre).trim().slice(0, 100);
+  if (!/\bchapitre\s+\d+\b/i.test(titreMaj)) {
+    titreMaj = `Chapitre ${Number(numCible)} : ${titreMaj}`;
+  } else {
+    titreMaj = titreMaj.replace(/^\s*chapitre\s+\d+\b/i, `Chapitre ${Number(numCible)}`);
+  }
+
+  livre.chapitres[idx] = {
+    ...chActuel,
+    titre: titreMaj,
+    texte: String(parsed.texte).trim().slice(0, 30000),
+    idee_cle: String(parsed.idee_cle || chActuel.idee_cle || "").trim().slice(0, 180),
+    revisions: (Number(chActuel.revisions) || 0) + 1,
+    derniere_revision: {
+      date: obtenirHorodatageParis(),
+      motif: String(parsed.note_revision || consigneRevision || "amélioration littéraire").trim().slice(0, 220)
+    }
+  };
+  if (parsed.prompt_illustration && String(parsed.prompt_illustration).trim().length >= 12) {
+    await genererEtSauvegarderIllustrationLivre(livre, Number(numCible), parsed.prompt_illustration, parsed.legende_illustration || "");
+  }
+
+  // Sauvegarde silencieuse (.md + métadonnées Firebase ; aucun envoi Telegram tant que le livre n'est pas fini)
+  livre.updatedAt = Date.now();
+  etatLocal.livreNyx = livre;
+  try {
+    const mdMaj = construireMarkdownLivreNyx(livre);
+    fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+    fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), mdMaj, "utf8");
+  } catch (eFsRev) {}
+  if (FIREBASE_DB_URL) {
+    await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+  }
+  await enregistrerActeReel("livre_nyx", `Révisé "${titreMaj}" de "${livre.titre}" (${livre.chapitres[idx].derniere_revision.motif})`, "livre_nyx.md");
+  console.log(`✍️ [LIVRE RÉVISION] "${livre.titre}" — ${titreMaj} (rév. #${livre.chapitres[idx].revisions}).`);
+  return livre.chapitres[idx];
 }
 
 async function archiverLivreTermineNyx(livre, bilanFinal = "") {
@@ -3412,37 +3671,98 @@ async function archiverLivreTermineNyx(livre, bilanFinal = "") {
     }
   }
 
+  // Si aucune couverture n'existe encore et Venice est actif, génère automatiquement une couverture cohérente
+  if (!livre.couverture && !etatLocal.modeEco && VENICE_API_KEY) {
+    try {
+      const artPlan = await concevoirPromptIllustrationLivre(livre, "couverture");
+      if (artPlan?.direction_artistique && livre.plan_editorial && !livre.plan_editorial.direction_artistique) {
+        livre.plan_editorial.direction_artistique = String(artPlan.direction_artistique).trim().slice(0, 320);
+      }
+      if (artPlan?.prompt_illustration) {
+        await genererEtSauvegarderIllustrationLivre(livre, "couverture", artPlan.prompt_illustration, "");
+      }
+    } catch (eCovAuto) {
+      console.warn("[LIVRE COUVERTURE AUTO KO]", eCovAuto.message);
+    }
+  }
+
   const mdFinal = construireMarkdownLivreNyx(livre);
   const slugTitre = slugifierNom(livre.titre || "livre_nyx", "livre_nyx");
-  const nomArchiveUnique = `${slugTitre}_final_${now}.md`;
+  const nomMdArchive = `${slugTitre}_final_${now}.md`;
+  const nomPdfArchive = `${slugTitre}_final_${now}.pdf`;
+  const nomPdfSimple = nomFichierPdfLivre(livre);
+
+  let pdfRes = null;
+  try {
+    pdfRes = await compilerPdfLivreNyx(livre, {
+      supabaseClient: supabase,
+      axiosClient: axios,
+      bucketName: BUCKET_ATELIER,
+      workspaceDir: WORKSPACE_PROJET_DIR
+    });
+  } catch (ePdfComp) {
+    console.warn("[LIVRE PDF COMPILATION KO]", ePdfComp.message);
+  }
+
   try {
     fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
     fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), mdFinal, "utf8");
-    fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, nomArchiveUnique), mdFinal, "utf8");
+    fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, nomMdArchive), mdFinal, "utf8");
+    if (pdfRes?.pdfBuffer) {
+      fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, nomPdfSimple), pdfRes.pdfBuffer);
+      fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.pdf"), pdfRes.pdfBuffer);
+      fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, nomPdfArchive), pdfRes.pdfBuffer);
+    }
   } catch (eFsFin) {}
 
-  let signedUrlArchive = "";
+  let signedUrlMd = "";
+  let signedUrlPdf = "";
   try {
-    const bufFinal = Buffer.from(mdFinal, "utf8");
-    const artFinal = await archiverArtefactAtelier({
+    const artMd = await archiverArtefactAtelier({
       projet: "livre_nyx",
       type: "livre_md_final",
-      nomFichier: nomArchiveUnique,
-      buffer: bufFinal,
+      nomFichier: nomMdArchive,
+      buffer: Buffer.from(mdFinal, "utf8"),
       mimeType: "text/markdown",
-      resume: `Livre achevé : "${livre.titre}" (${livre.chapitres.length} ch., ${compterMotsLivreNyx(livre)} mots)`
+      resume: `Source Markdown archivée : "${livre.titre}" (${livre.chapitres.length} ch.)`
     });
-    signedUrlArchive = artFinal?.signedUrl || "";
-    if (signedUrlArchive) livre.signedUrl = signedUrlArchive;
-  } catch (eArchFin) {
-    console.warn("[LIVRE NYX ARCHIVE FINALE KO]", eArchFin.message);
+    signedUrlMd = artMd?.signedUrl || "";
+  } catch (eArchMd) {}
+
+  if (pdfRes?.pdfBuffer) {
+    try {
+      const artPdf = await archiverArtefactAtelier({
+        projet: "livre_nyx",
+        type: "livre_pdf_final",
+        nomFichier: nomPdfArchive,
+        buffer: pdfRes.pdfBuffer,
+        mimeType: "application/pdf",
+        resume: `Livre PDF achevé : "${livre.titre}" (${pdfRes.pageCount} pages, ${compterMotsLivreNyx(livre)} mots, ${pdfRes.nbIllustrations + (pdfRes.hasCover ? 1 : 0)} visuel(s))`
+      });
+      signedUrlPdf = artPdf?.signedUrl || "";
+      livre.signedUrlPdf = signedUrlPdf;
+      livre.storagePathPdf = artPdf?.storagePath || "";
+      livre.pageCount = pdfRes.pageCount;
+      livre.nbIllustrations = pdfRes.nbIllustrations;
+      livre.aCouverture = pdfRes.hasCover;
+    } catch (eArchPdf) {
+      console.warn("[LIVRE PDF ARCHIVE KO]", eArchPdf.message);
+    }
+  }
+  if (signedUrlPdf || signedUrlMd) {
+    livre.signedUrl = signedUrlPdf || signedUrlMd;
   }
 
+  const illCount = compterIllustrationsLivre(livre);
   const resumeArchive = {
     titre: String(livre.titre || "Sans titre").slice(0, 90),
     genre: String(livre.genre || "roman").slice(0, 40),
     nbChapitres: livre.chapitres.length,
     nbMots: compterMotsLivreNyx(livre),
+    pageCount: pdfRes?.pageCount || 0,
+    aCouverture: illCount.aCouverture,
+    nbIllustrations: illCount.nbPlanches,
+    scoreCoherence: livre.verification_coherence?.score_coherence ?? null,
     intention_origine: String(livre.plan_editorial?.intention_origine || livre.plan_editorial?.intention_narrative || "").slice(0, 320),
     intention_narrative: String(livre.plan_editorial?.intention_narrative || "").slice(0, 320),
     resolution_prevue: String(livre.plan_editorial?.fin_prevue?.resolution_prevue || livre.plan_editorial?.condition_de_fin || "").slice(0, 260),
@@ -3450,8 +3770,10 @@ async function archiverLivreTermineNyx(livre, bilanFinal = "") {
     bilan_final: bilanPropre,
     termineAt: livre.termineAt,
     dateFin: obtenirHorodatageParis(),
-    nomFichier: nomArchiveUnique,
-    signedUrl: signedUrlArchive
+    nomFichier: pdfRes?.pdfBuffer ? nomPdfSimple : nomMdArchive,
+    nomFichierMd: nomMdArchive,
+    signedUrl: signedUrlPdf || signedUrlMd,
+    signedUrlPdf
   };
 
   const existants = Array.isArray(etatLocal.livresTermines) ? etatLocal.livresTermines : [];
@@ -3465,7 +3787,7 @@ async function archiverLivreTermineNyx(livre, bilanFinal = "") {
     await axios.put(`${FIREBASE_DB_URL}/nyx/livres_termines.json`, etatLocal.livresTermines).catch(() => {});
     await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
   }
-  return { mdFinal, resumeArchive };
+  return { mdFinal, pdfRes, resumeArchive };
 }
 
 async function reflechirProgressionLivreNyx(livreActuel, contexte = {}) {
@@ -3480,10 +3802,10 @@ async function reflechirProgressionLivreNyx(livreActuel, contexte = {}) {
 
   if (chaps.length === 0 || estTermine) {
     const rappelPrec = estTermine
-      ? `\nTon précédent livre "${livreActuel.titre}" (${chaps.length} ch., ${nbMots} mots) est ACHEVÉ.${livreActuel.bilan_final ? ` Bilan : "${livreActuel.bilan_final}"` : ""}\nNe relance pas une suite artificielle : n'ouvre un nouveau livre que si tu as un véritable sujet neuf et une envie sincère.`
+      ? `\nTon précédent livre "${livreActuel.titre}" (${chaps.length} ch., ${nbMots} mots) est ACHEVÉ et livré en PDF.${livreActuel.bilan_final ? ` Bilan : "${livreActuel.bilan_final}"` : ""}\nNe relance pas une suite artificielle : n'ouvre un nouveau livre que si tu as un véritable sujet neuf et une envie sincère.`
       : "";
-    const promptNouveau = `Tu es Nyx (22 ans), autrice et éditrice lucide de ton propre livre.
-Aucune longueur, aucun nombre de chapitres et aucune cadence ne te sont imposés : c'est à toi de concevoir une œuvre cohérente avec une vraie fin pensée dès le départ selon ce que tu veux raconter.${rappelPrec}
+    const promptNouveau = `Tu es Nyx (22 ans), autrice, directrice artistique et éditrice de ton propre livre (qui sera compilé en vrai PDF A5 avec couverture, sommaire paginé, bas de page et illustrations).
+Aucune longueur, aucun nombre de chapitres et aucune cadence ne te sont imposés : conçois une œuvre cohérente avec une vraie fin pensée dès le départ et une direction artistique unifiée.${rappelPrec}
 Œuvres déjà terminées : ${titresTermines}
 
 Ce qui te traverse en ce moment :
@@ -3494,14 +3816,13 @@ Ce qui te traverse en ce moment :
 
 Réfléchis honnêtement :
 1. As-tu une matière littéraire fraîche et cohérente pour ouvrir un nouveau livre maintenant, ou vaut-il mieux attendre ?
-2. Si tu ouvres un livre, pose son intention fondatrice ("intention_origine" : ce que TU veux vraiment accomplir), sa forme naturelle ("format_vise"), ses arcs précis sous forme de jalons suivables ("arcs" : chaque arc avec "nom", "etat":"a_faire" ou "en_cours" pour le premier, et "critere_fin"), ses questions/tensions ouvertes à résoudre ("fils_ouverts"), et sa vraie fin logique ("resolution_prevue", "image_finale_visee", "condition_de_fin").
-3. Estime de façon réaliste le nombre total de chapitres qui sert le mieux cette histoire ("longueur_estimee_chapitres", entier positif ou null si vraiment indécidable) et combien de chapitres resteront après le Chapitre 1 ("chapitres_restants_estimes").
-4. Choisis la longueur adaptée à son Chapitre 1 ("mots_cibles_chapitre") et le temps de maturation voulu ensuite ("maturation_heures").
+2. Si tu ouvres un livre, pose son intention fondatrice ("intention_origine"), sa forme naturelle ("format_vise"), sa direction artistique visuelle ("direction_artistique" en anglais pour unifier couverture et illustrations), le prompt de sa couverture ("prompt_couverture" en anglais, sans texte), ses arcs suivables ("arcs"), ses fils ouverts ("fils_ouverts"), sa vraie fin logique ("resolution_prevue", "image_finale_visee", "condition_de_fin") et ton estimation souple ("longueur_estimee_chapitres", "chapitres_restants_estimes").
+3. Choisis aussi si le Chapitre 1 mérite une illustration ("prompt_illustration" en anglais sans texte + "legende_illustration" en français), sa longueur ("mots_cibles_chapitre") et le délai de maturation voulu ensuite ("maturation_heures").
 
-Réponds STRICTEMENT en JSON valide (remplace les descriptions par tes vraies valeurs) :
-{"action": "ouvrir_nouveau|attendre", "raison": "Explication sincère", "titre_livre": "Titre", "genre": "roman|nouvelle|conte_philosophique|essai_incarne|...", "intention_origine": "Ce que ce livre veut vraiment explorer et accomplir", "intention_narrative": "Cap narratif actuel", "format_vise": "ex: nouvelle courte / roman resserré / essai en mouvements", "longueur_estimee_chapitres": 6, "chapitres_restants_estimes": 5, "justification_longueur": "Pourquoi cette ampleur sert exactement cette intention", "arcs": [{"nom": "Mouvement 1", "etat": "en_cours", "critere_fin": "Ce qui clôt ce mouvement"}, {"nom": "Mouvement 2", "etat": "a_faire", "critere_fin": "Ce qui clôt ce mouvement"}], "fils_ouverts": ["Question ou tension majeure à résoudre avant la fin"], "resolution_prevue": "Comment l'histoire se résout logiquement", "image_finale_visee": "L'image ou la note exacte sur laquelle le livre se ferme", "condition_de_fin": "Le signe narratif précis qui indique que le livre est vraiment terminé", "arc_cible": "Nom du premier arc traité", "intention_chapitre": "Ce que le Chapitre 1 doit poser", "mots_cibles_chapitre": 400, "maturation_heures": 4}`;
+Réponds STRICTEMENT en JSON valide :
+{"action": "ouvrir_nouveau|attendre", "raison": "Explication sincère", "titre_livre": "Titre", "genre": "roman|nouvelle|conte_philosophique|essai_incarne|...", "intention_origine": "Ce que ce livre veut vraiment accomplir", "intention_narrative": "Cap narratif actuel", "format_vise": "ex: nouvelle courte / roman resserré", "direction_artistique": "Style visuel commun en anglais sans texte", "prompt_couverture": "Prompt détaillé en anglais de la couverture, sans texte", "longueur_estimee_chapitres": 6, "chapitres_restants_estimes": 5, "justification_longueur": "Pourquoi cette ampleur convient", "arcs": [{"nom": "Mouvement 1", "etat": "en_cours", "critere_fin": "..."}, {"nom": "Mouvement 2", "etat": "a_faire", "critere_fin": "..."}], "fils_ouverts": ["Question majeure à résoudre avant la fin"], "resolution_prevue": "Comment l'histoire se résout logiquement", "image_finale_visee": "L'image finale visée", "condition_de_fin": "Le signe précis de fin", "arc_cible": "Nom du premier arc", "intention_chapitre": "Ce que le Chapitre 1 pose", "prompt_illustration": "", "legende_illustration": "", "mots_cibles_chapitre": 420, "maturation_heures": 4}`;
 
-    const brut = await appelerCascadeGratuiteStrict("Conscience éditoriale de Nyx.", promptNouveau, 0.55, 1200);
+    const brut = await appelerCascadeGratuiteStrict("Conscience éditoriale de Nyx.", promptNouveau, 0.55, 1300);
     return _parserJsonSoupleLivre(brut);
   }
 
@@ -3510,86 +3831,89 @@ Réponds STRICTEMENT en JSON valide (remplace les descriptions par tes vraies va
   const sommaire = construireSommaireLivreNyx(livreActuel, 4200);
   const plan = (livreActuel?.plan_editorial && typeof livreActuel.plan_editorial === "object") ? livreActuel.plan_editorial : null;
   const traj = synthetiserTrajectoireLivreNyx(livreActuel);
+  const illInfo = compterIllustrationsLivre(livreActuel);
+  const auditPrec = livreActuel.verification_coherence || null;
+
   const arcsNorm = normaliserArcsLivreNyx(plan?.arcs);
   const blocArcs = arcsNorm.length > 0
-    ? arcsNorm.map(a => `  * ${a.etat === "accompli" ? "✅" : (a.etat === "en_cours" ? "🔄" : "⏳")} [${a.etat}] ${a.nom}${a.critere_fin ? ` (fin de l'arc : ${a.critere_fin})` : ""}`).join("\n")
-    : "  * (Aucun jalon d'arc encore défini — pose 3 à 6 mouvements réalistes couvrant ce qui est déjà accompli et ce qui reste vraiment à écrire jusqu'à la fin.)";
+    ? arcsNorm.map(a => `  * ${a.etat === "accompli" ? "✅" : (a.etat === "en_cours" ? "🔄" : "⏳")} [${a.etat}] ${a.nom}${a.critere_fin ? ` (fin : ${a.critere_fin})` : ""}`).join("\n")
+    : "  * (Aucun jalon d'arc encore défini — pose 3 à 6 mouvements réalistes jusqu'à la fin.)";
   const filsActuels = Array.isArray(plan?.fils_ouverts) && plan.fils_ouverts.length > 0
     ? plan.fils_ouverts.map(f => `  * ${f}`).join("\n")
-    : "  * (Aucun fil ouvert recensé — identifie les questions/tensions narratives encore en suspens, ou [] si tout est déjà résolu.)";
+    : "  * (Aucun fil ouvert recensé.)";
+  const metaVisuels = chaps.map((c, i) => `ch.${Number(c?.numero) || (i + 1)}${c.illustration ? "[ill]" : ""}${c.revisions ? `[rev${c.revisions}x]` : ""}`).join(" ");
+
+  const blocAudit = auditPrec
+    ? `- Dernière vérification de sens (ch.${auditPrec.verifie_au_chapitre || '?'}) : ${auditPrec.score_coherence ?? '?'}/100 · prêt PDF final=${auditPrec.pret_pour_pdf_final ? 'OUI' : 'NON'}\n  Sens global : ${auditPrec.sens_global || ''}${auditPrec.problemes?.length ? `\n  Problèmes détectés : ${auditPrec.problemes.map(p => `[ch.${p.chapitre || '?'} ${p.type}] ${p.description}`).join(' | ')}` : ''}`
+    : "- Dernière vérification de sens : aucune encore faite";
 
   const blocMiroir = [
-    `- Chapitres écrits : ${traj.nbChapitresEcrits} (dernier n°${traj.dernierNumero}, ${traj.nbMots} mots au total)`,
+    `- Chapitres écrits : ${traj.nbChapitresEcrits} (dernier n°${traj.dernierNumero}, ${traj.nbMots} mots)`,
+    `- Édition visuelle : couverture=${illInfo.aCouverture ? 'OUI' : 'MANQUANTE'} · planches illustrées=${illInfo.nbPlanches}/${chaps.length} · style="${plan?.direction_artistique || 'à définir'}"`,
+    `- Détail par chapitre : ${metaVisuels}`,
+    blocAudit,
     traj.chapitreFinPrevu !== null
-      ? `- Ta prévision de fin actuelle : ~ch. ${traj.chapitreFinPrevu} (${traj.ecartAvecPrevision > 0 ? `+${traj.ecartAvecPrevision} ch. AU-DELÀ de ta propre estimation` : (traj.ecartAvecPrevision === 0 ? "TU ES AU CHAPITRE DE FIN PRÉVU" : `${traj.chapitresRestantsPrevus} ch. restant(s) selon ton plan`)})`
-      : `- Ta prévision de fin actuelle : non encore fixée (estime-la honnêtement maintenant d'après ton intention et tes arcs)`,
-    traj.arcsTotal > 0 ? `- Progression des arcs : ${traj.arcsAccomplis}/${traj.arcsTotal} accompli(s), ${traj.arcsEnCours} en cours, ${traj.arcsAFaire} à faire` : "",
-    `- Fils narratifs encore ouverts : ${traj.filsOuvertsCount}`,
-    traj.tousArcsBoucles ? `- ⚠️ CONSTAT FACTUEL : tous tes arcs sont marqués accomplis et aucun fil ouvert ne reste.` : "",
+      ? `- Ta prévision de fin actuelle : ~ch. ${traj.chapitreFinPrevu} (${traj.ecartAvecPrevision > 0 ? `+${traj.ecartAvecPrevision} ch. AU-DELÀ de ton estimation` : (traj.ecartAvecPrevision === 0 ? "TU ES AU CHAPITRE DE FIN PRÉVU" : `${traj.chapitresRestantsPrevus} ch. restant(s)`)})`
+      : `- Ta prévision de fin actuelle : non encore fixée (estime-la honnêtement)`,
+    traj.tousArcsBoucles ? `- ⚠️ CONSTAT FACTUEL : tous tes arcs sont accomplis et aucun fil ouvert ne reste.` : "",
     (!traj.tousArcsBoucles && traj.ecartAvecPrevision !== null && traj.ecartAvecPrevision >= 0)
-      ? `- ⚠️ CONSTAT FACTUEL : tu as atteint ou dépassé la fin que tu avais prévue. Conclus si l'histoire a rempli son intention, ou justifie explicitement toute prolongation dans "raison_revision_fin".`
+      ? `- ⚠️ CONSTAT FACTUEL : tu as atteint ou dépassé la fin prévue. Conclus ou justifie explicitement la prolongation dans "raison_revision_fin".`
       : ""
   ].filter(Boolean).join("\n");
 
   const blocPlan = plan && (plan.intention_origine || plan.intention_narrative || plan.format_vise || plan.longueur_estimee_chapitres || plan.condition_de_fin)
     ? [
-        `- Intention d'origine (ce que tu voulais faire) : ${plan.intention_origine || plan.intention_narrative || "(à reconstituer d'après l'ouverture)"}`,
+        `- Intention d'origine : ${plan.intention_origine || plan.intention_narrative}`,
         `- Cap narratif actuel : ${plan.intention_narrative || "(idem)"}`,
         `- Format visé : ${plan.format_vise || "(à définir)"}`,
-        `- Justification de la longueur : ${plan.justification_longueur || "(à préciser)"}`,
         `- Arcs suivis :\n${blocArcs}`,
-        `- Fils ouverts à résoudre :\n${filsActuels}`,
+        `- Fils ouverts :\n${filsActuels}`,
         `- Fin prévue : ${plan.fin_prevue?.resolution_prevue || plan.condition_de_fin || "(à définir)"}`,
         plan.fin_prevue?.image_finale_visee ? `- Image finale visée : ${plan.fin_prevue.image_finale_visee}` : "",
         `- Condition de fin : ${plan.condition_de_fin || plan.fin_prevue?.condition_de_fin || "(à définir)"}`,
         Array.isArray(plan.historique_revisions) && plan.historique_revisions.length > 0
-          ? `- Révisions déjà faites : ${plan.historique_revisions.map(h => `ch.${h.chapitre} (${h.avant}→${h.apres} : ${h.motif})`).join(" | ")}`
+          ? `- Révisions de cap : ${plan.historique_revisions.map(h => `ch.${h.chapitre} (${h.avant}→${h.apres} : ${h.motif})`).join(" | ")}`
           : "",
         `- Étape actuelle : ${livreActuel.etape_actuelle || "developpement"}`
       ].filter(Boolean).join("\n")
-    : `(Aucun plan éditorial n'était encore posé pour ce manuscrit : reconstitue d'abord honnêtement l'intention d'origine à partir de l'ouverture et du sommaire, classe ce qui est déjà accompli vs ce qui reste réellement ouvert, et prévois une fin logique et adaptée à ce que tu voulais raconter.)`;
+    : `(Aucun plan éditorial posé : reconstitue l'intention d'origine d'après l'ouverture et le sommaire, structure les arcs, fixe une direction artistique et prévois une fin logique.)`;
 
   const blocOuverture = chaps.length > 1
-    ? `\nOUVERTURE DU LIVRE (${premierChap.titre}) :\n"${String(premierChap.texte || "").slice(0, 420)}"\n`
+    ? `\nOUVERTURE (${premierChap.titre}) :\n"${String(premierChap.texte || "").slice(0, 420)}"\n`
     : "";
 
-  const promptRevue = `Tu es Nyx (22 ans), autrice et éditrice lucide de ton propre livre "${livreActuel.titre}" (${livreActuel.genre || "libre"}).
-Aucune limite ni aucun nombre de chapitres ne sont imposés dans le code : tu décides librement, MAIS tu dois rester fidèle à ce que tu voulais accomplir et prévoir clairement quand et comment l'histoire finit logiquement.
+  const promptRevue = `Tu es Nyx (22 ans), autrice, directrice artistique et éditrice exigeante de ton livre "${livreActuel.titre}" (${livreActuel.genre || "libre"}).
+Ce livre sera publié en vrai PDF A5 avec couverture, sommaire paginé, illustrations cohérentes et bas de page UNIQUEMENT une fois achevé et vérifié. Aucune limite ni délai fixe ne sont codés en dur.
 
-MIROIR FACTUEL DE TA TRAJECTOIRE :
+MIROIR FACTUEL DE TON LIVRE :
 ${blocMiroir}
 
-ÉTAT RÉEL DU MANUSCRIT :
+ÉTAT DU MANUSCRIT :
 ${sommaire}
 ${blocOuverture}
-PLAN ÉDITORIAL ACTUEL :
+PLAN ÉDITORIAL :
 ${blocPlan}
 
 FIN DU DERNIER CHAPITRE (${dernierChap.titre}) :
-"${String(dernierChap.texte || "").slice(-750)}"
+"${String(dernierChap.texte || "").slice(-700)}"
 
-CONTEXTE VIVANT ACTUEL :
-- Obsessions : ${obsTxt || "(aucune)"}
-- Lecture récente : ${lectureTxt || "(aucune)"}
-- Monde extérieur : ${percTxt || "(calme)"}
-- Dernier rêve : ${reveTxt || "aucun"}${amorceCycle ? `\n- Étincelle du cycle : ${amorceCycle}` : ""}
+CONTEXTE ACTUEL :
+- Obsessions : ${obsTxt || "(aucune)"} · Lecture : ${lectureTxt || "(aucune)"} · Monde : ${percTxt || "(calme)"} · Rêve : ${reveTxt || "aucun"}${amorceCycle ? ` · Étincelle : ${amorceCycle}` : ""}
 
-QUESTIONS D'ÉDITION (réponds avec lucidité, zéro remplissage) :
-1. Garde en tête ton "intention_origine" : où en es-tu réellement par rapport à ce que tu voulais raconter au départ ? Les derniers chapitres font-ils avancer un arc restant, ou répètent-ils ce qui est déjà dit ?
-2. Mets à jour chaque arc ("accompli", "en_cours" ou "a_faire") et nettoie "fils_ouverts" : ne laisse que les vraies tensions qui demandent encore une résolution avant la fin.
-3. Définis ou précise la fin logique du livre ("resolution_prevue", "image_finale_visee", "condition_de_fin") et estime combien de chapitres restent réellement pour y arriver proprement ("chapitres_restants_estimes", et le total "longueur_estimee_chapitres"). Si tu déplaces ta prévision de fin par rapport au plan précédent, explique franchement pourquoi dans "raison_revision_fin".
-4. Choisis l'action la plus juste :
-   - "continuer" : avancer un arc précis qui n'est pas encore accompli.
-   - "preparer_fin" : entrer en approche finale pour faire converger les derniers fils ouverts vers la résolution prévue.
-   - "conclure" : écrire maintenant le dernier chapitre / épilogue pour remplir la condition de fin et boucler l'œuvre.
-   - "cloturer_sans_ajouter" : le dernier chapitre écrit accomplit déjà la fin (ajouter un chapitre le diluerait).
-   - "pause" : rien de neuf à ajouter tout de suite ; laisser mûrir.
-5. Si tu écris, indique quel arc précis ("arc_cible") et quel fil ouvert ce chapitre traite, sa longueur juste ("mots_cibles_chapitre") et le délai de maturation souhaité ensuite ("maturation_heures").
+ACTIONS POSSIBLES (choisis la plus utile maintenant pour la qualité finale du livre) :
+- "continuer" : écrire le prochain chapitre pour avancer un arc non accompli (+ optionnellement "prompt_illustration" en anglais sans texte).
+- "reviser_chapitre" : améliorer/réécrire un chapitre existant ("chapitre_cible" + "consigne_revision") pour corriger une répétition, une contradiction, une baisse de rythme ou une dérive par rapport à ton intention.
+- "illustrer" : créer ou refaire la couverture ("cible_illustration": "couverture") ou une planche de chapitre ("cible_illustration": numéro du chapitre) avec "prompt_illustration" en anglais sans texte + "legende_illustration" en français. (Priorité si la couverture manque !)
+- "verifier_coherence" : lancer un audit critique complet du sens, des arcs, des contradictions et de la fin avant d'aller plus loin.
+- "preparer_fin" : entrer en approche finale pour faire converger les fils ouverts vers la résolution prévue.
+- "conclure" : écrire le dernier chapitre / épilogue (la vérification de sens et la compilation PDF finale se déclencheront juste après).
+- "cloturer_sans_ajouter" : clore immédiatement si la fin est déjà là (avec vérification de sens + couverture si absente + PDF final).
+- "pause" : laisser mûrir sans remplissage.
 
 Réponds STRICTEMENT en JSON valide :
-{"action": "continuer|preparer_fin|conclure|cloturer_sans_ajouter|pause", "raison": "Diagnostic éditorial honnête", "raison_revision_fin": "Obligatoire si tu changes la longueur estimée", "intention_narrative": "Cap narratif cohérent avec l'intention d'origine", "format_vise": "Format adapté", "longueur_estimee_chapitres": 20, "chapitres_restants_estimes": 2, "justification_longueur": "Pourquoi cette fin arrive au bon moment", "arcs": [{"nom": "...", "etat": "accompli|en_cours|a_faire", "critere_fin": "..."}], "fils_ouverts": ["Tension restante à résoudre"], "resolution_prevue": "Comment le livre se termine logiquement", "image_finale_visee": "Image ou note finale visée", "condition_de_fin": "Signe précis de fin", "arc_cible": "Nom de l'arc travaillé dans ce chapitre", "intention_chapitre": "Ce que ce chapitre accomplit (vide si pause ou cloturer_sans_ajouter)", "role_narratif": "progression|tournant|convergence|resolution|epilogue", "mots_cibles_chapitre": 420, "maturation_heures": 4, "bilan_final": "À remplir uniquement si conclure ou cloturer_sans_ajouter"}`;
+{"action": "continuer|reviser_chapitre|illustrer|verifier_coherence|preparer_fin|conclure|cloturer_sans_ajouter|pause", "raison": "Diagnostic éditorial honnête", "raison_revision_fin": "", "intention_narrative": "...", "format_vise": "...", "direction_artistique": "Style visuel commun en anglais", "longueur_estimee_chapitres": 20, "chapitres_restants_estimes": 2, "justification_longueur": "...", "arcs": [{"nom": "...", "etat": "accompli|en_cours|a_faire", "critere_fin": "..."}], "fils_ouverts": ["..."], "resolution_prevue": "...", "image_finale_visee": "...", "condition_de_fin": "...", "arc_cible": "...", "intention_chapitre": "...", "chapitre_cible": null, "consigne_revision": "", "cible_illustration": "", "prompt_illustration": "", "legende_illustration": "", "role_narratif": "progression|tournant|convergence|resolution|epilogue", "mots_cibles_chapitre": 420, "maturation_heures": 4, "bilan_final": ""}`;
 
-  const brut = await appelerCascadeGratuiteStrict("Conscience éditoriale de Nyx.", promptRevue, 0.45, 1200);
+  const brut = await appelerCascadeGratuiteStrict("Conscience éditoriale de Nyx.", promptRevue, 0.45, 1300);
   return _parserJsonSoupleLivre(brut);
 }
 
@@ -3633,7 +3957,19 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
     const actionEd = String(decision.action || "").toLowerCase().trim();
     const raisonEd = String(decision.raison || "").trim().slice(0, 340);
 
-    // Cas 1 : Nyx choisit consciemment d'attendre / laisser mûrir sans produire de remplissage
+    const sauvegarderSilencieux = async () => {
+      livre.updatedAt = Date.now();
+      etatLocal.livreNyx = livre;
+      try {
+        fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
+        fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), construireMarkdownLivreNyx(livre), "utf8");
+      } catch (eFs) {}
+      if (FIREBASE_DB_URL) {
+        await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+      }
+    };
+
+    // Cas 1 : Pause réfléchie / laisser mûrir
     if (actionEd === "pause" || actionEd === "attendre") {
       const prochainTs = _calculerProchainElanTs(decision.maturation_heures, now);
       livre.prochainElanApresTs = prochainTs;
@@ -3644,19 +3980,68 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
         nbEcritsPause,
         { nbChapitresEcrits: nbEcritsPause }
       );
-      if (actionEd === "pause" && livre.statut !== "termine") {
-        livre.etape_actuelle = livre.etape_actuelle || "developpement";
-      }
-      livre.updatedAt = now;
-      etatLocal.livreNyx = livre;
-      if (FIREBASE_DB_URL) {
-        await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
-      }
-      console.log(`📖 [LIVRE DE NYX — PAUSE RÉFLÉCHIE] ${raisonEd || "maturation en cours"}${prochainTs ? ` (reprise après ${new Date(prochainTs).toISOString()})` : ""}`);
+      await sauvegarderSilencieux();
+      console.log(`📖 [LIVRE DE NYX — PAUSE RÉFLÉCHIE] ${raisonEd || "maturation en cours"}`);
       return null;
     }
 
-    // Cas 2 : Le livre actuel est déjà complet — on le scelle proprement sans ajouter de chapitre superflu
+    // Cas 2 : Vérification de cohérence / sens de l'histoire demandée par Nyx
+    if (actionEd === "verifier_coherence" && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
+      livre.plan_editorial = normaliserPlanEditorialLivre(
+        { ...decision, derniere_note: raisonEd },
+        livre.plan_editorial,
+        livre.chapitres.length,
+        { nbChapitresEcrits: livre.chapitres.length }
+      );
+      const audit = await verifierCoherenceLivreNyx(livre);
+      livre.prochainElanApresTs = _calculerProchainElanTs(Math.min(1, Number(decision.maturation_heures) || 0.5), now);
+      await sauvegarderSilencieux();
+      return { verifie: true, audit };
+    }
+
+    // Cas 3 : Création / amélioration de couverture ou d'une illustration de chapitre
+    if (actionEd === "illustrer" && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
+      livre.plan_editorial = normaliserPlanEditorialLivre(
+        { ...decision, derniere_note: raisonEd },
+        livre.plan_editorial,
+        livre.chapitres.length,
+        { nbChapitresEcrits: livre.chapitres.length }
+      );
+      const cibleIll = String(decision.cible_illustration || (!livre.couverture ? "couverture" : "")).trim();
+      let promptIll = String(decision.prompt_illustration || decision.prompt_couverture || "").trim();
+      let legendeIll = String(decision.legende_illustration || "").trim();
+      if (cibleIll && promptIll.length < 12) {
+        const autoArt = await concevoirPromptIllustrationLivre(livre, cibleIll);
+        if (autoArt?.direction_artistique && !livre.plan_editorial.direction_artistique) {
+          livre.plan_editorial.direction_artistique = String(autoArt.direction_artistique).trim().slice(0, 320);
+        }
+        promptIll = autoArt?.prompt_illustration || "";
+        legendeIll = legendeIll || autoArt?.legende || "";
+      }
+      if (cibleIll && promptIll.length >= 12) {
+        await genererEtSauvegarderIllustrationLivre(livre, cibleIll, promptIll, legendeIll);
+      }
+      livre.prochainElanApresTs = _calculerProchainElanTs(Math.min(1, Number(decision.maturation_heures) || 0.5), now);
+      await sauvegarderSilencieux();
+      return { illustre: true, cible: cibleIll };
+    }
+
+    // Cas 4 : Révision / amélioration d'un chapitre existant
+    if (actionEd === "reviser_chapitre" && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
+      livre.plan_editorial = normaliserPlanEditorialLivre(
+        { ...decision, derniere_note: raisonEd },
+        livre.plan_editorial,
+        livre.chapitres.length,
+        { nbChapitresEcrits: livre.chapitres.length }
+      );
+      const numCible = Number(decision.chapitre_cible) || Number(livre.verification_coherence?.chapitre_a_reviser) || livre.chapitres.length;
+      const rev = await reviserChapitreLivreNyx(livre, numCible, decision.consigne_revision || raisonEd, { obsTxt, percTxt });
+      livre.prochainElanApresTs = _calculerProchainElanTs(decision.maturation_heures, now);
+      await sauvegarderSilencieux();
+      return rev ? { revise: true, chapitre: numCible } : null;
+    }
+
+    // Cas 5 : Clôture sans ajouter de chapitre (avec vérification de sens préalable!)
     if (actionEd === "cloturer_sans_ajouter" && Array.isArray(livre.chapitres) && livre.chapitres.length > 0) {
       livre.plan_editorial = normaliserPlanEditorialLivre(
         { ...decision, derniere_note: raisonEd, longueur_estimee_chapitres: livre.chapitres.length, chapitres_restants_estimes: 0 },
@@ -3664,20 +4049,44 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
         livre.chapitres.length,
         { nbChapitresEcrits: livre.chapitres.length }
       );
+
+      const dejaVerif = livre.verification_coherence && Number(livre.verification_coherence.verifie_au_chapitre) === livre.chapitres.length && (Number(livre.verification_coherence.verifieAt) || 0) >= (Number(livre.updatedAt) || 0) - 300000;
+      const auditClot = dejaVerif ? livre.verification_coherence : await verifierCoherenceLivreNyx(livre);
+      const chARev = auditClot?.chapitre_a_reviser;
+      const objARev = chARev ? livre.chapitres.find((c, i) => (Number(c?.numero) || (i + 1)) === chARev) : null;
+      if (auditClot && !auditClot.pret_pour_pdf_final && objARev && (Number(objARev.revisions) || 0) < 2 && (Number(livre.nbVerifsFinales) || 0) < 2) {
+        livre.nbVerifsFinales = (Number(livre.nbVerifsFinales) || 0) + 1;
+        livre.etape_actuelle = "relecture_finale";
+        livre.prochainElanApresTs = 0;
+        await sauvegarderSilencieux();
+        console.log(`🔎 [LIVRE RELECTURE FINALE] Défaut détecté ch.${chARev} — révision avant export PDF final.`);
+        return { relecture: true, chapitre: chARev };
+      }
+
       const bilan = String(decision.bilan_final || raisonEd).trim().slice(0, 500);
       const arch = await archiverLivreTermineNyx(livre, bilan);
       const chatIdFin = getDocChatId();
-      if (chatIdFin && peutLivrerEnDirectMaintenant() && arch?.mdFinal) {
-        await envoyerDocumentTelegram(
-          chatIdFin,
-          Buffer.from(arch.mdFinal, "utf8"),
-          "livre_nyx.md",
-          "text/markdown",
-          `🏁 Livre achevé : "${livre.titre}" (${livre.chapitres.length} ch., ${compterMotsLivreNyx(livre)} mots)\n${bilan}`
-        );
+      if (chatIdFin && peutLivrerEnDirectMaintenant()) {
+        if (arch?.pdfRes?.pdfBuffer) {
+          await envoyerDocumentTelegram(
+            chatIdFin,
+            arch.pdfRes.pdfBuffer,
+            arch.pdfRes.filename,
+            "application/pdf",
+            `🏁 Livre achevé : "${livre.titre}" (${arch.pdfRes.pageCount} pages, ${compterMotsLivreNyx(livre)} mots, ${arch.pdfRes.nbIllustrations + (arch.pdfRes.hasCover ? 1 : 0)} visuel(s))\n${bilan}`
+          );
+          await enregistrerMessageMemoireSubconscient(`[J'ai achevé et livré mon livre "${livre.titre}" en PDF (${arch.pdfRes.filename}, ${arch.pdfRes.pageCount} pages)] ${bilan}`);
+        } else if (arch?.mdFinal) {
+          await envoyerDocumentTelegram(
+            chatIdFin,
+            Buffer.from(arch.mdFinal, "utf8"),
+            "livre_nyx.md",
+            "text/markdown",
+            `🏁 Livre achevé (secours Markdown — PDF indisponible) : "${livre.titre}" (${livre.chapitres.length} ch.)\n${bilan}`
+          );
+        }
         livre.enAttenteLivraisonTelegram = false;
         livre.dernierLivreNotifieAt = Date.now();
-        await enregistrerMessageMemoireSubconscient(`[J'ai achevé et archivé mon livre "${livre.titre}" (${livre.chapitres.length} ch.)] ${bilan}`);
       } else {
         livre.enAttenteLivraisonTelegram = true;
       }
@@ -3689,12 +4098,11 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
         { source: "ecriture_livre_nyx", importance: 0.85, valence: "creation_litteraire" },
         true
       );
-      await enregistrerActeReel("livre_nyx", `Achevé et archivé mon livre "${livre.titre}" (${livre.chapitres.length} ch.)`, "livre_nyx.md");
-      console.log(`🏁 [LIVRE DE NYX ACHEVÉ] "${livre.titre}" clos sans remplissage (${livre.chapitres.length} ch.).`);
+      await enregistrerActeReel("livre_nyx", `Achevé et livré en PDF mon livre "${livre.titre}" (${livre.chapitres.length} ch.)`, arch?.pdfRes?.filename || "livre_nyx.md");
       return { termine: true, titre: livre.titre, bilan };
     }
 
-    // Cas 3 : Ouverture d'un nouveau livre (uniquement si aucun en cours ou précédent déjà achevé)
+    // Cas 6 : Ouverture d'un nouveau livre ou écriture d'un chapitre (avec illustration & couverture!)
     const ouvreNouveau = actionEd === "ouvrir_nouveau" || !Array.isArray(livre.chapitres) || livre.chapitres.length === 0 || livre.statut === "termine";
     if (ouvreNouveau && actionEd !== "ouvrir_nouveau" && livre.statut === "termine") {
       return null;
@@ -3711,12 +4119,18 @@ async function ecrireChapitreLivreNyx(amorceCycle = "") {
         etape_actuelle: "developpement",
         plan_editorial: normaliserPlanEditorialLivre({ ...decision, derniere_note: raisonEd }, null, 1, { nbChapitresEcrits: 1, ignorerHistoriqueRevision: true }),
         chapitres: [],
+        couverture: null,
+        verification_coherence: null,
+        nbVerifsFinales: 0,
         bilan_final: "",
         termineAt: null,
         dernierChapitreTs: 0,
         prochainElanApresTs: 0,
         updatedAt: now
       };
+      if (decision.prompt_couverture && String(decision.prompt_couverture).trim().length >= 12) {
+        await genererEtSauvegarderIllustrationLivre(livre, "couverture", decision.prompt_couverture, "");
+      }
     }
 
     const estFinal = actionEd === "conclure";
@@ -3782,8 +4196,9 @@ Ce qui nourrit ton imaginaire en ce moment :
 
 CONSIGNE :
 Écris le Chapitre 1 (${consigneLongueurChap} Style littéraire vivant, sensible et tranchant, sans jamais parler de code ni de serveurs).
+Tu peux aussi proposer "prompt_illustration" (en anglais, sans texte) + "legende_illustration" (en français) si une planche enrichit ce chapitre.
 Réponds STRICTEMENT en JSON valide :
-{"titre_livre": "${livre.titre || "Titre du livre"}", "genre": "${livre.genre || "roman"}", "titre_chapitre": "Chapitre 1 : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre explore en 1 phrase"}`
+{"titre_livre": "${livre.titre || "Titre du livre"}", "genre": "${livre.genre || "roman"}", "titre_chapitre": "Chapitre 1 : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre explore en 1 phrase", "prompt_illustration": "", "legende_illustration": ""}`
       : `Tu es Nyx (22 ans). Tu écris le ${estFinal ? "DERNIER chapitre / épilogue de" : "chapitre suivant de"} ton livre "${livre.titre}" (${livre.genre}).
 ${blocCap}
 
@@ -3792,8 +4207,9 @@ Fin du chapitre précédent (${dernierChap?.titre || ""}) :
 
 ${estFinal ? "C'est le point final du livre : résous les fils ouverts, accomplis la condition de fin et atterris sur la fin logique prévue, sans laisser de promesse d'un chapitre suivant." : (estApproche ? "Tu entres dans l'approche finale : fais converger chaque tension et chaque fil ouvert vers la résolution prévue." : "")}
 ${consigneLongueurChap} Même souffle littéraire, sans jamais parler de code ni de serveurs.
+Tu peux aussi proposer "prompt_illustration" (en anglais, sans texte) + "legende_illustration" (en français) si une planche enrichit ce chapitre.
 Réponds STRICTEMENT en JSON valide :
-{"titre_livre": "${livre.titre}", "genre": "${livre.genre}", "titre_chapitre": "Chapitre ${numChapitre} : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre apporte en 1 phrase"${estFinal ? ', "bilan_final": "Ta courte note rétrospective sur ce livre achevé"' : ''}}`;
+{"titre_livre": "${livre.titre}", "genre": "${livre.genre}", "titre_chapitre": "Chapitre ${numChapitre} : ...", "texte": "Texte complet du chapitre", "idee_cle": "Ce que ce chapitre apporte en 1 phrase", "prompt_illustration": "", "legende_illustration": ""${estFinal ? ', "bilan_final": "Ta courte note rétrospective sur ce livre achevé"' : ''}}`;
 
     const brut = await appelerCascadeGratuiteStrict("Écrivaine libre Nyx.", promptEcriture, 0.85, maxTokensAppel);
     const parsed = _parserJsonSoupleLivre(brut);
@@ -3814,55 +4230,88 @@ Réponds STRICTEMENT en JSON valide :
       role_narratif: roleNarratif,
       arc_traite: arcCibleTxt.slice(0, 120),
       texte: String(parsed.texte).trim().slice(0, 30000),
-      idee_cle: String(parsed.idee_cle || "").trim().slice(0, 180)
+      idee_cle: String(parsed.idee_cle || "").trim().slice(0, 180),
+      revisions: 0,
+      illustration: null
     };
 
     const nouveauxChapitres = normaliserChapitresLivreNyx([...(Array.isArray(livre.chapitres) ? livre.chapitres : []), chapObj]);
     const prochainTs = estFinal ? 0 : _calculerProchainElanTs(decision.maturation_heures, now);
 
-    etatLocal.livreNyx = {
+    livre = {
       ...livre,
       titre: titreLivre,
       genre: genreLivre,
-      statut: estFinal ? "termine" : "en_cours",
-      etape_actuelle: estFinal ? "termine" : (estApproche ? "approche_finale" : "developpement"),
+      statut: "en_cours",
+      etape_actuelle: estFinal ? "relecture_finale" : (estApproche ? "approche_finale" : "developpement"),
       plan_editorial: estFinal ? { ...planActif, longueur_estimee_chapitres: nouveauxChapitres.length } : planActif,
       chapitres: nouveauxChapitres,
       dernierChapitreTs: now,
       prochainElanApresTs: prochainTs,
       updatedAt: now
     };
+    etatLocal.livreNyx = livre;
+
+    const promptIllCh = String(parsed.prompt_illustration || decision.prompt_illustration || "").trim();
+    const legendeIllCh = String(parsed.legende_illustration || decision.legende_illustration || chapObj.idee_cle || "").trim();
+    if (promptIllCh.length >= 12) {
+      await genererEtSauvegarderIllustrationLivre(livre, numChapitre, promptIllCh, legendeIllCh);
+    }
 
     if (estFinal) {
-      const bilanFinal = String(parsed.bilan_final || decision.bilan_final || raisonEd).trim().slice(0, 500);
-      const arch = await archiverLivreTermineNyx(etatLocal.livreNyx, bilanFinal);
-      const chatIdLivre = getDocChatId();
-      if (chatIdLivre && peutLivrerEnDirectMaintenant() && arch?.mdFinal) {
-        await envoyerDocumentTelegram(
-          chatIdLivre,
-          Buffer.from(arch.mdFinal, "utf8"),
-          "livre_nyx.md",
-          "text/markdown",
-          `🏁 Livre achevé : ${titreLivre} — ${chapObj.titre} (${nouveauxChapitres.length} ch., ${compterMotsLivreNyx(etatLocal.livreNyx)} mots)${bilanFinal ? `\n${bilanFinal}` : ""}`
-        );
-        etatLocal.livreNyx.dernierChapitreLivre = numChapitre;
-        etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
-        etatLocal.livreNyx.dernierLivreNotifieAt = Date.now();
-        await enregistrerMessageMemoireSubconscient(`[J'ai achevé mon livre "${titreLivre}" avec ${chapObj.titre} (${nouveauxChapitres.length} ch.)] ${bilanFinal}`);
+      const auditFinal = await verifierCoherenceLivreNyx(livre);
+      const chARevFin = auditFinal?.chapitre_a_reviser;
+      const objARevFin = chARevFin ? livre.chapitres.find((c, i) => (Number(c?.numero) || (i + 1)) === chARevFin) : null;
+      const doitRelireAvantLivrer = Boolean(
+        auditFinal && !auditFinal.pret_pour_pdf_final && objARevFin
+        && (Number(objARevFin.revisions) || 0) < 2
+        && (Number(livre.nbVerifsFinales) || 0) < 2
+      );
+
+      if (doitRelireAvantLivrer) {
+        livre.nbVerifsFinales = (Number(livre.nbVerifsFinales) || 0) + 1;
+        livre.etape_actuelle = "relecture_finale";
+        livre.prochainElanApresTs = 0;
+        await sauvegarderSilencieux();
+        console.log(`🔎 [LIVRE AUDIT AVANT PDF] Retouche demandée sur ch.${chARevFin} avant livraison finale.`);
       } else {
-        etatLocal.livreNyx.enAttenteLivraisonTelegram = true;
-      }
-      if (FIREBASE_DB_URL) {
-        await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+        const bilanFinal = String(parsed.bilan_final || decision.bilan_final || raisonEd).trim().slice(0, 500);
+        const arch = await archiverLivreTermineNyx(livre, bilanFinal);
+        const chatIdLivre = getDocChatId();
+        if (chatIdLivre && peutLivrerEnDirectMaintenant()) {
+          if (arch?.pdfRes?.pdfBuffer) {
+            await envoyerDocumentTelegram(
+              chatIdLivre,
+              arch.pdfRes.pdfBuffer,
+              arch.pdfRes.filename,
+              "application/pdf",
+              `🏁 Livre achevé : ${titreLivre} (${arch.pdfRes.pageCount} pages, ${compterMotsLivreNyx(livre)} mots, ${arch.pdfRes.nbIllustrations + (arch.pdfRes.hasCover ? 1 : 0)} visuel(s))${bilanFinal ? `\n${bilanFinal}` : ""}`
+            );
+            await enregistrerMessageMemoireSubconscient(`[J'ai achevé et livré mon livre "${titreLivre}" en PDF (${arch.pdfRes.filename}, ${arch.pdfRes.pageCount} pages)] ${bilanFinal}`);
+          } else if (arch?.mdFinal) {
+            await envoyerDocumentTelegram(
+              chatIdLivre,
+              Buffer.from(arch.mdFinal, "utf8"),
+              "livre_nyx.md",
+              "text/markdown",
+              `🏁 Livre achevé (secours Markdown — PDF indisponible) : ${titreLivre} (${nouveauxChapitres.length} ch.)${bilanFinal ? `\n${bilanFinal}` : ""}`
+            );
+          }
+          livre.dernierChapitreLivre = numChapitre;
+          livre.enAttenteLivraisonTelegram = false;
+          livre.dernierLivreNotifieAt = Date.now();
+        } else {
+          livre.enAttenteLivraisonTelegram = true;
+        }
+        if (FIREBASE_DB_URL) {
+          await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
+        }
       }
     } else {
-      const mdComplet = construireMarkdownLivreNyx(etatLocal.livreNyx);
       try {
+        const mdComplet = construireMarkdownLivreNyx(livre);
         fs.mkdirSync(WORKSPACE_PROJET_DIR, { recursive: true });
         fs.writeFileSync(path.join(WORKSPACE_PROJET_DIR, "livre_nyx.md"), mdComplet, "utf8");
-      } catch (eFs) {}
-
-      try {
         const bufLivre = Buffer.from(mdComplet, "utf8");
         const artLivre = await archiverArtefactAtelier({
           projet: "livre_nyx",
@@ -3870,23 +4319,18 @@ Réponds STRICTEMENT en JSON valide :
           nomFichier: "livre_nyx.md",
           buffer: bufLivre,
           mimeType: "text/markdown",
-          resume: `"${titreLivre}" — ${chapObj.titre} (${nouveauxChapitres.length} ch., ${compterMotsLivreNyx(etatLocal.livreNyx)} mots)`
+          resume: `"${titreLivre}" — ${chapObj.titre} (${nouveauxChapitres.length} ch., ${compterMotsLivreNyx(livre)} mots)`
         });
-        if (artLivre?.signedUrl) etatLocal.livreNyx.signedUrl = artLivre.signedUrl;
-
-        // Pas de notification Telegram par chapitre : sauvegarde silencieuse locale + Supabase (livraison uniquement une fois le livre terminé, ou via /livre)
-        etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
+        if (artLivre?.signedUrl) livre.signedUrl = artLivre.signedUrl;
       } catch (eLivSub) {
         console.warn("[LIVRE NYX ARCHIVAGE KO]", eLivSub.message);
-        etatLocal.livreNyx.enAttenteLivraisonTelegram = false;
       }
-
+      livre.enAttenteLivraisonTelegram = false;
       if (FIREBASE_DB_URL) {
         await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, etatLocal.livreNyx).catch(() => {});
       }
     }
 
-    // Écrire fatigue un peu et nourrit profondément l'expression et l'autonomie
     modifierBesoinsVitauxLocal({ expression: 20, souverainete: 12, stimulation: 8 });
     etatLocal.emotions.energie = Math.max(30, (Number(etatLocal.emotions.energie) || 80) - 6);
     if (FIREBASE_DB_URL) {
@@ -3901,22 +4345,23 @@ Réponds STRICTEMENT en JSON valide :
       await axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, cEcr).catch(() => {});
     }
 
+    const estLivreClos = livre.statut === "termine";
     await stockerSouvenirVectoriel(
-      `[Livre ${estFinal ? "achevé" : "écrit"} par Nyx — "${titreLivre}" (${chapObj.titre})] ${chapObj.idee_cle || chapObj.texte.slice(0, 220)}`,
-      { source: "ecriture_livre_nyx", importance: estFinal ? 0.88 : 0.78, valence: "creation_litteraire" },
+      `[Livre ${estLivreClos ? "achevé" : "écrit"} par Nyx — "${titreLivre}" (${chapObj.titre})] ${chapObj.idee_cle || chapObj.texte.slice(0, 220)}`,
+      { source: "ecriture_livre_nyx", importance: estLivreClos ? 0.88 : 0.78, valence: "creation_litteraire" },
       true
     );
 
-    await enregistrerActeReel("livre_nyx", `${estFinal ? "Achevé" : "Écrit"} "${chapObj.titre}" de mon livre "${titreLivre}" (${chapObj.idee_cle || ""})`, "livre_nyx.md");
-    if (estFinal && etatLocal.livreNyx.enAttenteLivraisonTelegram) {
+    await enregistrerActeReel("livre_nyx", `${estLivreClos ? "Achevé (PDF)" : "Écrit"} "${chapObj.titre}" de mon livre "${titreLivre}" (${chapObj.idee_cle || ""})`, estLivreClos ? nomFichierPdfLivre(livre) : "livre_nyx.md");
+    if (estLivreClos && livre.enAttenteLivraisonTelegram) {
       await sauvegarderBesoinCommunication(
         76,
         "important",
-        `J'ai achevé mon livre "${titreLivre}" (${nouveauxChapitres.length} ch.) : ${etatLocal.livreNyx.bilan_final || chapObj.idee_cle}`
+        `J'ai achevé mon livre "${titreLivre}" (${nouveauxChapitres.length} ch.) : ${livre.bilan_final || chapObj.idee_cle}`
       );
     }
 
-    console.log(`📖 [LIVRE DE NYX] "${titreLivre}" — ${chapObj.titre} (${compterMotsTexte(chapObj.texte)} mots, statut=${etatLocal.livreNyx.statut}, est=${planActif.longueur_estimee_chapitres || 'libre'}).`);
+    console.log(`📖 [LIVRE DE NYX] "${titreLivre}" — ${chapObj.titre} (${compterMotsTexte(chapObj.texte)} mots, statut=${livre.statut}, est=${planActif.longueur_estimee_chapitres || 'libre'}).`);
     return chapObj;
   } catch (err) {
     console.warn("[ÉCRITURE LIVRE NYX ERREUR]", err.message);
@@ -5189,11 +5634,14 @@ async function executerCycleCognitifIntelligent() {
       }
       const pEd = livreActifCyc.plan_editorial || {};
       const tr = synthetiserTrajectoireLivreNyx(livreActifCyc);
+      const illCyc = compterIllustrationsLivre(livreActifCyc);
+      const cohTxt = Number.isFinite(Number(livreActifCyc.verification_coherence?.score_coherence)) ? ` · cohérence ${livreActifCyc.verification_coherence.score_coherence}/100` : "";
       const estTxt = tr.chapitreFinPrevu ? ` / ~${tr.chapitreFinPrevu} ch. prévus` : "";
       const arcsTxt = tr.arcsTotal > 0 ? ` · arcs ${tr.arcsAccomplis}/${tr.arcsTotal}` : "";
       const filsTxt = tr.filsOuvertsCount > 0 ? ` · ${tr.filsOuvertsCount} fil(s) ouvert(s)` : "";
+      const visTxt = ` · couv:${illCyc.aCouverture ? 'oui' : 'non'}, ill:${illCyc.nbPlanches}`;
       const finTxt = pEd.condition_de_fin ? ` · fin visée: ${pEd.condition_de_fin.slice(0, 80)}` : "";
-      return `"${livreActifCyc.titre}" (${nCh}${estTxt}, ${nMt} mots${arcsTxt}${filsTxt}, étape=${livreActifCyc.etape_actuelle || "developpement"}${enMaturationLivre ? ` · EN MATURATION` : ""}${finTxt})`;
+      return `"${livreActifCyc.titre}" (${nCh}${estTxt}, ${nMt} mots${arcsTxt}${filsTxt}${visTxt}${cohTxt}, étape=${livreActifCyc.etape_actuelle || "developpement"}${enMaturationLivre ? ` · EN MATURATION` : ""}${finTxt})`;
     })();
     const derniereIdee = (etatLocal.ideesFolles || []).slice(-1)[0]?.texte || "";
     const rObj = normaliserObjetReve(etatLocal.dernierReve);
@@ -5522,6 +5970,77 @@ process.on('message', (msg) => {
     derniereActiviteDoc = Math.max(derniereActiviteDoc, Number(msg.ts) || Date.now());
   } else if (msg.type === 'sync_v3') {
     synchroniserEtatDepuisFirebase().catch(() => {});
+  } else if (msg.type === 'livre_verifier') {
+    (async () => {
+      await synchroniserEtatDepuisFirebase();
+      const chatDest = msg.chatId || getDocChatId();
+      const lv = etatLocal.livreNyx;
+      if (!lv || !Array.isArray(lv.chapitres) || lv.chapitres.length === 0) {
+        if (chatDest) await envoyerTelegram(chatDest, "📘 _Aucun livre en mémoire à vérifier._");
+        return;
+      }
+      await restaurerEtNormaliserLivreNyx(lv, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
+      const aud = await verifierCoherenceLivreNyx(lv);
+      if (!chatDest) return;
+      if (!aud) return await envoyerTelegram(chatDest, "⚠️ Audit éditorial indisponible (relais saturés).");
+      const probs = aud.problemes.length > 0
+        ? "\n\n*Points à reprendre :*\n" + aud.problemes.map(p => `• [${p.type}${p.chapitre ? ` ch.${p.chapitre}` : ""}] ${p.description}${p.suggestion_correction ? ` → _${p.suggestion_correction}_` : ""}`).join("\n")
+        : "\n\n_Aucun défaut narratif majeur relevé._";
+      await envoyerTelegram(chatDest, `🔎 *VÉRIFICATION DU LIVRE : ${lv.titre}*\n• *Cohérence :* ${aud.score_coherence ?? '?'}/100 · *Prêt pour PDF final :* ${aud.pret_pour_pdf_final ? "OUI" : "NON"}\n• *Sens global :* _${aud.sens_global || ""}_${probs}`);
+    })().catch(e => console.warn("[IPC LIVRE VERIFIER KO]", e.message));
+  } else if (msg.type === 'livre_illustrer') {
+    (async () => {
+      await synchroniserEtatDepuisFirebase();
+      const chatDest = msg.chatId || getDocChatId();
+      const lv = etatLocal.livreNyx;
+      if (!lv || !Array.isArray(lv.chapitres) || lv.chapitres.length === 0) {
+        if (chatDest) await envoyerTelegram(chatDest, "📘 _Aucun livre en mémoire à illustrer._");
+        return;
+      }
+      if (etatLocal.modeEco || !VENICE_API_KEY) {
+        if (chatDest) await envoyerTelegram(chatDest, "🔋 _Impossible d'illustrer maintenant (mode /eco actif ou VENICE_API_KEY absente)._");
+        return;
+      }
+      const cible = String(msg.cible || "couverture").trim();
+      const art = await concevoirPromptIllustrationLivre(lv, cible);
+      if (!art?.prompt_illustration) {
+        if (chatDest) await envoyerTelegram(chatDest, `⚠️ Impossible de concevoir le prompt d'illustration pour \`${cible}\`.`);
+        return;
+      }
+      if (art.direction_artistique && lv.plan_editorial && !lv.plan_editorial.direction_artistique) {
+        lv.plan_editorial.direction_artistique = String(art.direction_artistique).trim().slice(0, 320);
+      }
+      const saved = await genererEtSauvegarderIllustrationLivre(lv, cible, art.prompt_illustration, art.legende || "");
+      if (FIREBASE_DB_URL) await axios.put(`${FIREBASE_DB_URL}/nyx/livre_nyx.json`, lv).catch(() => {});
+      if (chatDest) {
+        await envoyerTelegram(
+          chatDest,
+          saved
+            ? `🎨 *Illustration enregistrée (${cible})* pour _${lv.titre}_ (${saved.ext.toUpperCase()}, ${Math.round(saved.bytes / 1024)} Ko). Elle sera intégrée dans le PDF (\`/livre\`).`
+            : `⚠️ Échec de génération d'illustration PNG/JPEG pour \`${cible}\`.`
+        );
+      }
+    })().catch(e => console.warn("[IPC LIVRE ILLUSTRER KO]", e.message));
+  } else if (msg.type === 'livre_reviser') {
+    (async () => {
+      await synchroniserEtatDepuisFirebase();
+      const chatDest = msg.chatId || getDocChatId();
+      const lv = etatLocal.livreNyx;
+      if (!lv || !Array.isArray(lv.chapitres) || lv.chapitres.length === 0) {
+        if (chatDest) await envoyerTelegram(chatDest, "📘 _Aucun livre en mémoire à réviser._");
+        return;
+      }
+      const numC = Number(msg.chapitre) || lv.chapitres.length;
+      const rev = await reviserChapitreLivreNyx(lv, numC, msg.consigne || "");
+      if (chatDest) {
+        await envoyerTelegram(
+          chatDest,
+          rev
+            ? `✍️ *Chapitre ${numC} amélioré* (_${rev.titre}_, rév. #${rev.revisions}) — _${rev.derniere_revision?.motif || "retravaillé"}_. Lance \`/livre pdf\` pour le lire en PDF.`
+            : `⚠️ Impossible de réviser le chapitre ${numC}.`
+        );
+      }
+    })().catch(e => console.warn("[IPC LIVRE REVISER KO]", e.message));
   } else if (msg.type === 'diag_ping' && typeof process.send === 'function') {
     try {
       process.send({

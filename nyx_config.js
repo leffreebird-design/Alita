@@ -624,6 +624,7 @@ function normaliserPlanEditorialLivre(rawPlan, fallbackPlan = null, numRevue = 0
     intention_origine: intentionOrigine,
     intention_narrative: intentionNarrative,
     format_vise: strOu(r.format_vise, fb.format_vise, 100),
+    direction_artistique: strOu(r.direction_artistique, fb.direction_artistique, 320),
     longueur_estimee_chapitres: estChaps,
     justification_longueur: strOu(r.justification_longueur, fb.justification_longueur, 420),
     arcs,
