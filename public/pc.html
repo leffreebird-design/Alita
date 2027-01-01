@@ -109,6 +109,56 @@
     }
     .icon-btn:hover { color: var(--text); border-color: var(--line-cyan); background: var(--cyan-dim); }
     .icon-btn.active { color: var(--cyan); border-color: var(--cyan); background: var(--cyan-dim); }
+    .icon-btn.muted { color: #fecdd3; border-color: rgba(251, 113, 133, 0.55); background: var(--rose-dim); }
+    .icon-btn.stop-btn { display: none; color: #fde68a; border-color: rgba(251, 191, 36, 0.45); background: var(--amber-dim); }
+    .icon-btn.stop-btn.show { display: inline-flex; }
+
+    .audio-ctrl {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 8px 2px 3px;
+      background: rgba(15, 23, 36, 0.85);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .audio-ctrl.muted {
+      border-color: rgba(251, 113, 133, 0.42);
+      background: rgba(251, 113, 133, 0.08);
+    }
+    .audio-ctrl .icon-btn {
+      height: 26px; min-width: 26px; padding: 0 6px;
+      border-radius: 6px; background: transparent; border-color: transparent;
+      font-size: 13px;
+    }
+    .audio-ctrl .icon-btn:hover { background: var(--cyan-dim); border-color: var(--line-cyan); }
+    .audio-ctrl.muted .icon-btn.muted { background: var(--rose-dim); border-color: rgba(251, 113, 133, 0.45); }
+    .vol-slider {
+      -webkit-appearance: none; appearance: none;
+      width: 78px; height: 4px; border-radius: 99px;
+      background: rgba(148, 163, 184, 0.25); outline: none; cursor: pointer;
+    }
+    .vol-slider::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--cyan); border: 1.5px solid #05080e;
+      box-shadow: 0 0 8px rgba(0, 229, 255, 0.5);
+      cursor: pointer; transition: transform 0.12s, background 0.15s;
+    }
+    .vol-slider::-webkit-slider-thumb:hover { transform: scale(1.18); }
+    .audio-ctrl.muted .vol-slider::-webkit-slider-thumb { background: var(--rose); box-shadow: 0 0 6px rgba(251, 113, 133, 0.45); }
+    .vol-slider::-moz-range-thumb {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--cyan); border: 1.5px solid #05080e; cursor: pointer;
+    }
+    .audio-ctrl.muted .vol-slider::-moz-range-thumb { background: var(--rose); }
+    .vol-pct {
+      font-family: var(--mono); font-size: 10px; font-weight: 700;
+      color: var(--muted); min-width: 30px; text-align: right;
+    }
+    .audio-ctrl.muted .vol-pct { color: #fecdd3; }
+    .chip-toggle.muted-chip { color: #fecdd3; border-color: rgba(251, 113, 133, 0.5); background: var(--rose-dim); }
+    .vol-card-row { display: flex; align-items: center; gap: 8px; }
+    .vol-card-row .vol-slider { flex: 1; width: auto; }
 
     /* MAIN 3-COLUMN WORKSPACE */
     .workspace {
@@ -480,10 +530,13 @@
     @media (max-width: 1120px) {
       .workspace { grid-template-columns: 240px minmax(0, 1fr) 290px; }
       .status-strip .hide-md { display: none; }
+      .vol-slider { width: 58px; }
     }
     @media (max-width: 860px) {
       .workspace { grid-template-columns: minmax(0, 1fr); }
       aside.left, aside.right { display: none; }
+      .audio-ctrl .vol-pct, #live-clock { display: none; }
+      .audio-ctrl .vol-slider { width: 46px; }
       .workspace.mobile-left aside.left { display: flex; position: fixed; inset: 50px auto 0 0; width: 274px; z-index: 50; }
       .workspace.mobile-right aside.right { display: flex; position: fixed; inset: 50px 0 0 auto; width: 320px; z-index: 50; }
     }
@@ -507,6 +560,12 @@
     </div>
 
     <div class="top-actions">
+      <div id="audio-ctrl" class="audio-ctrl" title="Son &amp; volume de Nyx (Ctrl+M pour couper)">
+        <button class="icon-btn" id="btn-master-mute" title="Couper / réactiver le son (Ctrl+M)" aria-label="Couper ou réactiver le son">🔊</button>
+        <input type="range" id="vol-slider" class="vol-slider" min="0" max="100" step="1" value="85" aria-label="Volume de Nyx" />
+        <span id="vol-pct" class="vol-pct">85%</span>
+        <button class="icon-btn stop-btn" id="btn-stop-speak" title="Stopper la parole en cours" aria-label="Stopper la parole">⏹</button>
+      </div>
       <span id="live-clock" class="clock">--:--:--</span>
       <button class="icon-btn active" id="btn-toggle-left" title="Afficher/masquer panneau gauche">🫀</button>
       <button class="icon-btn active" id="btn-toggle-right" title="Afficher/masquer panneau droit">📚</button>
@@ -558,6 +617,10 @@
           <div class="bar-track"><div id="pc-ram-bar" class="bar-fill sk" style="width:0%;"></div></div>
           <div class="mini-row"><span>CPU / Uptime</span><strong id="pc-cpu-up">—</strong></div>
           <div class="mini-row"><span>Godot 4</span><strong id="pc-godot">—</strong></div>
+          <div class="mini-row"><span>Volume Jarvis</span><strong id="pc-vol-lbl">85%</strong></div>
+          <div class="vol-card-row">
+            <input type="range" id="pc-vol-slider" class="vol-slider" min="0" max="100" step="1" value="85" aria-label="Volume Jarvis PC" />
+          </div>
           <div class="btn-grid">
             <button id="btn-pc-voice-toggle" class="btn sm ok">🔊 Couper voix</button>
             <button id="btn-pc-test-voice" class="btn sm">▶ Test voix</button>
@@ -776,6 +839,13 @@
       const btnMic = document.getElementById('btn-mic');
       const btnTtsToggle = document.getElementById('btn-tts-toggle');
       const btnHandsfree = document.getElementById('btn-handsfree');
+      const audioCtrlEl = document.getElementById('audio-ctrl');
+      const btnMasterMute = document.getElementById('btn-master-mute');
+      const btnStopSpeak = document.getElementById('btn-stop-speak');
+      const volSlider = document.getElementById('vol-slider');
+      const volPctEl = document.getElementById('vol-pct');
+      const pcVolSlider = document.getElementById('pc-vol-slider');
+      const pcVolLbl = document.getElementById('pc-vol-lbl');
       const replyModeSel = document.getElementById('reply-mode');
       const fileInput = document.getElementById('file-input');
       const previewStrip = document.getElementById('preview-strip');
@@ -792,7 +862,17 @@
       let currentPhotoName = '';
       let isBusySending = false;
       let ttsEnabled = localStorage.getItem('nyx_pc_tts') !== '0';
+      const _savedVolRaw = localStorage.getItem('nyx_pc_vol');
+      let masterVolume = (_savedVolRaw !== null && Number.isFinite(Number(_savedVolRaw)))
+        ? Math.max(0, Math.min(100, Math.round(Number(_savedVolRaw))))
+        : 85;
+      const _savedLastVolRaw = localStorage.getItem('nyx_pc_last_vol');
+      let lastNonZeroVolume = (_savedLastVolRaw !== null && Number( _savedLastVolRaw ) > 0)
+        ? Math.max(10, Math.min(100, Math.round(Number(_savedLastVolRaw))))
+        : (masterVolume > 0 ? masterVolume : 85);
       let handsfreeEnabled = localStorage.getItem('nyx_pc_hf') === '1';
+      let localPrefsLoaded = false;
+      let localAudioSyncTimer = null;
       let orbMode = 'idle'; // idle | thinking | speaking | listening | eco
       let lastState = null;
       let lastLocal = null;
@@ -802,6 +882,8 @@
       let pdfBlobUrl = '';
       let currentAudio = null;
       let audioCtx = null;
+      let gainNode = null;
+      let mediaSrcNode = null;
       let analyserNode = null;
       let audioLevel = 0;
       let recognizer = null;
@@ -818,11 +900,105 @@
         document.getElementById('top-mode').textContent = 'CLOUD WEB';
       }
 
+      function isEffectivelyMuted() {
+        return !ttsEnabled || masterVolume <= 0;
+      }
+
+      function speakerIconFor(vol, muted) {
+        if (muted || vol <= 0) return '🔇';
+        if (vol <= 33) return '🔈';
+        if (vol <= 66) return '🔉';
+        return '🔊';
+      }
+
+      function applyLiveAudioVolume() {
+        const eff = isEffectivelyMuted() ? 0 : (masterVolume / 100);
+        if (gainNode) {
+          try { gainNode.gain.value = eff; } catch (e) {}
+        } else if (currentAudio) {
+          try { currentAudio.volume = eff; } catch (e) {}
+        }
+        if (isEffectivelyMuted()) stopAllSpeech(false);
+      }
+
+      function scheduleLocalAudioSync() {
+        if (!IS_LOCAL_BRIDGE) return;
+        if (localAudioSyncTimer) clearTimeout(localAudioSyncTimer);
+        localAudioSyncTimer = setTimeout(() => {
+          fetch('/api/local/audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ muted: !ttsEnabled, volume: masterVolume })
+          }).catch(() => {});
+        }, 120);
+      }
+
+      function setMasterMute(muted, { notify = false, syncLocal = true } = {}) {
+        ttsEnabled = !muted;
+        if (!muted && masterVolume <= 0) {
+          masterVolume = Math.max(10, lastNonZeroVolume || 85);
+          localStorage.setItem('nyx_pc_vol', String(masterVolume));
+        }
+        localStorage.setItem('nyx_pc_tts', ttsEnabled ? '1' : '0');
+        updateToggleButtons();
+        applyLiveAudioVolume();
+        if (syncLocal) {
+          if (muted && IS_LOCAL_BRIDGE) {
+            fetch('/api/local/stop-audio', { method: 'POST' }).catch(() => {});
+          }
+          scheduleLocalAudioSync();
+        }
+        if (notify) toast(isEffectivelyMuted() ? 'Son de Nyx coupé (muet).' : `Son réactivé (${masterVolume}%).`, 'info');
+      }
+
+      function setMasterVolume(val, { syncLocal = true } = {}) {
+        const n = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+        masterVolume = n;
+        if (n > 0) {
+          lastNonZeroVolume = n;
+          localStorage.setItem('nyx_pc_last_vol', String(n));
+          if (!ttsEnabled) {
+            ttsEnabled = true;
+            localStorage.setItem('nyx_pc_tts', '1');
+          }
+        }
+        localStorage.setItem('nyx_pc_vol', String(n));
+        updateToggleButtons();
+        applyLiveAudioVolume();
+        if (syncLocal) scheduleLocalAudioSync();
+      }
+
       function updateToggleButtons() {
-        btnTtsToggle.classList.toggle('on', ttsEnabled);
-        btnTtsToggle.textContent = ttsEnabled ? '🔊 Voix auto' : '🔇 Muet';
+        const muted = isEffectivelyMuted();
+        const ico = speakerIconFor(masterVolume, muted);
+        audioCtrlEl.classList.toggle('muted', muted);
+        btnMasterMute.classList.toggle('muted', muted);
+        btnMasterMute.textContent = ico;
+        btnMasterMute.title = muted ? 'Réactiver le son de Nyx (Ctrl+M)' : 'Couper le son de Nyx (Ctrl+M)';
+        volSlider.value = String(muted ? 0 : masterVolume);
+        volPctEl.textContent = muted ? 'OFF' : `${masterVolume}%`;
+        if (pcVolSlider) pcVolSlider.value = String(muted ? 0 : masterVolume);
+        if (pcVolLbl) pcVolLbl.textContent = muted ? 'Muet' : `${masterVolume}%`;
+
+        btnTtsToggle.classList.toggle('on', !muted);
+        btnTtsToggle.classList.toggle('muted-chip', muted);
+        btnTtsToggle.textContent = muted ? '🔇 Muet' : `🔊 Voix ${masterVolume}%`;
+
         btnHandsfree.classList.toggle('on', handsfreeEnabled);
         btnHandsfree.textContent = handsfreeEnabled ? '🔄 Mains libres ON' : '🔄 Mains libres';
+
+        const pcTag = document.getElementById('pc-voice-tag');
+        const pcBtn = document.getElementById('btn-pc-voice-toggle');
+        if (pcTag) {
+          pcTag.className = `tag ${muted ? 'warn' : 'ok'}`;
+          pcTag.textContent = muted ? 'VOIX OFF' : `VOIX ${masterVolume}%`;
+        }
+        if (pcBtn) {
+          pcBtn.className = `btn sm ${muted ? 'danger' : 'ok'}`;
+          pcBtn.textContent = muted ? '🔊 Réactiver voix' : '🔇 Couper voix';
+        }
+        const speakingNow = orbMode === 'speaking' || Boolean(lastLocal?.isSpeaking);
+        btnStopSpeak.classList.toggle('show', speakingNow);
       }
       updateToggleButtons();
 
@@ -863,6 +1039,7 @@
         };
         orbStateEl.textContent = label || labels[mode] || 'EN VEILLE';
         topDot.className = 'brand-dot' + (mode !== 'idle' ? ` ${mode}` : (lastState?.modeEco ? ' eco' : ''));
+        if (btnStopSpeak) btnStopSpeak.classList.toggle('show', mode === 'speaking' || Boolean(lastLocal?.isSpeaking));
       }
 
       // Clock
@@ -1145,12 +1322,30 @@
       }
 
       // Audio playback with Web Audio API reactive analyser + browser SpeechSynthesis fallback
+      function disconnectAudioNodes() {
+        try { if (mediaSrcNode) mediaSrcNode.disconnect(); } catch (e) {}
+        try { if (gainNode) gainNode.disconnect(); } catch (e) {}
+        try { if (analyserNode) analyserNode.disconnect(); } catch (e) {}
+        mediaSrcNode = null;
+        gainNode = null;
+        analyserNode = null;
+      }
+
       function stopCurrentAudio() {
         if (currentAudio) {
           try { currentAudio.pause(); } catch (e) {}
           currentAudio = null;
         }
+        disconnectAudioNodes();
         try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {}
+      }
+
+      function stopAllSpeech(alsoStopLocal = true) {
+        stopCurrentAudio();
+        if (alsoStopLocal && IS_LOCAL_BRIDGE) {
+          fetch('/api/local/stop-audio', { method: 'POST' }).catch(() => {});
+        }
+        if (orbMode === 'speaking') setOrbMode('idle');
       }
 
       function maybeRestartHandsfree() {
@@ -1166,10 +1361,18 @@
       async function playResponseAudio(audioB64, fallbackText, allowHandsfreeRestart = true) {
         stopCurrentAudio();
         const done = () => {
+          disconnectAudioNodes();
           setOrbMode('idle');
           if (allowHandsfreeRestart) maybeRestartHandsfree();
         };
 
+        if (isEffectivelyMuted()) {
+          if (!allowHandsfreeRestart) toast('Son coupé : clique sur 🔇 en haut pour réactiver le son.', 'info');
+          done();
+          return;
+        }
+
+        const effVol = Math.max(0, Math.min(1, masterVolume / 100));
         if (audioB64 && String(audioB64).length > 100) {
           try {
             const clean = String(audioB64).replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '').trim();
@@ -1178,21 +1381,26 @@
             try {
               if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
               if (audioCtx.state === 'suspended') await audioCtx.resume();
-              const src = audioCtx.createMediaElementSource(aud);
+              mediaSrcNode = audioCtx.createMediaElementSource(aud);
+              gainNode = audioCtx.createGain();
+              gainNode.gain.value = effVol;
               analyserNode = audioCtx.createAnalyser();
               analyserNode.fftSize = 128;
-              src.connect(analyserNode);
+              mediaSrcNode.connect(gainNode);
+              gainNode.connect(analyserNode);
               analyserNode.connect(audioCtx.destination);
+              aud.volume = 1.0;
             } catch (eWa) {
-              analyserNode = null;
+              disconnectAudioNodes();
+              aud.volume = effVol;
             }
             setOrbMode('speaking');
-            aud.onended = () => { currentAudio = null; analyserNode = null; done(); };
-            aud.onerror = () => { currentAudio = null; analyserNode = null; speakBrowserFallback(fallbackText, done); };
+            aud.onended = () => { currentAudio = null; done(); };
+            aud.onerror = () => { currentAudio = null; disconnectAudioNodes(); speakBrowserFallback(fallbackText, done); };
             await aud.play();
             return;
           } catch (ePlay) {
-            analyserNode = null;
+            disconnectAudioNodes();
           }
         }
         if (fallbackText) {
@@ -1203,12 +1411,14 @@
       }
 
       function speakBrowserFallback(text, onDone) {
+        if (isEffectivelyMuted()) return onDone();
         const clean = String(text || '').replace(/```[\s\S]*?```/g, 'Le code est affiché.').replace(/[*_#`]/g, '').trim().slice(0, 500);
         if (!clean || !('speechSynthesis' in window)) return onDone();
         try {
           const u = new SpeechSynthesisUtterance(clean);
           u.lang = 'fr-FR';
           u.rate = 1.04;
+          u.volume = Math.max(0, Math.min(1, masterVolume / 100));
           const voices = window.speechSynthesis.getVoices() || [];
           const fr = voices.find(v => /fr[-_]/i.test(v.lang));
           if (fr) u.voice = fr;
@@ -1496,10 +1706,17 @@
         document.getElementById('pc-cpu-up').textContent = `Load ${(loc.loadAvg || 0).toFixed(2)} · ${formatUptime(loc.uptimeSec || 0)}`;
         document.getElementById('pc-godot').textContent = loc.godot?.available ? `✅ ${loc.godot.version || 'Prêt'}` : 'Non détecté';
 
-        const vt = document.getElementById('pc-voice-tag');
-        vt.className = `tag ${loc.jarvisVoice ? 'ok' : 'warn'}`;
-        vt.textContent = loc.jarvisVoice ? 'VOIX ON' : 'VOIX OFF';
-        document.getElementById('btn-pc-voice-toggle').textContent = loc.jarvisVoice ? '🔇 Couper voix' : '🔊 Activer voix';
+        if (!localPrefsLoaded && typeof loc.jarvisVoice === 'boolean') {
+          localPrefsLoaded = true;
+          ttsEnabled = loc.jarvisVoice;
+          if (Number.isFinite(Number(loc.jarvisVolume))) {
+            masterVolume = Math.max(0, Math.min(100, Math.round(Number(loc.jarvisVolume))));
+            if (masterVolume > 0) lastNonZeroVolume = masterVolume;
+            localStorage.setItem('nyx_pc_vol', String(masterVolume));
+          }
+          localStorage.setItem('nyx_pc_tts', ttsEnabled ? '1' : '0');
+        }
+        updateToggleButtons();
 
         const gCard = document.getElementById('godot-projs-card');
         const gList = document.getElementById('godot-projs-list');
@@ -1625,7 +1842,7 @@
         try {
           const body = {
             texte: finalMsg,
-            tts: ttsEnabled,
+            tts: !isEffectivelyMuted(),
             mode: replyModeSel.value || 'auto',
             source: 'pc'
           };
@@ -1656,7 +1873,7 @@
             date: document.getElementById('live-clock').textContent.slice(0, 5)
           });
 
-          if (ttsEnabled) {
+          if (!isEffectivelyMuted()) {
             await playResponseAudio(data.audio || null, data.reponseVocale || data.reponse || '', true);
           } else {
             setOrbMode('idle');
@@ -1791,11 +2008,19 @@
       });
       btnMic.addEventListener('click', toggleMic);
       orbCanvas.addEventListener('click', toggleMic);
-      btnTtsToggle.addEventListener('click', () => {
-        ttsEnabled = !ttsEnabled;
-        localStorage.setItem('nyx_pc_tts', ttsEnabled ? '1' : '0');
-        updateToggleButtons();
-        if (!ttsEnabled) stopCurrentAudio();
+      btnMasterMute.addEventListener('click', () => setMasterMute(!isEffectivelyMuted(), { notify: true }));
+      btnTtsToggle.addEventListener('click', () => setMasterMute(!isEffectivelyMuted(), { notify: true }));
+      btnStopSpeak.addEventListener('click', () => {
+        stopAllSpeech(true);
+        toast('Lecture vocale stoppée.', 'info');
+      });
+      volSlider.addEventListener('input', (e) => setMasterVolume(e.target.value));
+      pcVolSlider.addEventListener('input', (e) => setMasterVolume(e.target.value));
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
+          e.preventDefault();
+          setMasterMute(!isEffectivelyMuted(), { notify: true });
+        }
       });
       btnHandsfree.addEventListener('click', () => {
         handsfreeEnabled = !handsfreeEnabled;
@@ -1888,12 +2113,16 @@
         const txt = document.getElementById('jarvis-say-input').value.trim();
         if (!txt) return;
         if (IS_LOCAL_BRIDGE) {
+          if (isEffectivelyMuted()) {
+            toast('Son coupé : réactive le son (🔇) pour faire parler le PC.', 'info');
+            return;
+          }
           await fetch('/api/local/speak', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ texte: txt })
           });
-          toast('Parole envoyée sur les enceintes PC.', 'ok');
+          toast(`Parole envoyée sur les enceintes PC (${masterVolume}%).`, 'ok');
         } else {
           await runAction('jarvis_speak', { texte: txt });
         }
@@ -1911,17 +2140,25 @@
       document.getElementById('btn-act-suite-clear').addEventListener('click', () => runAction('suite_clear'));
 
       // Local PC controls
-      document.getElementById('btn-pc-voice-toggle').addEventListener('click', async () => {
-        const res = await fetch('/api/local/toggle-voice', { method: 'POST' });
-        if (res.ok) { const j = await res.json(); toast(j.jarvisVoice ? 'Voix PC activée' : 'Voix PC coupée', 'ok'); fetchLocalStatus(); }
+      document.getElementById('btn-pc-voice-toggle').addEventListener('click', () => {
+        setMasterMute(!isEffectivelyMuted(), { notify: true });
       });
       document.getElementById('btn-pc-test-voice').addEventListener('click', async () => {
+        if (isEffectivelyMuted()) {
+          toast('Son coupé : clique sur 🔇 pour réactiver le son avant le test.', 'info');
+          return;
+        }
+        await fetch('/api/local/audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ muted: false, volume: masterVolume })
+        }).catch(() => {});
         await fetch('/api/local/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ texte: 'Test audio réussi. Ton cockpit Nyx est opérationnel.' })
+          body: JSON.stringify({ texte: `Test audio réussi à ${masterVolume} pour cent. Ton cockpit Nyx est opérationnel.` })
         });
-        toast('Test audio lancé sur tes haut-parleurs.', 'ok');
+        toast(`Test audio lancé (${masterVolume}%).`, 'ok');
       });
       document.getElementById('btn-pc-greet').addEventListener('click', async () => {
         toast('Bonjour Jarvis demandé…', 'info');

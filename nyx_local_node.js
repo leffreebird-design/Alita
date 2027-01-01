@@ -45,7 +45,46 @@ const CLOUD_URL = (process.env.NYX_CLOUD_URL || 'https://alita-gsoe.onrender.com
 const TOKEN = (process.env.CRON_SECRET || '').trim();
 const NODE_ID = process.env.NYX_LOCAL_NODE_ID || `pc-${os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '')}`;
 const VRAM_GO = Number(process.env.NYX_VRAM_GO) || 3;
-let jarvisVoiceActif = process.env.NYX_JARVIS_VOICE !== '0';
+const AUDIO_PREFS_PATH = path.join(__dirname, 'nyx_audio_prefs.json');
+
+function normaliserVolumePct(v, fallback = 85) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function chargerPrefsAudioLocal() {
+  const envVoice = process.env.NYX_JARVIS_VOICE !== '0';
+  const envVol = process.env.NYX_JARVIS_VOLUME !== undefined
+    ? normaliserVolumePct(process.env.NYX_JARVIS_VOLUME, 85)
+    : 85;
+  try {
+    if (fs.existsSync(AUDIO_PREFS_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(AUDIO_PREFS_PATH, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        return {
+          voice: typeof raw.jarvisVoice === 'boolean' ? raw.jarvisVoice : envVoice,
+          volume: raw.jarvisVolume !== undefined ? normaliserVolumePct(raw.jarvisVolume, envVol) : envVol
+        };
+      }
+    }
+  } catch (ePrefRead) {}
+  return { voice: envVoice, volume: envVol };
+}
+
+function sauvegarderPrefsAudioLocal() {
+  try {
+    fs.writeFileSync(
+      AUDIO_PREFS_PATH,
+      JSON.stringify({ jarvisVoice: jarvisVoiceActif, jarvisVolume, updatedAt: Date.now() }, null, 2),
+      'utf8'
+    );
+  } catch (ePrefWrite) {}
+}
+
+const _prefsAudioInit = chargerPrefsAudioLocal();
+let jarvisVoiceActif = _prefsAudioInit.voice;
+let jarvisVolume = _prefsAudioInit.volume;
 const PC_PORT = Math.max(1024, Math.min(65535, Number(process.env.NYX_PC_PORT) || 4321));
 const JARVIS_OPEN_APP = process.env.NYX_OPEN_APP_ON_BOOT === '1';
 const JARVIS_OPEN_PC = process.env.NYX_OPEN_PC_ON_BOOT === '1' || process.argv.includes('--open-pc');
@@ -1145,18 +1184,39 @@ async function verifierJobs() {
 // 2. Repli natif Windows SAPI (voix française locale) si aucun MP3 dispo
 // ============================================================================
 let fileParoleJarvis = Promise.resolve();
+let activeAudioProc = null;
+let paroleGeneration = 0;
+let isSpeakingLocal = false;
+
+function arreterParoleLocale() {
+  paroleGeneration++;
+  const hadActive = Boolean(activeAudioProc || isSpeakingLocal);
+  if (activeAudioProc) {
+    try { activeAudioProc.kill(); } catch (eKill) {}
+    activeAudioProc = null;
+  }
+  isSpeakingLocal = false;
+  return hadActive;
+}
 
 function executerBinaireAudio(cmd, args, extraEnv = {}, timeoutMs = 90000) {
   return new Promise((resolve) => {
     let fini = false;
-    const clore = (code) => { if (!fini) { fini = true; resolve(code); } };
-    let proc;
+    let proc = null;
+    const clore = (code) => {
+      if (!fini) {
+        fini = true;
+        if (activeAudioProc === proc) activeAudioProc = null;
+        resolve(code);
+      }
+    };
     try {
       proc = spawn(cmd, args, {
         env: { ...process.env, ...extraEnv },
         windowsHide: true,
         stdio: 'ignore'
       });
+      activeAudioProc = proc;
     } catch (eSp) {
       return clore(-1);
     }
@@ -1169,11 +1229,14 @@ function executerBinaireAudio(cmd, args, extraEnv = {}, timeoutMs = 90000) {
   });
 }
 
-async function parlerLocalement(texte, audioB64 = null) {
-  if (!jarvisVoiceActif && !TEST_VOICE_ONLY) return 'muet';
+async function parlerLocalement(texte, audioB64 = null, genId = paroleGeneration) {
+  if (genId !== paroleGeneration) return 'annule';
+  const volEff = TEST_VOICE_ONLY ? (jarvisVolume > 0 ? jarvisVolume : 85) : jarvisVolume;
+  if ((!jarvisVoiceActif || volEff <= 0) && !TEST_VOICE_ONLY) return 'muet';
   const textePropre = String(texte || '').trim();
   const cleanB64 = String(audioB64 || '').replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '').trim();
   let tmpMp3 = '';
+  isSpeakingLocal = true;
 
   try {
     if (cleanB64.length > 160) {
@@ -1182,6 +1245,7 @@ async function parlerLocalement(texte, audioB64 = null) {
         tmpMp3 = path.join(os.tmpdir(), `nyx_jarvis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
         fs.writeFileSync(tmpMp3, buf);
 
+        if (genId !== paroleGeneration) return 'annule';
         if (process.platform === 'win32') {
           const psPlayMp3 = [
             'Add-Type -AssemblyName PresentationCore;',
@@ -1190,7 +1254,8 @@ async function parlerLocalement(texte, audioB64 = null) {
             '$w = 0; while (-not $p.NaturalDuration.HasTimeSpan -and $w -lt 45) { Start-Sleep -Milliseconds 100; $w++ };',
             'if (-not $p.NaturalDuration.HasTimeSpan) { $p.Close(); exit 2 };',
             '$dur = [Math]::Min(90, [Math]::Ceiling($p.NaturalDuration.TimeSpan.TotalSeconds) + 1);',
-            '$p.Volume = 1.0; $p.Play();',
+            '$vol = [Math]::Max(0.0, [Math]::Min(1.0, ([int]$env:NYX_AUDIO_VOLUME) / 100.0));',
+            '$p.Volume = $vol; $p.Play();',
             '$sw = [Diagnostics.Stopwatch]::StartNew();',
             'while ($sw.Elapsed.TotalSeconds -lt $dur -and $p.Position -lt $p.NaturalDuration.TimeSpan) { Start-Sleep -Milliseconds 150 };',
             '$p.Stop(); $p.Close(); exit 0'
@@ -1198,19 +1263,21 @@ async function parlerLocalement(texte, audioB64 = null) {
           const rc = await executerBinaireAudio(
             'powershell.exe',
             ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', psPlayMp3],
-            { NYX_AUDIO_PATH: tmpMp3 },
+            { NYX_AUDIO_PATH: tmpMp3, NYX_AUDIO_VOLUME: String(volEff) },
             95000
           );
+          if (genId !== paroleGeneration) return 'annule';
           if (rc === 0) return 'mp3_win';
         } else if (process.platform === 'darwin') {
-          if ((await executerBinaireAudio('afplay', [tmpMp3], {}, 95000)) === 0) return 'mp3_mac';
+          if ((await executerBinaireAudio('afplay', ['-v', (volEff / 100).toFixed(2), tmpMp3], {}, 95000)) === 0) return 'mp3_mac';
         } else {
-          if ((await executerBinaireAudio('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
-          if ((await executerBinaireAudio('mpg123', ['-q', tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
+          if ((await executerBinaireAudio('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', '-volume', String(volEff), tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
+          if ((await executerBinaireAudio('mpg123', ['-q', '-f', String(Math.round(32768 * volEff / 100)), tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
         }
       }
     }
 
+    if (genId !== paroleGeneration) return 'annule';
     if (textePropre) {
       if (process.platform === 'win32') {
         const psSapi = [
@@ -1218,24 +1285,26 @@ async function parlerLocalement(texte, audioB64 = null) {
           '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
           "$fr = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'fr*' } | Select-Object -First 1;",
           'if ($fr) { $s.SelectVoice($fr.VoiceInfo.Name) };',
-          '$s.Rate = 0; $s.Volume = 100;',
+          '$s.Rate = 0; $s.Volume = [Math]::Max(0, [Math]::Min(100, [int]$env:NYX_AUDIO_VOLUME));',
           '$s.Speak($env:NYX_SPEAK_TEXT); exit 0'
         ].join(' ');
         const rcSapi = await executerBinaireAudio(
           'powershell.exe',
           ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psSapi],
-          { NYX_SPEAK_TEXT: textePropre },
+          { NYX_SPEAK_TEXT: textePropre, NYX_AUDIO_VOLUME: String(volEff) },
           60000
         );
+        if (genId !== paroleGeneration) return 'annule';
         if (rcSapi === 0) return 'sapi_win';
       } else if (process.platform === 'darwin') {
         if ((await executerBinaireAudio('say', [textePropre], {}, 60000)) === 0) return 'say_mac';
       } else {
-        if ((await executerBinaireAudio('espeak-ng', ['-v', 'fr', textePropre], {}, 60000)) === 0) return 'espeak_linux';
+        if ((await executerBinaireAudio('espeak-ng', ['-v', 'fr', '-a', String(Math.round(volEff * 2)), textePropre], {}, 60000)) === 0) return 'espeak_linux';
       }
     }
     return 'echec';
   } finally {
+    if (genId === paroleGeneration) isSpeakingLocal = false;
     if (tmpMp3) {
       try { fs.unlinkSync(tmpMp3); } catch (eRm) {}
     }
@@ -1244,9 +1313,10 @@ async function parlerLocalement(texte, audioB64 = null) {
 
 function enfilerParoleLocal(texte, audioB64 = null) {
   const txt = String(texte || '').trim();
+  const genId = paroleGeneration;
   if (txt) console.log(`🗣️ [NYX JARVIS] ${txt}`);
   const tache = fileParoleJarvis
-    .then(() => parlerLocalement(txt, audioB64))
+    .then(() => parlerLocalement(txt, audioB64, genId))
     .catch((e) => { console.warn('⚠️ [JARVIS AUDIO KO]', e.message); return 'echec'; });
   fileParoleJarvis = tache.then(() => undefined, () => undefined);
   return tache;
@@ -1365,6 +1435,8 @@ function obtenirTelemetryLocalPc() {
     ramPct: totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : 0,
     uptimeSec: Math.round(os.uptime()),
     jarvisVoice: jarvisVoiceActif,
+    jarvisVolume,
+    isSpeaking: isSpeakingLocal,
     godot: godotInfo,
     localProjects: scannerProjetsGodotLocaux(),
     cloudUrl: CLOUD_URL,
@@ -1499,7 +1571,34 @@ function demarrerServeurLocalCockpit() {
       }
       if (method === 'POST' && pathname === '/api/local/toggle-voice') {
         jarvisVoiceActif = !jarvisVoiceActif;
-        return envoyerJsonLocal(res, 200, { ok: true, jarvisVoice: jarvisVoiceActif });
+        if (!jarvisVoiceActif) arreterParoleLocale();
+        sauvegarderPrefsAudioLocal();
+        return envoyerJsonLocal(res, 200, { ok: true, jarvisVoice: jarvisVoiceActif, jarvisVolume });
+      }
+      if (method === 'POST' && pathname === '/api/local/audio') {
+        try {
+          const raw = await lireCorpsHttp(req);
+          const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+          if (typeof body.muted === 'boolean') {
+            jarvisVoiceActif = !body.muted;
+          } else if (typeof body.voiceEnabled === 'boolean') {
+            jarvisVoiceActif = body.voiceEnabled;
+          }
+          if (body.volume !== undefined) {
+            jarvisVolume = normaliserVolumePct(body.volume, jarvisVolume);
+          }
+          if (!jarvisVoiceActif || jarvisVolume <= 0) {
+            arreterParoleLocale();
+          }
+          sauvegarderPrefsAudioLocal();
+          return envoyerJsonLocal(res, 200, { ok: true, jarvisVoice: jarvisVoiceActif, jarvisVolume });
+        } catch (eAud) {
+          return envoyerJsonLocal(res, 400, { erreur: eAud.message });
+        }
+      }
+      if (method === 'POST' && pathname === '/api/local/stop-audio') {
+        const stopped = arreterParoleLocale();
+        return envoyerJsonLocal(res, 200, { ok: true, stopped });
       }
       if (method === 'POST' && pathname === '/api/local/speak') {
         try {
