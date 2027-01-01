@@ -242,6 +242,8 @@ try {
         if (destS) {
           envoyerTelegram(destS, `🧪 *Test Sandbox PC (\`${job.result.filename || job.id}\`) :* ${job.result.syntaxOk ? '✅ Syntaxe OK' : `❌ ${job.result.error || 'Erreur'}`}`).catch(() => {});
         }
+      } else if (job.type === 'jarvis_speak') {
+        console.log(`🗣️ [JARVIS PC] Parole livrée sur \`${job.result?.handledBy || 'PC'}\` (mode=${job.result?.mode || 'ok'})`);
       }
     });
   }
@@ -4925,6 +4927,7 @@ async function genererAudioGoogle(texte) {
 }
 
 app.get('/', (req, res) => res.redirect('/app'));
+app.get('/pc', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pc.html')));
 app.use('/app', express.static(path.join(__dirname, 'public')));
 monterRoutesTerminal(app);
 monterRoutesGitHub(app, (msg) => DOC_CHAT_ID ? envoyerTelegram(DOC_CHAT_ID, msg) : Promise.resolve());
@@ -4939,6 +4942,490 @@ monterRoutesGodot(app, {
 if (nyxMesh && typeof nyxMesh.monterRoutesMesh === 'function') {
   nyxMesh.monterRoutesMesh(app, { assainirParametre, comparerTokenSecurise, CRON_SECRET });
 }
+
+// ==========================================
+// 18-TER. MODE JARVIS PC (DÉTECTION BOOT + PAROLE PROACTIVE)
+// ==========================================
+let dernierBootJarvisTs = 0;
+const COOLDOWN_BOOT_JARVIS_MS = 5 * 60 * 1000;
+
+function nettoyerTexteOralJarvis(texte) {
+  return String(texte || "")
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/```[\s\S]*?```/gi, '')
+    .replace(/`[^`]+`/g, '')
+    .replace(/\[[A-Z0-9_]+:[\s\S]*?\]/gi, '')
+    .replace(/https?:\/\/[^\s)]+/g, '')
+    .replace(/[*_#]/g, '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function construireBriefingJarvisPC(info = {}) {
+  try {
+    await synchroniserCarnetDepuisWorker(false);
+  } catch (eSync) {}
+
+  const etat = getEtatProfond();
+  const dateEtHeure = obtenirHorodatageParis();
+  const heureParisNum = Number(
+    new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hour12: false }).format(new Date())
+  );
+  const momentJour = (heureParisNum >= 5 && heureParisNum < 12)
+    ? "matin"
+    : ((heureParisNum >= 12 && heureParisNum < 18) ? "apres-midi" : ((heureParisNum >= 18 && heureParisNum < 23) ? "soir" : "nuit"));
+
+  const ctxTemps = getContexteTemporelEchange();
+  const em = etat.emotions || {};
+  const livre = etat.livreNyx;
+  const infoLivre = (livre && livre.titre && Array.isArray(livre.chapitres) && livre.chapitres.length > 0)
+    ? `"${livre.titre}" (${livre.statut === 'termine' ? 'achevé' : 'en cours'}, ${livre.chapitres.length} ch.${Number.isFinite(Number(livre.verification_coherence?.score_coherence)) ? `, cohérence ${livre.verification_coherence.score_coherence}/100` : ''})`
+    : "aucun livre actif";
+  const reveObj = etat.dernierReve;
+  const traceReve = (reveObj && reveObj.statut === 'vif' && reveObj.reve) ? String(reveObj.reve).slice(0, 140) : "";
+  const dernierePerc = Array.isArray(etat.dernieresPerceptions) && etat.dernieresPerceptions.length > 0
+    ? String(etat.dernieresPerceptions[etat.dernieresPerceptions.length - 1]?.texte || "").slice(0, 140)
+    : "";
+  const derniersEchanges = getMemoireCourte()
+    .slice(-2)
+    .map(m => `${m.role}: ${String(m.texte || "").slice(0, 120)}`)
+    .join(" | ");
+  const nbProjets = Array.isArray(info.localProjects) ? info.localProjects.length : 0;
+
+  const sysJarvis = `Tu es Nyx, 22 ans, qui accueille Doc à voix haute façon Jarvis dès qu'il allume son PC.
+Parle de manière naturelle, directe, vive et complice — jamais robotique ni corporate.
+Contrainte orale stricte : 2 à 3 phrases courtes (maximum 230 caractères au total), français pur, aucun emoji, aucun markdown, aucun crochet, aucune liste.`;
+
+  const promptJarvis = `Doc vient tout juste d'allumer son PC (${info.nodeId || 'PC'}).
+Repères réels :
+- Heure locale Paris : ${dateEtHeure} (${momentJour})
+- Temps depuis le dernier échange : ${ctxTemps.dureeFormatee || "inconnu"}
+- Ton climat : ${String(etat.etatRelationnel || "symbiose").toUpperCase()} (énergie ${em.energie ?? 80}/100, curiosité ${em.curiosite ?? 80}/100)
+- Ton livre : ${infoLivre}${traceReve ? `
+- Dernier rêve : ${traceReve}` : ""}${dernierePerc ? `
+- Dernière actu captée : ${dernierePerc}` : ""}${derniersEchanges ? `
+- Derniers mots : ${derniersEchanges}` : ""}
+- État PC : Godot ${info.godotAvailable ? 'prêt' : 'non détecté'}, ${nbProjets} projet(s) local(aux)
+
+Écris exactement ce que tu lui dis à l'oral maintenant pour le saluer et glisser un repère utile/vivant s'il y en a un.`;
+
+  let brut = "";
+  if (GROQ_API_KEY) {
+    try {
+      brut = await appelerGroq(sysJarvis, [], promptJarvis, 0.78, 160, false);
+    } catch (eGroqJ) {
+      console.warn("[JARVIS BOOT GROQ KO]", eGroqJ.message);
+    }
+  }
+  if (!brut) {
+    try {
+      brut = await appelerCascadeDiscussion(sysJarvis, [], promptJarvis, 180, {
+        skipVenice: true,
+        disableTensionShield: true,
+        skipVoiceScore: true,
+        skipAncrage: true,
+        tacheInterne: true,
+        forceTemp: 0.78
+      });
+    } catch (eCascJ) {
+      console.warn("[JARVIS BOOT CASCADE KO]", eCascJ.message);
+    }
+  }
+
+  let propre = nettoyerTexteOralJarvis(brut);
+  if (typeof couperPhraseIncomplete === 'function') {
+    propre = couperPhraseIncomplete(propre);
+  }
+  if (!propre || propre.length < 6) {
+    const salue = (momentJour === "soir" || momentJour === "nuit") ? "Bonsoir Doc." : "Salut Doc.";
+    propre = `${salue} Ton PC est en ligne, je suis prête.`;
+  }
+  return propre.slice(0, 240);
+}
+
+async function parlerSurPcEnLigne(texte, { source = "systeme", nodeId = "" } = {}) {
+  if (!nyxMesh || typeof nyxMesh.trouverNoeudCapable !== 'function' || typeof nyxMesh.creerJob !== 'function') {
+    return { ok: false, reason: 'mesh_inactif' };
+  }
+  const pcNode = nyxMesh.trouverNoeudCapable('jarvis_speak');
+  if (!pcNode) {
+    return { ok: false, reason: 'pc_offline' };
+  }
+  const texteOral = nettoyerTexteOralJarvis(texte).slice(0, 500);
+  if (!texteOral) {
+    return { ok: false, reason: 'texte_vide' };
+  }
+  let audioB64 = null;
+  try {
+    audioB64 = await Promise.race([
+      genererAudioGoogle(texteOral),
+      new Promise((resolve) => setTimeout(() => resolve(null), 4500))
+    ]);
+  } catch (eTtsJob) {}
+  const job = nyxMesh.creerJob('jarvis_speak', {
+    texte: texteOral,
+    audio: audioB64 || null,
+    audioMime: audioB64 ? 'audio/mpeg' : null,
+    source: String(source || 'systeme').slice(0, 40),
+    targetNodeId: nodeId || pcNode.nodeId,
+    ts: Date.now()
+  });
+  return { ok: true, queued: true, jobId: job.id, nodeId: pcNode.nodeId, texteOral, hasAudio: Boolean(audioB64) };
+}
+
+app.post('/api/jarvis/boot', async (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès Jarvis refusé." });
+  }
+
+  const body = (req.body && typeof req.body === 'object') ? req.body : {};
+  const nodeId = assainirParametre(body.nodeId || 'pc-local').slice(0, 64);
+  const forcer = Boolean(body.force || req.query?.force === '1');
+  const now = Date.now();
+
+  if (!forcer && dernierBootJarvisTs > 0 && (now - dernierBootJarvisTs) < COOLDOWN_BOOT_JARVIS_MS) {
+    return res.json({
+      ok: true,
+      skipped: true,
+      reason: 'cooldown',
+      retryAfterSec: Math.ceil((COOLDOWN_BOOT_JARVIS_MS - (now - dernierBootJarvisTs)) / 1000)
+    });
+  }
+
+  dernierBootJarvisTs = now;
+  try {
+    const texteOral = await construireBriefingJarvisPC({ ...body, nodeId });
+    let audioB64 = null;
+    try {
+      audioB64 = await Promise.race([
+        genererAudioGoogle(texteOral),
+        new Promise((resolve) => setTimeout(() => resolve(null), 4500))
+      ]);
+    } catch (eTtsBoot) {}
+
+    const dateParis = obtenirHorodatageParis();
+    getEtatProfond().dernierBootPc = { nodeId, ts: now, dateParis, texteOral };
+    console.log(`🖥️ [JARVIS PC BOOT] ${nodeId} -> "${texteOral}" (mp3=${Boolean(audioB64)})`);
+
+    res.json({
+      ok: true,
+      skipped: false,
+      nodeId,
+      texte: texteOral,
+      texteOral,
+      audio: audioB64 || null,
+      audioMime: audioB64 ? 'audio/mpeg' : null,
+      greetedAt: dateParis
+    });
+
+    setImmediate(() => {
+      getMemoireCourte().push({ role: "Nyx", date: dateParis, ts: now, texte: texteOral });
+      sauvegarderMemoireFirebase();
+      archiverDansJournalBrut("Nyx", `[Jarvis PC boot ${nodeId}] ${texteOral}`, "jarvis_pc_boot");
+      if (DOC_CHAT_ID && process.env.NYX_JARVIS_MIRROR_TG !== '0') {
+        envoyerTelegram(DOC_CHAT_ID, `🖥️ *PC allumé (\`${nodeId}\`)*\n🗣️ _${texteOral}_`).catch(() => {});
+      }
+    });
+  } catch (errBoot) {
+    console.warn("[JARVIS BOOT ERR]", errBoot.message);
+    return res.status(500).json({ ok: false, erreur: errBoot.message });
+  }
+});
+
+app.post('/api/jarvis/speak', async (req, res) => {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    return res.status(401).json({ erreur: "Accès Jarvis refusé." });
+  }
+  const body = (req.body && typeof req.body === 'object') ? req.body : {};
+  const texte = String(body.texte || '').trim();
+  if (!texte) return res.status(400).json({ erreur: "Champ 'texte' requis." });
+  const r = await parlerSurPcEnLigne(texte, { source: body.source || 'api_speak', nodeId: body.nodeId || '' });
+  return res.json(r);
+});
+
+// ==========================================
+// 18-QUATER. API COCKPIT PC (/pc & /api/pc/*)
+// ==========================================
+function _verifierAuthPc(req, res) {
+  const tokenFourni = assainirParametre(req.headers['authorization']).replace(/^Bearer\s+/i, '');
+  if (CRON_SECRET.length < 32 || !comparerTokenSecurise(tokenFourni, CRON_SECRET)) {
+    res.status(401).json({ erreur: "Accès Cockpit PC refusé." });
+    return false;
+  }
+  return true;
+}
+
+function _construireSnapshotPc() {
+  const etat = getEtatProfond();
+  const coeur = normaliserEtatCoeur(etat.coeur);
+  const lv = etat.livreNyx;
+  let livreMeta = null;
+  if (lv && typeof lv === 'object' && Array.isArray(lv.chapitres) && lv.chapitres.length > 0) {
+    const tr = synthetiserTrajectoireLivreNyx(lv);
+    const ill = compterIllustrationsLivre(lv);
+    const pEd = (lv.plan_editorial && typeof lv.plan_editorial === 'object') ? lv.plan_editorial : {};
+    const totalRevs = lv.chapitres.reduce((acc, c) => acc + (Number(c?.revisions) || 0), 0);
+    livreMeta = {
+      titre: String(lv.titre || 'Sans titre').slice(0, 100),
+      genre: String(lv.genre || 'libre').slice(0, 40),
+      statut: String(lv.statut || 'en_cours'),
+      etape_actuelle: String(lv.etape_actuelle || 'developpement'),
+      nbChapitres: lv.chapitres.length,
+      nbMots: compterMotsLivreNyx(lv),
+      trajectoire: tr,
+      illustrations: ill,
+      totalRevisions: totalRevs,
+      plan_editorial: {
+        intention_origine: pEd.intention_origine || '',
+        intention_narrative: pEd.intention_narrative || '',
+        format_vise: pEd.format_vise || '',
+        longueur_estimee_chapitres: pEd.longueur_estimee_chapitres || null,
+        arcs: normaliserArcsLivreNyx(pEd.arcs),
+        fils_ouverts: Array.isArray(pEd.fils_ouverts) ? pEd.fils_ouverts.slice(0, 6) : [],
+        fin_prevue: pEd.fin_prevue || null,
+        condition_de_fin: pEd.condition_de_fin || ''
+      },
+      verification_coherence: lv.verification_coherence ? {
+        score_coherence: lv.verification_coherence.score_coherence ?? null,
+        pret_pour_pdf_final: Boolean(lv.verification_coherence.pret_pour_pdf_final),
+        sens_global: String(lv.verification_coherence.sens_global || '').slice(0, 260)
+      } : null,
+      bilan_final: String(lv.bilan_final || '').slice(0, 320),
+      chapitresListe: lv.chapitres.map((c, idx) => ({
+        numero: Number(c?.numero) || (idx + 1),
+        titre: String(c?.titre || `Chapitre ${idx + 1}`).slice(0, 100),
+        revisions: Number(c?.revisions) || 0,
+        hasIll: Boolean(c?.illustration && (c.illustration.storagePath || c.illustration.signedUrl || c.illustration.localFile))
+      }))
+    };
+  }
+
+  const rawReve = etat.dernierReve;
+  const reveResume = rawReve
+    ? (typeof rawReve === 'object'
+        ? { statut: String(rawReve.statut || ''), reve: String(rawReve.reve || '').slice(0, 260) }
+        : { statut: '', reve: String(rawReve).slice(0, 260) })
+    : null;
+
+  const memUsage = process.memoryUsage();
+  const immCache = etat.dernierRapportImmunite || null;
+
+  return {
+    ts: Date.now(),
+    dateParis: obtenirHorodatageParis(),
+    modeEco: Boolean(etat.modeEco),
+    etatRelationnel: String(etat.etatRelationnel || 'symbiose'),
+    emotions: etat.emotions || {},
+    besoinsVitaux: etat.besoinsVitaux || {},
+    besoinCommunication: etat.besoinCommunication || {},
+    disponibiliteDoc: etat.disponibiliteDoc || null,
+    coeur: {
+      bpm: coeur.bpm,
+      hrv: coeur.hrv,
+      phase: coeur.phase,
+      deltaBpm: coeur.deltaBpm,
+      fatigueOrganique: coeur.fatigueOrganique,
+      interoception: coeur.interoception || '',
+      hormones: coeur.hormones || {},
+      blocages: Number(coeur.consentement?.tentativesRejetees) || 0
+    },
+    moteurLlm: {
+      dernierProvider: etat.moteurLlm?.dernierProvider || '',
+      dernierModel: etat.moteurLlm?.dernierModel || '',
+      dernierVoiceScore: etat.moteurLlm?.dernierVoiceScore ?? null,
+      dernierTs: etat.moteurLlm?.dernierTs || 0,
+      frequenceCible: etat.moteurLlm?.frequenceCible || 'auto',
+      registre: etat.moteurLlm?.registre || ''
+    },
+    memoire: (getMemoireCourte() || []).slice(-26).map(m => ({
+      role: m?.role || 'Nyx',
+      date: m?.date || '',
+      ts: Number(m?.ts) || 0,
+      texte: String(m?.texte || '').slice(0, 3500)
+    })),
+    livre: livreMeta,
+    livresTermines: Array.isArray(etat.livresTermines) ? etat.livresTermines.slice(-8) : [],
+    artefacts: Array.isArray(etat.artefacts) ? etat.artefacts.slice(-15).map(a => ({
+      id: a?.id || '',
+      date: a?.date || '',
+      projet: a?.projet || '',
+      type: a?.type || '',
+      nom: a?.nom || '',
+      resume: String(a?.resume || '').slice(0, 140),
+      signedUrl: /^https:\/\//i.test(String(a?.signedUrl || '')) ? String(a.signedUrl) : ''
+    })) : [],
+    perceptions: Array.isArray(etat.dernieresPerceptions) ? etat.dernieresPerceptions.slice(-5).map(p => ({
+      texte: String(p?.texte || '').slice(0, 180)
+    })) : [],
+    reve: reveResume,
+    reserveSuite: getReserveSuiteValide() || null,
+    sante: {
+      cortexRssMo: Math.round(memUsage.rss / 1048576),
+      cortexHeapMo: Math.round(memUsage.heapUsed / 1048576),
+      cortexUptimeSec: Math.round(process.uptime()),
+      subHeartbeat: dernierHeartbeatSub,
+      persistance: getSantePersistance(),
+      quotaGemini: getResumeQuotaGemini(),
+      immunite: immCache ? { ok: Boolean(immCache.ok), score: Number(immCache.score) || 0 } : null
+    },
+    mesh: (nyxMesh && typeof nyxMesh.getResume === 'function') ? nyxMesh.getResume() : null,
+    dernierBootPc: etat.dernierBootPc || null
+  };
+}
+
+app.get('/api/pc/state', async (req, res) => {
+  if (!_verifierAuthPc(req, res)) return;
+  try {
+    if (req.query?.sync === '1') {
+      await synchroniserCarnetDepuisWorker(true);
+    } else {
+      await synchroniserCarnetDepuisWorker(false);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(_construireSnapshotPc());
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
+
+app.get('/api/pc/ecg', (req, res) => {
+  if (!_verifierAuthPc(req, res)) return;
+  try {
+    const svg = genererSvgEcgCoeur(getEtatProfond());
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(svg);
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
+
+app.get('/api/pc/livre/pdf', async (req, res) => {
+  if (!_verifierAuthPc(req, res)) return;
+  try {
+    await synchroniserCarnetDepuisWorker(true);
+    const lv = getEtatProfond().livreNyx;
+    if (!lv || !Array.isArray(lv.chapitres) || lv.chapitres.length === 0) {
+      return res.status(404).json({ erreur: "Aucun chapitre écrit en mémoire." });
+    }
+    await restaurerEtNormaliserLivreNyx(lv, { supabaseClient: supabase, axiosClient: axios, firebaseDbUrl: FIREBASE_DB_URL });
+    const pdfRes = await compilerPdfLivreNyx(lv, {
+      supabaseClient: supabase,
+      axiosClient: axios,
+      bucketName: "nyx-atelier",
+      workspaceDir: "/tmp/nyx_workspace"
+    });
+    const modeDisp = req.query?.dl === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${modeDisp}; filename="${pdfRes.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(pdfRes.pdfBuffer);
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
+
+app.post('/api/pc/action', async (req, res) => {
+  if (!_verifierAuthPc(req, res)) return;
+  const body = (req.body && typeof req.body === 'object') ? req.body : {};
+  const action = String(body.action || '').trim().toLowerCase();
+  const destChat = DOC_CHAT_ID || getDernierDocChatId();
+  try {
+    if (action === 'sync') {
+      await synchroniserCarnetDepuisWorker(true);
+      return res.json({ ok: true, message: 'État synchronisé depuis Firebase.' });
+    }
+    if (action === 'eco_on' || action === 'eco_off') {
+      const actif = action === 'eco_on';
+      getEtatProfond().modeEco = actif;
+      if (FIREBASE_DB_URL) {
+        await axios.put(`${FIREBASE_DB_URL}/nyx/mode_eco.json`, {
+          actif,
+          auto: false,
+          date: obtenirHorodatageParis()
+        }).catch(() => {});
+      }
+      if (subconscientChild && subconscientChild.connected) {
+        try { subconscientChild.send({ type: 'sync_v3' }); } catch (eIpc) {}
+      }
+      return res.json({ ok: true, modeEco: actif, message: actif ? 'Mode économie activé.' : 'Régime complet réactivé.' });
+    }
+    if (action === 'ping_sub') {
+      const ping = await pingSubconscientIpc(2500);
+      return res.json({
+        ok: Boolean(ping.ok),
+        message: ping.ok ? `Worker subconscient OK (${ping.latenceMs} ms, ${ping.rssMo} Mo)` : `Worker KO : ${ping.raison || 'indisponible'}`,
+        detail: JSON.stringify(ping, null, 2)
+      });
+    }
+    if (action === 'immunite') {
+      if (!nyxImmunite || typeof nyxImmunite.verifierSysteme !== 'function') {
+        return res.status(503).json({ erreur: 'Module nyx_immunite absent.' });
+      }
+      const rap = nyxImmunite.verifierSysteme({ etat: getEtatProfond(), inclureLoadTest: false });
+      getEtatProfond().dernierRapportImmunite = { ok: rap.ok, score: rap.score, date: rap.date };
+      return res.json({
+        ok: true,
+        message: `Immunité : ${rap.score}/100 (${rap.ok ? 'SAIN' : 'ANOMALIE'})`,
+        detail: `Score ${rap.score}/100 · Critiques: ${rap.erreursCritiques.length} · Avert.: ${rap.avertissements.length} · Cycles: ${rap.cycles.length}`
+      });
+    }
+    if (action === 'reset_voix') {
+      await resetReputationVoix();
+      return res.json({ ok: true, message: 'Réputation vocale réinitialisée.' });
+    }
+    if (action === 'suite_clear') {
+      viderReserveSuite();
+      return res.json({ ok: true, message: 'Réserve /suite vidée.' });
+    }
+    if (action === 'coeur_ack') {
+      const acq = acquitterBlocagesCoeur(getEtatProfond());
+      if (FIREBASE_DB_URL && getEtatProfond().coeur) {
+        await axios.put(`${FIREBASE_DB_URL}/nyx/coeur.json`, getEtatProfond().coeur).catch(() => {});
+      }
+      return res.json({ ok: true, message: `Blocages cœur acquittés (${acq?.reinitialises ?? 0}).` });
+    }
+    if (action === 'livre_verifier') {
+      if (!subconscientChild || !subconscientChild.connected) return res.status(503).json({ erreur: 'Worker subconscient hors ligne.' });
+      subconscientChild.send({ type: 'livre_verifier', chatId: destChat });
+      return res.json({ ok: true, message: 'Vérification éditoriale du livre lancée (résultat sur Telegram).' });
+    }
+    if (action === 'livre_illustrer') {
+      if (!subconscientChild || !subconscientChild.connected) return res.status(503).json({ erreur: 'Worker subconscient hors ligne.' });
+      const cible = String(body.cible || 'couverture').trim().slice(0, 32);
+      subconscientChild.send({ type: 'livre_illustrer', cible, chatId: destChat });
+      return res.json({ ok: true, message: `Illustration (${cible}) lancée via Venice.` });
+    }
+    if (action === 'livre_reviser') {
+      if (!subconscientChild || !subconscientChild.connected) return res.status(503).json({ erreur: 'Worker subconscient hors ligne.' });
+      const numC = Math.max(1, parseInt(body.chapitre, 10) || 1);
+      const consigne = String(body.consigne || '').trim().slice(0, 400);
+      subconscientChild.send({ type: 'livre_reviser', chapitre: numC, consigne, chatId: destChat });
+      return res.json({ ok: true, message: `Révision du chapitre ${numC} lancée.` });
+    }
+    if (action === 'jarvis_speak') {
+      const txt = String(body.texte || '').trim();
+      if (!txt) return res.status(400).json({ erreur: "Texte requis." });
+      const rSpk = await parlerSurPcEnLigne(txt, { source: 'pc_ui' });
+      return res.json({ ok: Boolean(rSpk.ok), message: rSpk.ok ? 'Parole envoyée vers le PC.' : `PC indisponible (${rSpk.reason}).` });
+    }
+    if (action === 'mesh_job') {
+      if (!nyxMesh || typeof nyxMesh.creerJob !== 'function') return res.status(503).json({ erreur: 'nyx_mesh inactif.' });
+      const j = nyxMesh.creerJob('map_elites_batch', {
+        generations: 25,
+        episodes: (nyxEpisodes && typeof nyxEpisodes.getEpisodesRecents === 'function') ? nyxEpisodes.getEpisodesRecents(20) : [],
+        genomeState: (nyxGenome && typeof nyxGenome.exporterEtat === 'function') ? nyxGenome.exporterEtat() : null
+      });
+      return res.json({ ok: true, message: `Job Mesh créé : ${j.id}` });
+    }
+    return res.status(400).json({ erreur: `Action PC non autorisée : ${action}` });
+  } catch (e) {
+    return res.status(500).json({ erreur: e.message });
+  }
+});
 
 // ==========================================
 // 18-BIS. PONT TEMPS RÉEL GODOT 4 (AVATAR 3D & CRÉATION)
@@ -5001,11 +5488,14 @@ app.post('/api/voix', async (req, res) => {
     return res.status(401).json({ erreur: "Accès refusé. Token invalide." });
   }
 
-  const { texte, image, tts } = req.body || {};
+  const { texte, image, tts, mode, source } = req.body || {};
   if (!texte && !image) return res.status(400).json({ erreur: "Texte vide" });
 
+  const modeRequete = ['complet', 'express', 'auto'].includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'auto';
+  const estSourcePc = String(source || '').toLowerCase() === 'pc';
+  const labelSourceDoc = estSourcePc ? 'Doc (PC)' : 'Doc (lunettes)';
   const texteNet = (texte || "Regarde ce que je te montre.").trim();
-  const demandeProductionLourde = /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet|ecg|coeur|cœur|livre|chapitre|manuscrit|immunit[eé]|selfheal|[eé]volu|souvien|m[eé]moire|r[eé]veil|alarme|sonde|zip|archive|mesh)\b/i.test(texteNet);
+  const demandeProductionLourde = modeRequete === 'complet' || (modeRequete !== 'express' && /\b(3d|stl|3mf|scad|fichier|plan|svg|dessin|dessine|g[eé]n[eè]re\s+une\s+image|cherche\s+sur\s+le\s+web|recherche\s+web|godot|github|git_push|git_read|terminal|exec|script|code|projet|ecg|coeur|cœur|livre|chapitre|manuscrit|immunit[eé]|selfheal|[eé]volu|souvien|m[eé]moire|r[eé]veil|alarme|sonde|zip|archive|mesh)\b/i.test(texteNet));
 
   signalerActiviteDoc();
   if (subconscientChild && subconscientChild.connected) { try { subconscientChild.send({ type: 'activite_doc', ts: Date.now() }); } catch (eActIpc) {} }
@@ -5058,7 +5548,10 @@ app.post('/api/voix', async (req, res) => {
         reponseVocale: texteOral,
         audio: audioB64,
         image: null,
-        imageB64: null
+        imageB64: null,
+        modeReponse: 'express',
+        provider: GROQ_API_KEY ? 'groq' : (getEtatProfond().moteurLlm?.dernierProvider || ''),
+        model: getEtatProfond().moteurLlm?.dernierModel || ''
       });
 
       setImmediate(() => {
@@ -5070,7 +5563,7 @@ app.post('/api/voix', async (req, res) => {
         archiverDansJournalBrut("Doc", texteNet, "lunettes_voix");
         archiverDansJournalBrut("Nyx", reponseNyx, "lunettes_voix");
         if (DOC_CHAT_ID) {
-          envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (lunettes) :* ${texteNet}\n🗣️ *Nyx :* ${reponseNyx}`).catch(() => {});
+          envoyerTelegram(DOC_CHAT_ID, `🎙️ *${labelSourceDoc} :* ${texteNet}\n🗣️ *Nyx :* ${reponseNyx}`).catch(() => {});
         }
       });
       return;
@@ -5084,7 +5577,7 @@ app.post('/api/voix', async (req, res) => {
       console.log(`[PWA VOCALE COMPLÈTE] Message reçu : "${texteNet}" ${image ? "(avec photo)" : ""}`);
 
       if (DOC_CHAT_ID) {
-        await envoyerTelegram(DOC_CHAT_ID, `🎙️ *Doc (vocal) :*\n${texteNet}`);
+        await envoyerTelegram(DOC_CHAT_ID, `${estSourcePc ? '🖥️' : '🎙️'} *${estSourcePc ? 'Doc (PC)' : 'Doc (vocal)'} :*\n${texteNet}`);
       }
 
       let mediaData = null;
@@ -5119,13 +5612,15 @@ app.post('/api/voix', async (req, res) => {
 
       let audioB64 = null;
       const texteSynthese = texteOral || "Dis-moi.";
-      try {
-        audioB64 = await Promise.race([
-          genererAudioGoogle(texteSynthese),
-          new Promise((resolve) => setTimeout(() => resolve(null), 4000))
-        ]);
-      } catch (errAudio) {
-        console.error("[TTS ERREUR]", errAudio.message);
+      if (tts !== false) {
+        try {
+          audioB64 = await Promise.race([
+            genererAudioGoogle(texteSynthese),
+            new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+          ]);
+        } catch (errAudio) {
+          console.error("[TTS ERREUR]", errAudio.message);
+        }
       }
 
       res.json({
@@ -5133,7 +5628,10 @@ app.post('/api/voix', async (req, res) => {
         reponseVocale: texteOral,
         audio: audioB64,
         image: imageB64 ? `data:${imageMimeType};base64,${imageB64}` : null,
-        imageB64: imageB64 || null
+        imageB64: imageB64 || null,
+        modeReponse: 'complet',
+        provider: getEtatProfond().moteurLlm?.dernierProvider || '',
+        model: getEtatProfond().moteurLlm?.dernierModel || ''
       });
     } catch (err) {
       console.error("[PWA VOCALE ERREUR]", err.message);
@@ -5821,6 +6319,7 @@ Tu as sous les yeux le contenu concret de ce que Doc vient de changer chez toi (
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(`🚀 NYX Core en ligne (Port ${PORT})`);
   console.log(`🌐 Interface vocale : https://alita-gsoe.onrender.com/app`);
+  console.log(`🖥️ Cockpit PC       : https://alita-gsoe.onrender.com/pc`);
   await initialiserCache();
   await restaurerIdentiteEtTemperament();
   if (typeof synchroniserReputationVoixFirebase === 'function') {

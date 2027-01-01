@@ -11,17 +11,52 @@ const axios = require('axios');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const zlib = require('zlib');
 const { spawn, spawnSync } = require('child_process');
+
+function chargerEnvLocal() {
+  for (const nomEnv of ['nyx_local.env', '.env']) {
+    const pEnv = path.join(__dirname, nomEnv);
+    if (!fs.existsSync(pEnv)) continue;
+    try {
+      const lignes = fs.readFileSync(pEnv, 'utf8').split(/\r?\n/);
+      for (const raw of lignes) {
+        const l = raw.trim();
+        if (!l || l.startsWith('#')) continue;
+        const eq = l.indexOf('=');
+        if (eq <= 0) continue;
+        const cle = l.slice(0, eq).trim();
+        let val = l.slice(eq + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        if (cle && process.env[cle] === undefined) {
+          process.env[cle] = val;
+        }
+      }
+      break;
+    } catch (eEnv) {}
+  }
+}
+chargerEnvLocal();
 
 const CLOUD_URL = (process.env.NYX_CLOUD_URL || 'https://alita-gsoe.onrender.com').replace(/\/$/, '');
 const TOKEN = (process.env.CRON_SECRET || '').trim();
 const NODE_ID = process.env.NYX_LOCAL_NODE_ID || `pc-${os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '')}`;
 const VRAM_GO = Number(process.env.NYX_VRAM_GO) || 3;
-const CAPABILITIES = ['map_elites_batch', 'sandbox_test', 'godot_bridge', 'godot_qa', 'godot_qa_local', 'lora_micro'];
+let jarvisVoiceActif = process.env.NYX_JARVIS_VOICE !== '0';
+const PC_PORT = Math.max(1024, Math.min(65535, Number(process.env.NYX_PC_PORT) || 4321));
+const JARVIS_OPEN_APP = process.env.NYX_OPEN_APP_ON_BOOT === '1';
+const JARVIS_OPEN_PC = process.env.NYX_OPEN_PC_ON_BOOT === '1' || process.argv.includes('--open-pc');
+const TEST_VOICE_ONLY = process.argv.includes('--test-voice');
+let lastCloudOk = false;
+let lastCloudError = '';
+let lastCloudTs = 0;
+const CAPABILITIES = ['map_elites_batch', 'sandbox_test', 'godot_bridge', 'godot_qa', 'godot_qa_local', 'lora_micro', 'jarvis_speak'];
 
-if (!TOKEN || TOKEN.length < 32) {
-  console.error('❌ CRON_SECRET manquant (min 32 car.).');
+if (!TEST_VOICE_ONLY && (!TOKEN || TOKEN.length < 32)) {
+  console.error('❌ CRON_SECRET manquant (min 32 car.) — mets-le dans nyx_local.env ou en variable d\'environnement.');
   process.exit(1);
 }
 
@@ -982,6 +1017,7 @@ async function enregistrer() {
     }
   }, { headers, timeout: 8000 });
   localClock = Math.max(localClock, Number(res.data?.clock) || 0);
+  lastCloudOk = true; lastCloudError = ''; lastCloudTs = Date.now();
   console.log(`🟢 [NYX LOCAL NODE] Connecté au Mesh (${NODE_ID}, ${VRAM_GO} Go VRAM, clock=${localClock})`);
   if (godotInfo.available) {
     console.log(`🎮 [GODOT 4 DÉTECTÉ] ${godotInfo.version} -> ${godotInfo.bin}`);
@@ -999,6 +1035,9 @@ async function envoyerHeartbeat() {
         godotAvailable: godotInfo.available,
         godotVersion: godotInfo.version || '',
         busy: isBusy,
+        jarvisVoice: jarvisVoiceActif,
+        capabilities: CAPABILITIES,
+        vramGo: VRAM_GO,
         localProjects: scannerProjetsGodotLocaux()
       },
       deltas: [{
@@ -1010,7 +1049,9 @@ async function envoyerHeartbeat() {
       }]
     }, { headers, timeout: 8000 });
     localClock = Math.max(localClock, Number(syncRes.data?.clock) || 0);
+    lastCloudOk = true; lastCloudError = ''; lastCloudTs = Date.now();
   } catch (e) {
+    lastCloudOk = false; lastCloudError = e.message; lastCloudTs = Date.now();
     console.warn(`⚠️ [MESH SYNC] ${e.message}`);
   }
 }
@@ -1074,6 +1115,14 @@ async function verifierJobs() {
           result: { handledBy: NODE_ID, type: 'sandbox_test', syntaxOk: false, error: eSb.message, ts: Date.now() }
         };
       }
+    } else if (job.type === 'jarvis_speak') {
+      const texteSpk = String(job.payload?.texte || '').trim();
+      const audioSpk = job.payload?.audio || null;
+      const modeSpk = await enfilerParoleLocal(texteSpk, audioSpk);
+      completion = {
+        ok: true,
+        result: { handledBy: NODE_ID, type: 'jarvis_speak', spoke: modeSpk !== 'muet', mode: modeSpk, ts: Date.now() }
+      };
     } else {
       completion = {
         ok: true,
@@ -1090,8 +1139,478 @@ async function verifierJobs() {
   }
 }
 
+// ============================================================================
+// MODULE AUDIO JARVIS LOCAL (ZÉRO DÉPENDANCE NPM, ZÉRO INJECTION SHELL)
+// 1. Joue le MP3 haute qualité (Google Neural2) via PowerShell PresentationCore
+// 2. Repli natif Windows SAPI (voix française locale) si aucun MP3 dispo
+// ============================================================================
+let fileParoleJarvis = Promise.resolve();
+
+function executerBinaireAudio(cmd, args, extraEnv = {}, timeoutMs = 90000) {
+  return new Promise((resolve) => {
+    let fini = false;
+    const clore = (code) => { if (!fini) { fini = true; resolve(code); } };
+    let proc;
+    try {
+      proc = spawn(cmd, args, {
+        env: { ...process.env, ...extraEnv },
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+    } catch (eSp) {
+      return clore(-1);
+    }
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (eK) {}
+      clore(-2);
+    }, timeoutMs);
+    proc.on('error', () => { clearTimeout(timer); clore(-1); });
+    proc.on('exit', (code) => { clearTimeout(timer); clore(typeof code === 'number' ? code : 0); });
+  });
+}
+
+async function parlerLocalement(texte, audioB64 = null) {
+  if (!jarvisVoiceActif && !TEST_VOICE_ONLY) return 'muet';
+  const textePropre = String(texte || '').trim();
+  const cleanB64 = String(audioB64 || '').replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '').trim();
+  let tmpMp3 = '';
+
+  try {
+    if (cleanB64.length > 160) {
+      const buf = Buffer.from(cleanB64, 'base64');
+      if (buf.length > 128) {
+        tmpMp3 = path.join(os.tmpdir(), `nyx_jarvis_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
+        fs.writeFileSync(tmpMp3, buf);
+
+        if (process.platform === 'win32') {
+          const psPlayMp3 = [
+            'Add-Type -AssemblyName PresentationCore;',
+            '$p = New-Object System.Windows.Media.MediaPlayer;',
+            '$p.Open([System.Uri]::new($env:NYX_AUDIO_PATH));',
+            '$w = 0; while (-not $p.NaturalDuration.HasTimeSpan -and $w -lt 45) { Start-Sleep -Milliseconds 100; $w++ };',
+            'if (-not $p.NaturalDuration.HasTimeSpan) { $p.Close(); exit 2 };',
+            '$dur = [Math]::Min(90, [Math]::Ceiling($p.NaturalDuration.TimeSpan.TotalSeconds) + 1);',
+            '$p.Volume = 1.0; $p.Play();',
+            '$sw = [Diagnostics.Stopwatch]::StartNew();',
+            'while ($sw.Elapsed.TotalSeconds -lt $dur -and $p.Position -lt $p.NaturalDuration.TimeSpan) { Start-Sleep -Milliseconds 150 };',
+            '$p.Stop(); $p.Close(); exit 0'
+          ].join(' ');
+          const rc = await executerBinaireAudio(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', psPlayMp3],
+            { NYX_AUDIO_PATH: tmpMp3 },
+            95000
+          );
+          if (rc === 0) return 'mp3_win';
+        } else if (process.platform === 'darwin') {
+          if ((await executerBinaireAudio('afplay', [tmpMp3], {}, 95000)) === 0) return 'mp3_mac';
+        } else {
+          if ((await executerBinaireAudio('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
+          if ((await executerBinaireAudio('mpg123', ['-q', tmpMp3], {}, 95000)) === 0) return 'mp3_linux';
+        }
+      }
+    }
+
+    if (textePropre) {
+      if (process.platform === 'win32') {
+        const psSapi = [
+          'Add-Type -AssemblyName System.Speech;',
+          '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+          "$fr = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'fr*' } | Select-Object -First 1;",
+          'if ($fr) { $s.SelectVoice($fr.VoiceInfo.Name) };',
+          '$s.Rate = 0; $s.Volume = 100;',
+          '$s.Speak($env:NYX_SPEAK_TEXT); exit 0'
+        ].join(' ');
+        const rcSapi = await executerBinaireAudio(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psSapi],
+          { NYX_SPEAK_TEXT: textePropre },
+          60000
+        );
+        if (rcSapi === 0) return 'sapi_win';
+      } else if (process.platform === 'darwin') {
+        if ((await executerBinaireAudio('say', [textePropre], {}, 60000)) === 0) return 'say_mac';
+      } else {
+        if ((await executerBinaireAudio('espeak-ng', ['-v', 'fr', textePropre], {}, 60000)) === 0) return 'espeak_linux';
+      }
+    }
+    return 'echec';
+  } finally {
+    if (tmpMp3) {
+      try { fs.unlinkSync(tmpMp3); } catch (eRm) {}
+    }
+  }
+}
+
+function enfilerParoleLocal(texte, audioB64 = null) {
+  const txt = String(texte || '').trim();
+  if (txt) console.log(`🗣️ [NYX JARVIS] ${txt}`);
+  const tache = fileParoleJarvis
+    .then(() => parlerLocalement(txt, audioB64))
+    .catch((e) => { console.warn('⚠️ [JARVIS AUDIO KO]', e.message); return 'echec'; });
+  fileParoleJarvis = tache.then(() => undefined, () => undefined);
+  return tache;
+}
+
+function ouvrirAppNavigateurSiConfigure() {
+  if (!JARVIS_OPEN_APP) return;
+  const urlApp = `${CLOUD_URL}/app`;
+  if (!/^https:\/\//i.test(urlApp)) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', urlApp], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [urlApp], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [urlApp], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch (eOpen) {}
+}
+
+async function demanderBonjourJarvis({ force = false } = {}) {
+  if (!jarvisVoiceActif) return;
+  try {
+    const res = await axios.post(`${CLOUD_URL}/api/jarvis/boot`, {
+      nodeId: NODE_ID,
+      hostname: os.hostname(),
+      platform: process.platform,
+      uptimeSec: Math.round(os.uptime()),
+      godotAvailable: godotInfo.available,
+      localProjects: scannerProjetsGodotLocaux(),
+      force
+    }, { headers, timeout: 30000 });
+    const data = res.data || {};
+    if (data.ok && !data.skipped && data.texteOral) {
+      await enfilerParoleLocal(data.texteOral, data.audio || null);
+    } else if (data.skipped) {
+      console.log(`ℹ️ [JARVIS BOOT] Déjà salué récemment (cooldown ${data.retryAfterSec || 0}s).`);
+    }
+  } catch (eBoot) {
+    console.warn(`⚠️ [JARVIS BOOT KO] ${eBoot.message}`);
+    await enfilerParoleLocal('Salut Doc. Ton PC est démarré, mais je n\'arrive pas encore à joindre le serveur cloud.');
+  }
+}
+
+async function connecterAvecRetry() {
+  const delais = [2000, 4000, 6000, 8000, 10000, 12000, 15000, 15000];
+  for (let i = 0; i < delais.length; i++) {
+    try {
+      await enregistrer();
+      return true;
+    } catch (e) {
+      console.warn(`⏳ [CONNEXION CLOUD] Essai ${i + 1}/${delais.length} KO (${e.message}) — nouvelle tentative dans ${delais[i] / 1000}s...`);
+      await new Promise(r => setTimeout(r, delais[i]));
+    }
+  }
+  return false;
+}
+
+// ============================================================================
+// SERVEUR LOOPBACK LOCAL COCKPIT PC (127.0.0.1 uniquement, zéro fuite CRON_SECRET)
+// ============================================================================
+const PROXY_ALLOW_RX = /^\/(?:api\/pc\/(?:state|ecg|livre\/pdf|action)|api\/voix|api\/jarvis\/(?:boot|speak)|api\/mesh\/status|api\/godot\/workspace)(?:\?.*)?$/i;
+const MAX_LOCAL_BODY_BYTES = 15 * 1024 * 1024;
+
+function estHostLoopbackValide(hostHeader) {
+  const h = String(hostHeader || '').trim().toLowerCase();
+  return /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(h);
+}
+
+function estOriginLoopbackValide(originHeader) {
+  const o = String(originHeader || '').trim().toLowerCase();
+  if (!o) return true;
+  return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(o);
+}
+
+function lireCorpsHttp(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_LOCAL_BODY_BYTES) {
+        req.destroy();
+        return reject(new Error('Requête trop volumineuse (> 15 Mo).'));
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function envoyerJsonLocal(res, status, obj) {
+  const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': payload.length
+  });
+  res.end(payload);
+}
+
+function obtenirTelemetryLocalPc() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  return {
+    nodeId: NODE_ID,
+    hostname: os.hostname(),
+    platform: process.platform,
+    arch: process.arch,
+    cpuCount: os.cpus().length,
+    loadAvg: os.loadavg()[0] || 0,
+    ramUsedMo: Math.round(usedMem / 1048576),
+    ramTotalMo: Math.round(totalMem / 1048576),
+    ramPct: totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : 0,
+    uptimeSec: Math.round(os.uptime()),
+    jarvisVoice: jarvisVoiceActif,
+    godot: godotInfo,
+    localProjects: scannerProjetsGodotLocaux(),
+    cloudUrl: CLOUD_URL,
+    cloudOk: lastCloudOk,
+    lastCloudError,
+    lastCloudTs,
+    busy: isBusy,
+    localPort: PC_PORT
+  };
+}
+
+function trouverNavigateurAppMode() {
+  if (process.platform === 'win32') {
+    const pf = process.env['ProgramFiles'] || 'C:\\Program Files';
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const localApp = process.env.LOCALAPPDATA || '';
+    const cands = [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      localApp ? path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : ''
+    ].filter(Boolean);
+    return cands.find(p => fs.existsSync(p)) || '';
+  }
+  if (process.platform === 'darwin') {
+    const cands = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+    ];
+    return cands.find(p => fs.existsSync(p)) || '';
+  }
+  return '';
+}
+
+function ouvrirInterfacePcFenetre(urlCible) {
+  const safeUrl = String(urlCible || '').trim();
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|alita-gsoe\.onrender\.com)/i.test(safeUrl)) return false;
+  try {
+    const bin = trouverNavigateurAppMode();
+    if (bin) {
+      spawn(bin, [`--app=${safeUrl}`, '--window-size=1380,860', '--disable-features=Translate'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      }).unref();
+      return true;
+    }
+    if (process.platform === 'win32') {
+      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', safeUrl], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [safeUrl], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [safeUrl], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return true;
+  } catch (eWin) {
+    return false;
+  }
+}
+
+function ouvrirCibleLocale(target) {
+  const t = String(target || '').toLowerCase().trim();
+  const mapWeb = {
+    terminal: `${CLOUD_URL}/terminal`,
+    atelier: `${CLOUD_URL}/atelier`,
+    demo: `${CLOUD_URL}/demo`,
+    app: `${CLOUD_URL}/app`
+  };
+  if (mapWeb[t]) {
+    if (process.platform === 'win32') {
+      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', mapWeb[t]], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [mapWeb[t]], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [mapWeb[t]], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return { ok: true, opened: mapWeb[t] };
+  }
+  if (t === 'godot_folder') {
+    const rawDir = String(process.env.NYX_GODOT_PROJECTS || 'E:\\nyx_clean').split(';')[0].trim();
+    if (rawDir && fs.existsSync(rawDir)) {
+      if (process.platform === 'win32') {
+        spawn('explorer.exe', [rawDir], { detached: true, stdio: 'ignore' }).unref();
+      } else if (process.platform === 'darwin') {
+        spawn('open', [rawDir], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn('xdg-open', [rawDir], { detached: true, stdio: 'ignore' }).unref();
+      }
+      return { ok: true, opened: rawDir };
+    }
+    return { ok: false, erreur: `Dossier introuvable : ${rawDir}` };
+  }
+  return { ok: false, erreur: 'Cible non autorisée.' };
+}
+
+function demarrerServeurLocalCockpit() {
+  return new Promise((resolve) => {
+    const srv = http.createServer(async (req, res) => {
+      if (!estHostLoopbackValide(req.headers.host)) {
+        return envoyerJsonLocal(res, 403, { erreur: 'Host non autorisé.' });
+      }
+      const method = String(req.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD' && !estOriginLoopbackValide(req.headers.origin)) {
+        return envoyerJsonLocal(res, 403, { erreur: 'Origin non autorisée.' });
+      }
+
+      const rawUrl = String(req.url || '/');
+      const pathname = rawUrl.split('?')[0];
+
+      // 1. Page principale Cockpit PC
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/' || pathname === '/pc')) {
+        const localHtmlPath = path.join(__dirname, 'public', 'pc.html');
+        if (fs.existsSync(localHtmlPath)) {
+          const buf = fs.readFileSync(localHtmlPath);
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': buf.length });
+          return res.end(buf);
+        }
+        try {
+          const rHtml = await axios.get(`${CLOUD_URL}/pc`, { responseType: 'arraybuffer', timeout: 15000 });
+          const buf = Buffer.from(rHtml.data);
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': buf.length });
+          return res.end(buf);
+        } catch (eHtml) {
+          return envoyerJsonLocal(res, 502, { erreur: `Impossible de charger l'interface PC (${eHtml.message})` });
+        }
+      }
+
+      // 2. Routes locales PC
+      if (method === 'GET' && pathname === '/api/local/status') {
+        return envoyerJsonLocal(res, 200, obtenirTelemetryLocalPc());
+      }
+      if (method === 'POST' && pathname === '/api/local/toggle-voice') {
+        jarvisVoiceActif = !jarvisVoiceActif;
+        return envoyerJsonLocal(res, 200, { ok: true, jarvisVoice: jarvisVoiceActif });
+      }
+      if (method === 'POST' && pathname === '/api/local/speak') {
+        try {
+          const raw = await lireCorpsHttp(req);
+          const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+          const txt = String(body.texte || '').trim();
+          if (!txt && !body.audio) return envoyerJsonLocal(res, 400, { erreur: 'texte ou audio requis' });
+          const mode = await enfilerParoleLocal(txt, body.audio || null);
+          return envoyerJsonLocal(res, 200, { ok: mode !== 'echec', mode });
+        } catch (eSpk) {
+          return envoyerJsonLocal(res, 400, { erreur: eSpk.message });
+        }
+      }
+      if (method === 'POST' && pathname === '/api/local/greet') {
+        demanderBonjourJarvis({ force: true }).catch(() => {});
+        return envoyerJsonLocal(res, 200, { ok: true, queued: true });
+      }
+      if (method === 'POST' && pathname === '/api/local/open') {
+        try {
+          const raw = await lireCorpsHttp(req);
+          const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+          const rOpen = ouvrirCibleLocale(body.target);
+          return envoyerJsonLocal(res, rOpen.ok ? 200 : 400, rOpen);
+        } catch (eOpen) {
+          return envoyerJsonLocal(res, 400, { erreur: eOpen.message });
+        }
+      }
+
+      // 3. Proxy authentifié vers Render (injecte CRON_SECRET côté Node uniquement)
+      if (PROXY_ALLOW_RX.test(rawUrl)) {
+        try {
+          const bodyBuf = (method === 'GET' || method === 'HEAD') ? undefined : await lireCorpsHttp(req);
+          const proxyHeaders = { Authorization: `Bearer ${TOKEN}` };
+          if (req.headers['content-type']) proxyHeaders['Content-Type'] = req.headers['content-type'];
+          const isHeavy = /^\/(?:api\/voix|api\/pc\/livre\/pdf|api\/jarvis\/boot)/i.test(pathname);
+          const rProxy = await axios({
+            method,
+            url: `${CLOUD_URL}${rawUrl}`,
+            headers: proxyHeaders,
+            data: bodyBuf,
+            responseType: 'arraybuffer',
+            timeout: isHeavy ? 65000 : 20000,
+            validateStatus: () => true
+          });
+          lastCloudOk = rProxy.status < 500;
+          lastCloudError = lastCloudOk ? '' : `HTTP ${rProxy.status}`;
+          lastCloudTs = Date.now();
+          const outHeaders = { 'Cache-Control': 'no-store' };
+          if (rProxy.headers['content-type']) outHeaders['Content-Type'] = rProxy.headers['content-type'];
+          if (rProxy.headers['content-disposition']) outHeaders['Content-Disposition'] = rProxy.headers['content-disposition'];
+          const outBuf = Buffer.from(rProxy.data || '');
+          outHeaders['Content-Length'] = outBuf.length;
+          res.writeHead(rProxy.status, outHeaders);
+          return res.end(outBuf);
+        } catch (eProxy) {
+          lastCloudOk = false;
+          lastCloudError = eProxy.message;
+          lastCloudTs = Date.now();
+          return envoyerJsonLocal(res, 502, { erreur: `Liaison Render indisponible : ${eProxy.message}` });
+        }
+      }
+
+      return envoyerJsonLocal(res, 404, { erreur: 'Route locale inconnue.' });
+    });
+
+    srv.on('error', async (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        try {
+          const ping = await axios.get(`http://127.0.0.1:${PC_PORT}/api/local/status`, { timeout: 1500 });
+          if (ping.status === 200) {
+            return resolve({ ok: false, alreadyRunning: true, url: `http://127.0.0.1:${PC_PORT}` });
+          }
+        } catch (ePing) {}
+      }
+      console.warn(`⚠️ [COCKPIT LOCAL] Serveur loopback non démarré : ${err.message}`);
+      return resolve({ ok: false, alreadyRunning: false, url: '' });
+    });
+
+    srv.listen(PC_PORT, '127.0.0.1', () => {
+      const localUrl = `http://127.0.0.1:${PC_PORT}`;
+      console.log(`🖥️ [COCKPIT PC] Interface bureau prête sur ${localUrl} (loopback sécurisé)`);
+      resolve({ ok: true, alreadyRunning: false, url: localUrl });
+    });
+  });
+}
+
 (async () => {
-  await enregistrer().catch(e => console.error('Échec enregistrement:', e.message));
+  if (TEST_VOICE_ONLY) {
+    const mode = await enfilerParoleLocal('Bonjour Doc. Ma voix locale est prête sur ton PC.');
+    console.log(`🔊 [TEST VOIX] Mode utilisé : ${mode}`);
+    process.exit(mode === 'echec' ? 1 : 0);
+  }
+  const forceGreet = process.argv.includes('--force-greet');
+  const localSrv = await demarrerServeurLocalCockpit();
+  if (localSrv.alreadyRunning) {
+    console.log(`ℹ️ [COCKPIT PC] Instance déjà active — ouverture de la fenêtre ${localSrv.url}`);
+    ouvrirInterfacePcFenetre(localSrv.url);
+    process.exit(0);
+  }
+
+  if (JARVIS_OPEN_PC && localSrv.url) {
+    ouvrirInterfacePcFenetre(localSrv.url);
+  }
+
+  const ok = await connecterAvecRetry();
+  if (ok) {
+    await demanderBonjourJarvis({ force: forceGreet });
+    if (JARVIS_OPEN_APP && !JARVIS_OPEN_PC) ouvrirAppNavigateurSiConfigure();
+  } else {
+    await enfilerParoleLocal('Salut Doc. Je suis lancée, mais le serveur Render ne répond pas encore.');
+  }
   setInterval(envoyerHeartbeat, 20000);
   setInterval(verifierJobs, 8000);
 })();

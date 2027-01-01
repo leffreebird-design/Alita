@@ -93,12 +93,25 @@ function createMeshEngine(deps = {}) {
 
   function synchroniserDeltas(remoteDeltas = [], remoteClock = 0, fromNode = 'local', metaUpdate = null) {
     tick(remoteClock);
-    if (fromNode && nodes.has(fromNode)) {
-      const n = nodes.get(fromNode);
-      n.lastSeenTs = Date.now();
-      n.lastSeenParis = obtenirHorodatageParis();
-      if (metaUpdate && typeof metaUpdate === 'object') {
-        n.meta = { ...(n.meta || {}), ...metaUpdate };
+    if (fromNode) {
+      if (!nodes.has(fromNode)) {
+        registerNode({
+          nodeId: fromNode,
+          role: 'local_cortex_gpu',
+          capabilities: Array.isArray(metaUpdate?.capabilities) ? metaUpdate.capabilities : ['map_elites_batch', 'sandbox_test', 'jarvis_speak'],
+          vramGo: Number(metaUpdate?.vramGo) || 0,
+          meta: (metaUpdate && typeof metaUpdate === 'object') ? metaUpdate : {}
+        });
+      } else {
+        const n = nodes.get(fromNode);
+        n.lastSeenTs = Date.now();
+        n.lastSeenParis = obtenirHorodatageParis();
+        if (metaUpdate && typeof metaUpdate === 'object') {
+          if (Array.isArray(metaUpdate.capabilities) && metaUpdate.capabilities.length > 0) {
+            n.capabilities = metaUpdate.capabilities.slice(0, 16);
+          }
+          n.meta = { ...(n.meta || {}), ...metaUpdate };
+        }
       }
     }
     let appliedCount = 0;
@@ -197,6 +210,13 @@ function createMeshEngine(deps = {}) {
         dossier: job.payload.dossier || '',
         nbFichiers: Object.keys(job.payload.files || job.payload.overlayFiles || {}).length,
         attempt: job.payload.attempt || 1,
+        purgedFromRam: true
+      };
+    } else if (job.payload && job.payload.audio) {
+      job.payload = {
+        texte: String(job.payload.texte || '').slice(0, 260),
+        source: String(job.payload.source || 'jarvis').slice(0, 40),
+        audioBytes: Buffer.byteLength(String(job.payload.audio), 'base64'),
         purgedFromRam: true
       };
     }
