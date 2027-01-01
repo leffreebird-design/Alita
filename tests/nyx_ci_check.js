@@ -463,9 +463,9 @@ async function run() {
   assert(pcHtmlSrc.includes('setMasterMute') && pcHtmlSrc.includes('setMasterVolume') && pcHtmlSrc.includes('createGain'), 'Gestion dynamique mute/volume GainNode requise');
     assert(lnPcSrc.includes("pathname === '/api/local/audio'") && lnPcSrc.includes("pathname === '/api/local/stop-audio'") && lnPcSrc.includes('NYX_AUDIO_VOLUME') && lnPcSrc.includes('nyx_audio_prefs.json'), 'Routes locales volume/stop et persistance requises dans nyx_local_node.js');
 
-  console.log('🧪 [NYX CI] 21/21 — Avatar photo Nyx animé embarqué (base, glow LED/yeux, clignement, lip-sync, hors ligne)...');
-  assert(pcHtmlSrc.includes('avatar-frame') && pcHtmlSrc.includes('NYX_AVATAR_META') && pcHtmlSrc.includes('avBaseImg') && pcHtmlSrc.includes('avGlowImg') && pcHtmlSrc.includes('avBlinkL') && pcHtmlSrc.includes('avBlinkR') && pcHtmlSrc.includes('avJawImg'), 'Les couches d’animation avatar Nyx doivent être intégrées dans public/pc.html');
-  assert(pcHtmlSrc.includes('computeBlinkAmount') && pcHtmlSrc.includes('avatar-mute-badge'), 'Clignement et badge muet avatar requis');
+  console.log('🧪 [NYX CI] 21/21 — Avatar Nyx Live WebGL (fond séparé, regard souris, tête 3D, sourcils, tresses, lip-sync, LED, clignement)...');
+  assert(pcHtmlSrc.includes('NYX_RIG') && pcHtmlSrc.includes('initWebGLRig') && pcHtmlSrc.includes('uHeadYaw') && pcHtmlSrc.includes('uGaze') && pcHtmlSrc.includes('uBrowLift') && pcHtmlSrc.includes('uMouthOpen') && pcHtmlSrc.includes('uLedPhase'), 'Shader WebGL Live Nyx complet requis dans public/pc.html');
+  assert(pcHtmlSrc.includes('nyx-fx-overlay') && pcHtmlSrc.includes('btn-avatar-demo') && pcHtmlSrc.includes('btn-avatar-expand') && pcHtmlSrc.includes('fallback2dCtx'), 'Overlay FX, boutons Démo/Agrandir et fallback Canvas 2D requis');
 
   console.log(`✅ [NYX CI] TOUS LES TESTS SONT AU VERT (${jsFiles.length} modules racine vérifiés, score immunité ${rap.score}/100).`);
 }
